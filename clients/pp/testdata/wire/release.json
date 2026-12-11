@@ -1,0 +1,264 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §13",
+  "description": "Redeems the once grant and releases every mapped entry, all or nothing. The ok response is the main scenario of hpke-release.json, signed by the test server key of release-signature.json (serverSignature, §11.5).",
+  "endpoint": "release",
+  "signedBy": "test-key-1",
+  "now": 1795510800,
+  "request": {
+    "method": "POST",
+    "url": "https://approve-test.invalid/device/v1/release",
+    "headers": {
+      "content-type": "application/json",
+      "content-digest": "sha-256=:kpBxJR2oUjXRW9d/FXwlsOF407SSi/PAJTU5CD3cuns=:",
+      "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"vcYnkUbgtBOKzOapTvwujw\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+      "signature": "pp=:KOrZWaeJlHTWtzkJfDYuwpIQ9OD7jD3ryma9DneqXbQCGAE4KDmfXel5v+B0yTpIJH1oQTeeJptWOibfeTMdEg==:"
+    },
+    "body": {
+      "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+      "requestDigest": "65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07",
+      "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4"
+    },
+    "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"requestDigest\":\"65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\"}"
+  },
+  "responses": [
+    {
+      "name": "ok",
+      "httpStatus": 200,
+      "body": {
+        "ok": true,
+        "leaseSeconds": 600,
+        "values": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "enc": "BFghTv4XLYk34zQeE4MqysEUSNGw-1x9fiT_FNE9rCKsnkHu5bXEWQn62kK8IjXja4HtVdRmsUTC4crzNbvqUbs",
+            "ct": "-KLYpeukVHcZHXqAKM0I_p1s0XCa5r9wYnMJu7nVcdZhTUwB3lR4wNs0xrrnNGW0tMURORtN"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "enc": "BOvI0wvl92JUSzOuuCGZIIXQiX2mvVgDLomuJUe49tYc9Z5CgXttyPKNGuFl0TJqsk99cUk9osLqfOFOEzPfMHk",
+            "ct": "LVCHTqic4OcLT5FvGC13BzSoHxN5y_ideNea2f5ozqkPaI0A6S3oogL6TbRv"
+          }
+        ],
+        "serverSignature": "yRoj5tSGOrpH4_-7fJR70v4glTvq4Nol_dFllux8g-yzlGJBBDrgNKX0Uv67S06Rr3sokkruK55TduCE888w6Q"
+      }
+    },
+    {
+      "name": "hostile: ok without serverSignature",
+      "httpStatus": 200,
+      "body": {
+        "ok": true,
+        "leaseSeconds": 600,
+        "values": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "enc": "BFghTv4XLYk34zQeE4MqysEUSNGw-1x9fiT_FNE9rCKsnkHu5bXEWQn62kK8IjXja4HtVdRmsUTC4crzNbvqUbs",
+            "ct": "-KLYpeukVHcZHXqAKM0I_p1s0XCa5r9wYnMJu7nVcdZhTUwB3lR4wNs0xrrnNGW0tMURORtN"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "enc": "BOvI0wvl92JUSzOuuCGZIIXQiX2mvVgDLomuJUe49tYc9Z5CgXttyPKNGuFl0TJqsk99cUk9osLqfOFOEzPfMHk",
+            "ct": "LVCHTqic4OcLT5FvGC13BzSoHxN5y_ideNea2f5ozqkPaI0A6S3oogL6TbRv"
+          }
+        ]
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§11.4 check 4 bad_server_signature"
+      }
+    },
+    {
+      "name": "no_grant",
+      "httpStatus": 200,
+      "body": {
+        "ok": false,
+        "code": "no_grant"
+      }
+    },
+    {
+      "name": "not_found",
+      "httpStatus": 200,
+      "body": {
+        "ok": false,
+        "code": "not_found"
+      }
+    },
+    {
+      "name": "entry_inactive",
+      "httpStatus": 200,
+      "body": {
+        "ok": false,
+        "code": "entry_inactive"
+      }
+    },
+    {
+      "name": "too_short",
+      "httpStatus": 200,
+      "body": {
+        "ok": false,
+        "code": "too_short"
+      }
+    },
+    {
+      "name": "policy",
+      "httpStatus": 200,
+      "body": {
+        "ok": false,
+        "code": "policy"
+      }
+    },
+    {
+      "name": "unavailable (grant not redeemed; retry after retryAfterSeconds may succeed)",
+      "httpStatus": 200,
+      "body": {
+        "ok": false,
+        "code": "unavailable",
+        "retryAfterSeconds": 10
+      }
+    }
+  ],
+  "negativeRequests": [
+    {
+      "name": "requestDigest differs from the approval's",
+      "state": "s4sjL-9Cycp7mqG-tLJbtQ approved for test-key-1, grant not redeemed",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/release",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:ELtHyBItukvyRUieCVdH/VNdF/pyEooH5bM4RfO+vO4=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"zQoksoSFGPt9AkdVTU2bMw\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:pC75idYAt6jKsoTijCA4vrqHoDe69ODB9v1g5rm9ODY9XDaKKv/5pN2dIfT4SYcVSUA/Gorp41myue9xEcWgMw==:"
+        },
+        "body": {
+          "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+          "requestDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+          "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"requestDigest\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\"}"
+      },
+      "rule": "§13.8",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "ok": false,
+          "code": "no_grant"
+        }
+      }
+    },
+    {
+      "name": "recipientKey differs from the approval's",
+      "state": "s4sjL-9Cycp7mqG-tLJbtQ approved for test-key-1, grant not redeemed",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/release",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:/4o0zaR9xRsKF9VOq7c9ylSHc7WBcc8IJyPfuLRzNxg=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"su9_efwjRyNn-gPCLsBOQw\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:yyf8Qy3/LKo9Lq9B9l5f0aSrulFEZokjgds1GHj/fIQisunwkWRtGKf1v8GPlt9HcHhQhYyBZ0o65ZQENIYNGA==:"
+        },
+        "body": {
+          "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+          "requestDigest": "65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07",
+          "recipientKey": "BO7jHL3iM3vomf9N46u_7CFVKIXk35lAmVdA52WjXdpPWC-qRLKT8egpoYwrpGnxYQ7zFrfRFvZZrKQp5vx3YJ8"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"requestDigest\":\"65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07\",\"recipientKey\":\"BO7jHL3iM3vomf9N46u_7CFVKIXk35lAmVdA52WjXdpPWC-qRLKT8egpoYwrpGnxYQ7zFrfRFvZZrKQp5vx3YJ8\"}"
+      },
+      "rule": "§13.8",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "ok": false,
+          "code": "no_grant"
+        }
+      }
+    },
+    {
+      "name": "approval not (yet) approved",
+      "state": "s4sjL-9Cycp7mqG-tLJbtQ pending",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/release",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:kpBxJR2oUjXRW9d/FXwlsOF407SSi/PAJTU5CD3cuns=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"BXyvZNlVMvYO7h-Gi7wfWw\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:VBVsfc8ujSgXO7EZO2arfZzWvrvTQcaMCq/0GqtUx6EOFP0TVoEjCQpByGUdhpxvbEV1lNsvcjqJRTUpBsVYog==:"
+        },
+        "body": {
+          "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+          "requestDigest": "65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07",
+          "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"requestDigest\":\"65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\"}"
+      },
+      "rule": "§13.8",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "ok": false,
+          "code": "no_grant"
+        }
+      }
+    },
+    {
+      "name": "repeat after a lost response (grant already redeemed)",
+      "state": "s4sjL-9Cycp7mqG-tLJbtQ approved, grant redeemed",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/release",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:kpBxJR2oUjXRW9d/FXwlsOF407SSi/PAJTU5CD3cuns=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"Ch_BIMNg5Afb6fMfUM2gbg\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:jfutc3XP3+kx+Y+Gy+1QHve5xvWDu1Ka+1l5Xj9+RFcdXKsQty09QcDKg9u0NlFwqaz8rXmOrTGFrerk765j4w==:"
+        },
+        "body": {
+          "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+          "requestDigest": "65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07",
+          "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"requestDigest\":\"65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\"}"
+      },
+      "rule": "§13.8",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "ok": false,
+          "code": "no_grant"
+        }
+      }
+    },
+    {
+      "name": "another device's approval",
+      "state": "s4sjL-9Cycp7mqG-tLJbtQ approved for test-key-1, grant not redeemed",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/release",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:kpBxJR2oUjXRW9d/FXwlsOF407SSi/PAJTU5CD3cuns=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"y1bpL8N2d8YDlSptX6Rbjw\";keyid=\"ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:2ve62rTpImzt8oUgbClAip2tVmhQBh5nedNqMiou3Bo28Z9lgyrYvpZLluuf6WJdeK31N9D63uLWRwsaTDAdKg==:"
+        },
+        "body": {
+          "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+          "requestDigest": "65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07",
+          "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"requestDigest\":\"65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\"}"
+      },
+      "rule": "§13.1 ownership",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "ok": false,
+          "code": "not_found"
+        }
+      }
+    }
+  ]
+}

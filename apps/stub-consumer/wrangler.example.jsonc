@@ -1,0 +1,40 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Dev-only stub vault consumer, deployed as vault-stub-consumer-dev (plan
+  // Q43, P3-09) for the phase-3 release check and the A29 measurement (Q37).
+  // Deployed by the phase-3 upgrade script; removed by
+  // scripts/harnesses/release-check.sh --teardown. Never deployed to
+  // production: the prod approvals and vault Workers have empty PROVIDERS and
+  // CONSUMERS, and this Worker binds -dev Workers only (config test).
+  //
+  // Its two bindings carry the same fixed props. APPROVALS reaches
+  // approvals-dev's ProviderApi (dev PROVIDERS entry "vault-stub-consumer-dev")
+  // and VAULT reaches vault-dev's ConsumerApi (dev CONSUMERS entry of the same
+  // name); the config test checks both entries match.
+  //
+  // Secret (wrangler secret put, set to a fresh random value by the harnesses
+  // on each run): STUB_CONSUMER_KEY. Without it every request is refused.
+  //
+  // No compatibility_flags (G11).
+  "name": "vault-stub-consumer-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "minify": true,
+  "workers_dev": true,
+  "preview_urls": false,
+  "services": [
+    {
+      "binding": "APPROVALS",
+      "service": "approvals-dev",
+      "entrypoint": "ProviderApi",
+      "props": { "contract": 1, "deployment": "vault-stub-consumer-dev", "provider": "stub-consumer", "tenant": "your-tenant-dev" }
+    },
+    {
+      "binding": "VAULT",
+      "service": "vault-dev",
+      "entrypoint": "ConsumerApi",
+      "props": { "contract": 1, "deployment": "vault-stub-consumer-dev", "provider": "stub-consumer", "tenant": "your-tenant-dev" }
+    }
+  ],
+  "observability": { "enabled": true, "head_sampling_rate": 1 }
+}

@@ -1,0 +1,25 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §14.2",
+  "description": "approvalRef(approvalId) = hex(SHA-256(UTF-8 id))[0..12], computed by packages/contract/src/approval-ref.ts. pp prints this, never the full id.",
+  "cases": [
+    {
+      "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+      "approvalRef": "64ac7cef0aca"
+    },
+    {
+      "approvalId": "_-voY4YxIPExoiHAJ3BuHw",
+      "approvalRef": "e0985fcac23f"
+    },
+    {
+      "approvalId": "",
+      "approvalRef": "e3b0c44298fc"
+    },
+    {
+      "approvalId": "é",
+      "approvalRef": "4a99557e4033"
+    }
+  ]
+}

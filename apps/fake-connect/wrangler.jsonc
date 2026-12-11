@@ -1,0 +1,24 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Dev-only fake Connect Worker, deployed as vault-fake-connect-dev (plan
+  // Q36, P3-09). It lets the phase-3 dev exit run with no real vault at all,
+  // through the same CONNECT seam the Connect Container will use (Q27).
+  //
+  // Reachable only through vault-dev's CONNECT service binding: no route,
+  // workers_dev and preview_urls false. It binds nothing and has no vars.
+  // It holds public test data only: one vault, one item, one test value
+  // (the Q36 dev seed). It is never deployed to production, and no prod
+  // config names it (config test).
+  //
+  // Its single secret is TOKEN_DIGESTS: JSON { "<sha256 hex of a token>":
+  // ["<vault id>"] }, digests rather than credentials. Without it every
+  // request is 401. The phase-3 upgrade script puts it.
+  //
+  // No compatibility_flags (G11).
+  "name": "vault-fake-connect-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "minify": true,
+  "workers_dev": false,
+  "preview_urls": false
+}

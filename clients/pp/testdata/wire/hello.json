@@ -1,0 +1,32 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §13",
+  "description": "Unsigned (PROTOCOL.md §13.2). Versions and features only.",
+  "endpoint": "hello",
+  "signedBy": null,
+  "now": 1795510800,
+  "request": {
+    "method": "POST",
+    "url": "https://approve-test.invalid/device/v1/hello",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {},
+    "bodyText": "{}"
+  },
+  "responses": [
+    {
+      "name": "ok",
+      "httpStatus": 200,
+      "body": {
+        "contract": 1,
+        "minContract": 1,
+        "features": [
+          "pp-v1"
+        ]
+      }
+    }
+  ]
+}

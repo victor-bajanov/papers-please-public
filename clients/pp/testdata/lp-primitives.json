@@ -1,0 +1,183 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §2",
+  "description": "U32, U64, LP and OPT. value of u64 is a decimal string (it can exceed 2^53).",
+  "cases": [
+    {
+      "name": "u32 0",
+      "op": "u32",
+      "value": 0,
+      "hex": "00000000"
+    },
+    {
+      "name": "u32 1",
+      "op": "u32",
+      "value": 1,
+      "hex": "00000001"
+    },
+    {
+      "name": "u32 255",
+      "op": "u32",
+      "value": 255,
+      "hex": "000000ff"
+    },
+    {
+      "name": "u32 256",
+      "op": "u32",
+      "value": 256,
+      "hex": "00000100"
+    },
+    {
+      "name": "u32 65535",
+      "op": "u32",
+      "value": 65535,
+      "hex": "0000ffff"
+    },
+    {
+      "name": "u32 4294967295",
+      "op": "u32",
+      "value": 4294967295,
+      "hex": "ffffffff"
+    },
+    {
+      "name": "u64 0",
+      "op": "u64",
+      "value": "0",
+      "hex": "0000000000000000"
+    },
+    {
+      "name": "u64 1",
+      "op": "u64",
+      "value": "1",
+      "hex": "0000000000000001"
+    },
+    {
+      "name": "u64 4294967295",
+      "op": "u64",
+      "value": "4294967295",
+      "hex": "00000000ffffffff"
+    },
+    {
+      "name": "u64 4294967296",
+      "op": "u64",
+      "value": "4294967296",
+      "hex": "0000000100000000"
+    },
+    {
+      "name": "u64 1099511627776",
+      "op": "u64",
+      "value": "1099511627776",
+      "hex": "0000010000000000"
+    },
+    {
+      "name": "u64 18446744073709551615",
+      "op": "u64",
+      "value": "18446744073709551615",
+      "hex": "ffffffffffffffff"
+    },
+    {
+      "name": "lp empty string",
+      "op": "lp",
+      "input": {
+        "utf8": ""
+      },
+      "hex": "00000000"
+    },
+    {
+      "name": "lp one ASCII letter",
+      "op": "lp",
+      "input": {
+        "utf8": "a"
+      },
+      "hex": "0000000161"
+    },
+    {
+      "name": "lp the display domain",
+      "op": "lp",
+      "input": {
+        "utf8": "papers-please-display-v1"
+      },
+      "hex": "000000187061706572732d706c656173652d646973706c61792d7631"
+    },
+    {
+      "name": "lp two-byte UTF-8",
+      "op": "lp",
+      "input": {
+        "utf8": "é"
+      },
+      "hex": "00000002c3a9"
+    },
+    {
+      "name": "lp three-byte UTF-8 (arrow)",
+      "op": "lp",
+      "input": {
+        "utf8": "←"
+      },
+      "hex": "00000003e28690"
+    },
+    {
+      "name": "lp four-byte UTF-8 (astral)",
+      "op": "lp",
+      "input": {
+        "utf8": "😀"
+      },
+      "hex": "00000004f09f9880"
+    },
+    {
+      "name": "lp NUL is just a byte to LP",
+      "op": "lp",
+      "input": {
+        "utf8": "a\u0000b"
+      },
+      "hex": "00000003610062"
+    },
+    {
+      "name": "lp empty bytes",
+      "op": "lp",
+      "input": {
+        "hex": ""
+      },
+      "hex": "00000000"
+    },
+    {
+      "name": "lp one zero byte",
+      "op": "lp",
+      "input": {
+        "hex": "00"
+      },
+      "hex": "0000000100"
+    },
+    {
+      "name": "lp 32 bytes",
+      "op": "lp",
+      "input": {
+        "hex": "00000000000000000000000000000000ffffffffffffffffffffffffffffffff"
+      },
+      "hex": "0000002000000000000000000000000000000000ffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "opt absent",
+      "op": "opt",
+      "input": null,
+      "hex": "00"
+    },
+    {
+      "name": "opt empty string",
+      "op": "opt",
+      "input": {
+        "utf8": ""
+      },
+      "hex": "0100000000"
+    },
+    {
+      "name": "opt string",
+      "op": "opt",
+      "input": {
+        "utf8": "v1"
+      },
+      "hex": "01000000027631"
+    }
+  ]
+}

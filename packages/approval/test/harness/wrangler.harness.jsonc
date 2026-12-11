@@ -1,0 +1,23 @@
+{
+  // Test-only Worker for the unit pool (vitest.config.ts). Never deployed.
+  // Hosts, team domains and audiences are fixed test values on .example.test.
+  "name": "approvals-harness",
+  "main": "./harness-worker.ts",
+  "compatibility_date": "2026-11-01",
+  "durable_objects": {
+    "bindings": [{ "name": "HARNESS_DO", "class_name": "HarnessDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HarnessDO"] }],
+  "ratelimits": [{ "name": "SITE_RATE_LIMIT", "namespace_id": "9001", "simple": { "limit": 60, "period": 60 } }],
+  "vars": {
+    "DEPLOYMENT_NAME": "approvals-test",
+    "ALLOW_PII_IN_LOGS": "false",
+    "APPROVAL_RETENTION_DAYS": "90",
+    "VAPID_SUBJECT": "https://approve-acme.example.test/",
+    "TENANTS": "{\"acme\":{\"host\":\"approve-acme.example.test\",\"identity\":{\"kind\":\"access\",\"teamDomain\":\"https://acme-test.cloudflareaccess.com\",\"aud\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}},\"beta\":{\"host\":\"approve-beta.example.test\",\"identity\":{\"kind\":\"access\",\"teamDomain\":\"https://beta-test.cloudflareaccess.com\",\"aud\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}}",
+    "PROVIDERS": "{\"gmail-test\":{\"tenant\":\"acme\",\"provider\":\"gmail\"},\"xero-test\":{\"tenant\":\"acme\",\"provider\":\"xero\"},\"beta-mail\":{\"tenant\":\"beta\",\"provider\":\"gmail\"},\"browser-test\":{\"tenant\":\"acme\",\"provider\":\"browser\"}}",
+    "VERIFIERS": "{\"vault-test\":{\"tenants\":[\"acme\"]},\"vault-beta\":{\"tenants\":[\"beta\"]}}",
+    // the test server key of clients/pp/testdata/release-signature.json (TEST KEY, never enrol) for acme only
+    "DEVICE_SERVER_KEYS": "{\"acme\":{\"serverKey\":\"BLNJ84hBEzCujD1EcxWDuaYFKxNxQwHbFxOS3itx-C9hGqIcM-HDuu5Fg1vzHmHQ2Pa2uXdId9T1_g7gtg_zSLY\",\"serverKeyId\":\"pps_PxDiCqUOOjoNgfsTI7ypO6QhPDWUk5Pt2EiOhWUUOmY\"}}"
+  }
+}

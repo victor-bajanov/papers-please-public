@@ -1,0 +1,30 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Dev-only test RPC client for the phase-1 phone check (plan Q7, P1-15).
+  // Deployed only by scripts/harnesses/phone-check.sh, removed by its
+  // --teardown. Never deployed to production: approvals (prod) has an empty
+  // PROVIDERS registry and this Worker binds approvals-dev only.
+  //
+  // Its one binding reaches approvals-dev's ProviderApi with fixed props; the
+  // dev PROVIDERS entry "approvals-test-caller-dev" in
+  // apps/approvals/wrangler.jsonc must match them (config test).
+  //
+  // Secret (wrangler secret put, set to a fresh random value by the harness on
+  // each run): TEST_CALLER_KEY. Without it every request is refused.
+  //
+  // No compatibility_flags (G11).
+  "name": "approvals-test-caller-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "services": [
+    {
+      "binding": "APPROVALS",
+      "service": "approvals-dev",
+      "entrypoint": "ProviderApi",
+      "props": { "contract": 1, "deployment": "approvals-test-caller-dev", "provider": "test-caller", "tenant": "your-tenant-dev" }
+    }
+  ],
+  "observability": { "enabled": true, "head_sampling_rate": 1 }
+}

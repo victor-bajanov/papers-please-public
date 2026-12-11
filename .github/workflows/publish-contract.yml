@@ -1,0 +1,103 @@
+# Publishes @papers-please/contract to npm from the public repository, with
+# npm trusted publishing (GitHub OIDC) and provenance: no stored token. The
+# job runs only in victor-bajanov/papers-please-public; anywhere else
+# (the private source repository included) it is skipped.
+#
+# Release flow: after merging the release PR on the public repository, the
+# owner tags public `main` (vX.Y.Z) and pushes the tag; that push runs this
+# workflow. A commit that is not on public `main` is refused before packing.
+# The version is staged, not published: a maintainer approves it on npm with
+# 2FA (`npm stage approve <stage-id>` or npmjs.com). The trusted publisher is
+# stage-only, so a leaked repository token or a compromised step can at most
+# queue a version that nobody approves.
+#
+# Owner setup, once, on the public repository and on npmjs.com:
+# - create the GitHub environment `npm`, with deployment branches and tags
+#   limited to `main` and `v*` tags;
+# - add the package's npm "Trusted publisher": this repository, this workflow
+#   file (publish-contract.yml) and the environment `npm`, with "allow npm
+#   publish" and "allow npm dist-tag" both unticked (stage only).
+#
+# Actions are pinned by commit SHA; the comment names the release.
+name: publish-contract
+
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+
+concurrency:
+  group: publish-contract
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'victor-bajanov/papers-please-public'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Refuse a commit that is not on main
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor HEAD origin/main \
+            || { echo "::error::$(git rev-parse HEAD) is not on main; tag public main after merging the release PR"; exit 1; }
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: npm with trusted and staged publishing (>= 11.15.0)
+        run: npm install -g npm@11.21.3
+
+      - name: Install
+        run: pnpm install --frozen-lockfile --filter @papers-please/contract...
+
+      - name: Typecheck
+        run: pnpm --filter @papers-please/contract typecheck
+
+      - name: Test
+        run: pnpm --filter @papers-please/contract test
+
+      - name: Build
+        run: pnpm --filter @papers-please/contract build
+
+      - name: Skip if this version is already published
+        id: published
+        run: |
+          VERSION="$(node -p 'require("./packages/contract/package.json").version')"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if npm view "@papers-please/contract@${VERSION}" version >/dev/null 2>&1; then
+            echo "::notice::@papers-please/contract@${VERSION} is already on npm; nothing to publish"
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Pack (pnpm applies publishConfig.exports)
+        if: steps.published.outputs.published != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack"
+          pnpm --dir packages/contract pack --pack-destination "$RUNNER_TEMP/pack"
+
+      # npm stage publish packs the current folder and takes no tarball path,
+      # so it runs in the unpacked tarball pnpm made (exports already rewritten).
+      - name: Stage for approval, with provenance
+        if: steps.published.outputs.published != 'true'
+        env:
+          VERSION: ${{ steps.published.outputs.version }}
+        run: |
+          tar -xzf "$RUNNER_TEMP/pack/papers-please-contract-${VERSION}.tgz" -C "$RUNNER_TEMP/pack"
+          cd "$RUNNER_TEMP/pack/package"
+          npm stage publish --provenance --access public
+          echo "::notice::@papers-please/contract@${VERSION} is staged; approve it on npmjs.com or with npm stage approve"

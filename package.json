@@ -1,0 +1,20 @@
+{
+  "name": "papers-please",
+  "private": true,
+  "version": "0.0.0",
+  "packageManager": "pnpm@9.12.0",
+  "scripts": {
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "test:infra": "bash infra/tests/lock-file.test.sh && tofu -chdir=infra/modules/approvals init -backend=false && tofu -chdir=infra/modules/approvals test && tofu -chdir=infra init -backend=false && tofu -chdir=infra test && bash infra/tests/create-infra-token.test.sh && bash infra/tests/tofu-wrapper.test.sh"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "0.12.21",
+    "@cloudflare/workers-types": "4.20260504.1",
+    "@types/node": "^22.0.0",
+    "miniflare": "4.20260430.0",
+    "typescript": "^5.5.0",
+    "vitest": "3.2.4",
+    "wrangler": "4.166.0"
+  }
+}

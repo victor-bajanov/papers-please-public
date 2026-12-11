@@ -1,0 +1,497 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §7",
+  "description": "displayQuote(input) = output. inputCodePoints is normative (JSON escapes make some inputs hard to read). Every output is printable ASCII with no double space, so cleanDialogText leaves it unchanged.",
+  "cases": [
+    {
+      "name": "bare word",
+      "input": "wrangler",
+      "inputCodePoints": [
+        119,
+        114,
+        97,
+        110,
+        103,
+        108,
+        101,
+        114
+      ],
+      "output": "wrangler"
+    },
+    {
+      "name": "bare subcommand",
+      "input": "deploy",
+      "inputCodePoints": [
+        100,
+        101,
+        112,
+        108,
+        111,
+        121
+      ],
+      "output": "deploy"
+    },
+    {
+      "name": "bare flag with =",
+      "input": "--env=production",
+      "inputCodePoints": [
+        45,
+        45,
+        101,
+        110,
+        118,
+        61,
+        112,
+        114,
+        111,
+        100,
+        117,
+        99,
+        116,
+        105,
+        111,
+        110
+      ],
+      "output": "--env=production"
+    },
+    {
+      "name": "every bare punctuation",
+      "input": "a@b%c+d=e:f,g.h/i_j-k",
+      "inputCodePoints": [
+        97,
+        64,
+        98,
+        37,
+        99,
+        43,
+        100,
+        61,
+        101,
+        58,
+        102,
+        44,
+        103,
+        46,
+        104,
+        47,
+        105,
+        95,
+        106,
+        45,
+        107
+      ],
+      "output": "a@b%c+d=e:f,g.h/i_j-k"
+    },
+    {
+      "name": "bare path",
+      "input": "/usr/local/bin/node",
+      "inputCodePoints": [
+        47,
+        117,
+        115,
+        114,
+        47,
+        108,
+        111,
+        99,
+        97,
+        108,
+        47,
+        98,
+        105,
+        110,
+        47,
+        110,
+        111,
+        100,
+        101
+      ],
+      "output": "/usr/local/bin/node"
+    },
+    {
+      "name": "single hyphen",
+      "input": "-",
+      "inputCodePoints": [
+        45
+      ],
+      "output": "-"
+    },
+    {
+      "name": "empty string",
+      "input": "",
+      "inputCodePoints": [],
+      "output": "''"
+    },
+    {
+      "name": "one space inside",
+      "input": "hello world",
+      "inputCodePoints": [
+        104,
+        101,
+        108,
+        108,
+        111,
+        32,
+        119,
+        111,
+        114,
+        108,
+        100
+      ],
+      "output": "'hello world'"
+    },
+    {
+      "name": "apostrophe",
+      "input": "it's",
+      "inputCodePoints": [
+        105,
+        116,
+        39,
+        115
+      ],
+      "output": "'it'\\''s'"
+    },
+    {
+      "name": "only an apostrophe",
+      "input": "'",
+      "inputCodePoints": [
+        39
+      ],
+      "output": "''\\'''"
+    },
+    {
+      "name": "shell metacharacters",
+      "input": "a;b|c&d",
+      "inputCodePoints": [
+        97,
+        59,
+        98,
+        124,
+        99,
+        38,
+        100
+      ],
+      "output": "'a;b|c&d'"
+    },
+    {
+      "name": "dollar variable",
+      "input": "$HOME",
+      "inputCodePoints": [
+        36,
+        72,
+        79,
+        77,
+        69
+      ],
+      "output": "'$HOME'"
+    },
+    {
+      "name": "backticks",
+      "input": "`id`",
+      "inputCodePoints": [
+        96,
+        105,
+        100,
+        96
+      ],
+      "output": "$'\\u0060id\\u0060'"
+    },
+    {
+      "name": "a lone backtick",
+      "input": "`",
+      "inputCodePoints": [
+        96
+      ],
+      "output": "$'\\u0060'"
+    },
+    {
+      "name": "a backtick inside a printable string",
+      "input": "a`b c",
+      "inputCodePoints": [
+        97,
+        96,
+        98,
+        32,
+        99
+      ],
+      "output": "$'a\\u0060b c'"
+    },
+    {
+      "name": "tilde",
+      "input": "~/code",
+      "inputCodePoints": [
+        126,
+        47,
+        99,
+        111,
+        100,
+        101
+      ],
+      "output": "'~/code'"
+    },
+    {
+      "name": "glob star",
+      "input": "*.js",
+      "inputCodePoints": [
+        42,
+        46,
+        106,
+        115
+      ],
+      "output": "'*.js'"
+    },
+    {
+      "name": "backslash alone (printable, so single-quoted)",
+      "input": "\\",
+      "inputCodePoints": [
+        92
+      ],
+      "output": "'\\'"
+    },
+    {
+      "name": "leading and trailing single spaces",
+      "input": " x ",
+      "inputCodePoints": [
+        32,
+        120,
+        32
+      ],
+      "output": "' x '"
+    },
+    {
+      "name": "double space",
+      "input": "a  b",
+      "inputCodePoints": [
+        97,
+        32,
+        32,
+        98
+      ],
+      "output": "$'a \\u0020b'"
+    },
+    {
+      "name": "triple space",
+      "input": "a   b",
+      "inputCodePoints": [
+        97,
+        32,
+        32,
+        32,
+        98
+      ],
+      "output": "$'a \\u0020\\u0020b'"
+    },
+    {
+      "name": "two spaces only",
+      "input": "  ",
+      "inputCodePoints": [
+        32,
+        32
+      ],
+      "output": "$' \\u0020'"
+    },
+    {
+      "name": "newline",
+      "input": "line\nbreak",
+      "inputCodePoints": [
+        108,
+        105,
+        110,
+        101,
+        10,
+        98,
+        114,
+        101,
+        97,
+        107
+      ],
+      "output": "$'line\\u000Abreak'"
+    },
+    {
+      "name": "tab",
+      "input": "a\tb",
+      "inputCodePoints": [
+        97,
+        9,
+        98
+      ],
+      "output": "$'a\\u0009b'"
+    },
+    {
+      "name": "carriage return",
+      "input": "a\rb",
+      "inputCodePoints": [
+        97,
+        13,
+        98
+      ],
+      "output": "$'a\\u000Db'"
+    },
+    {
+      "name": "NUL",
+      "input": "a\u0000b",
+      "inputCodePoints": [
+        97,
+        0,
+        98
+      ],
+      "output": "$'a\\u0000b'"
+    },
+    {
+      "name": "DEL",
+      "input": "ab",
+      "inputCodePoints": [
+        97,
+        127,
+        98
+      ],
+      "output": "$'a\\u007Fb'"
+    },
+    {
+      "name": "non-breaking space",
+      "input": "a b",
+      "inputCodePoints": [
+        97,
+        160,
+        98
+      ],
+      "output": "$'a\\u00A0b'"
+    },
+    {
+      "name": "bidi override U+202E",
+      "input": "deploy‮--force",
+      "inputCodePoints": [
+        100,
+        101,
+        112,
+        108,
+        111,
+        121,
+        8238,
+        45,
+        45,
+        102,
+        111,
+        114,
+        99,
+        101
+      ],
+      "output": "$'deploy\\u202E--force'"
+    },
+    {
+      "name": "zero-width space U+200B",
+      "input": "pro​duction",
+      "inputCodePoints": [
+        112,
+        114,
+        111,
+        8203,
+        100,
+        117,
+        99,
+        116,
+        105,
+        111,
+        110
+      ],
+      "output": "$'pro\\u200Bduction'"
+    },
+    {
+      "name": "Cyrillic а homoglyph in paypal",
+      "input": "pаypal",
+      "inputCodePoints": [
+        112,
+        1072,
+        121,
+        112,
+        97,
+        108
+      ],
+      "output": "$'p\\u0430ypal'"
+    },
+    {
+      "name": "Latin-1 letter",
+      "input": "café",
+      "inputCodePoints": [
+        99,
+        97,
+        102,
+        233
+      ],
+      "output": "$'caf\\u00E9'"
+    },
+    {
+      "name": "astral emoji",
+      "input": "rocket 🚀",
+      "inputCodePoints": [
+        114,
+        111,
+        99,
+        107,
+        101,
+        116,
+        32,
+        128640
+      ],
+      "output": "$'rocket \\U0001F680'"
+    },
+    {
+      "name": "astral only",
+      "input": "𝐀",
+      "inputCodePoints": [
+        119808
+      ],
+      "output": "$'\\U0001D400'"
+    },
+    {
+      "name": "apostrophe and backslash in $'' form",
+      "input": "it's a\\b\n",
+      "inputCodePoints": [
+        105,
+        116,
+        39,
+        115,
+        32,
+        97,
+        92,
+        98,
+        10
+      ],
+      "output": "$'it\\'s a\\\\b\\u000A'"
+    },
+    {
+      "name": "line separator U+2028",
+      "input": "a b",
+      "inputCodePoints": [
+        97,
+        8232,
+        98
+      ],
+      "output": "$'a\\u2028b'"
+    },
+    {
+      "name": "BOM U+FEFF",
+      "input": "﻿x",
+      "inputCodePoints": [
+        65279,
+        120
+      ],
+      "output": "$'\\uFEFFx'"
+    },
+    {
+      "name": "combining marks",
+      "input": "é́́́́",
+      "inputCodePoints": [
+        101,
+        769,
+        769,
+        769,
+        769,
+        769
+      ],
+      "output": "$'e\\u0301\\u0301\\u0301\\u0301\\u0301'"
+    }
+  ]
+}

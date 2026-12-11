@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: BUSL-1.1
+# XcodeGen spec for the two pp-agent app targets (plan card A2, D1, D2, D21, D22). The logic is the local
+# package PPAgentCore; Agent/ is the thin shell. The generated PPAgent.xcodeproj is not committed.
+name: PPAgent
+options:
+  deploymentTarget:
+    macOS: "14.0"
+packages:
+  PPAgentCore:
+    path: "."
+settings:
+  base:
+    DEVELOPMENT_TEAM: U8Q784665S
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.0"
+  configs:
+    Debug:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG PPAGENT_DEVELOPMENT"
+    Release:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: PPAGENT_DEVELOPER_ID
+targets:
+  PPAgent:
+    type: application
+    platform: macOS
+    sources:
+      - path: Agent
+        excludes: [PPAgentTest.entitlements]
+    dependencies:
+      - package: PPAgentCore
+        product: PPAgentCore
+    scheme: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.papers-please.pp-agent
+        PRODUCT_NAME: PPAgent
+        EXECUTABLE_NAME: pp-agent
+        CODE_SIGN_ENTITLEMENTS: Agent/PPAgent.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+        ENABLE_DEBUG_DYLIB: NO
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSBackgroundOnly: YES
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+  PPAgentTest:
+    type: application
+    platform: macOS
+    sources:
+      - path: Agent
+        excludes: [PPAgent.entitlements]
+    dependencies:
+      - package: PPAgentCore
+        product: PPAgentCore
+    scheme: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.papers-please.pp-agent.test
+        PRODUCT_NAME: PPAgentTest
+        EXECUTABLE_NAME: pp-agent
+        CODE_SIGN_ENTITLEMENTS: Agent/PPAgentTest.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+        ENABLE_DEBUG_DYLIB: NO
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSBackgroundOnly: YES
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1

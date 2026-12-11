@@ -1,0 +1,8 @@
+{
+  // Test-only Worker for the unit pool (vitest.config.ts). Never deployed.
+  // Its registries and test-only slot tokens come from test/harness/pool.ts.
+  // No bindings of any kind, no compatibility_flags.
+  "name": "vault-unit",
+  "main": "./unit-entry.ts",
+  "compatibility_date": "2026-11-01"
+}

@@ -1,0 +1,178 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §13",
+  "description": "Long poll; waitMs at most 25000.",
+  "endpoint": "approvals/get",
+  "signedBy": "test-key-1",
+  "now": 1795510800,
+  "request": {
+    "method": "POST",
+    "url": "https://approve-test.invalid/device/v1/approvals/get",
+    "headers": {
+      "content-type": "application/json",
+      "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+      "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"aeO1LvxbZhtk33GCR98HZQ\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+      "signature": "pp=:VLkMjRJfAZXHLY4FqKJOYgzES1zagqzuYylUci52JDVlruQxyxHnFU5xqiYR9wGMEff09JBHh2I9Rv2oql3tFw==:"
+    },
+    "body": {
+      "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+      "waitMs": 25000
+    },
+    "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+  },
+  "responses": [
+    {
+      "name": "pending",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "expiresAt": "2026-11-24T09:05:00Z"
+      }
+    },
+    {
+      "name": "approved",
+      "httpStatus": 200,
+      "body": {
+        "status": "approved"
+      }
+    },
+    {
+      "name": "denied",
+      "httpStatus": 200,
+      "body": {
+        "status": "denied"
+      }
+    },
+    {
+      "name": "expired",
+      "httpStatus": 200,
+      "body": {
+        "status": "expired"
+      }
+    },
+    {
+      "name": "failed",
+      "httpStatus": 200,
+      "body": {
+        "status": "failed"
+      }
+    },
+    {
+      "name": "cancelled",
+      "httpStatus": 200,
+      "body": {
+        "status": "cancelled"
+      }
+    },
+    {
+      "name": "not_found",
+      "httpStatus": 200,
+      "body": {
+        "status": "not_found"
+      }
+    },
+    {
+      "name": "pending with backoff",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "expiresAt": "2026-11-24T09:05:00Z",
+        "retryAfterSeconds": 5
+      }
+    },
+    {
+      "name": "hostile: negative retryAfterSeconds",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "expiresAt": "2026-11-24T09:05:00Z",
+        "retryAfterSeconds": -1
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§14.1 retryAfterSeconds is an integer from 1 (then capped at 60)"
+      }
+    },
+    {
+      "name": "hostile: fractional retryAfterSeconds",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "expiresAt": "2026-11-24T09:05:00Z",
+        "retryAfterSeconds": 1.5
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§14.1 retryAfterSeconds is an integer from 1 (then capped at 60)"
+      }
+    },
+    {
+      "name": "hostile: zero retryAfterSeconds",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "expiresAt": "2026-11-24T09:05:00Z",
+        "retryAfterSeconds": 0
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§14.1 retryAfterSeconds is an integer from 1 (then capped at 60)"
+      }
+    }
+  ],
+  "negativeRequests": [
+    {
+      "name": "approvalId outside the grammar",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals/get",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:0o4dg2JmfWn4kmmTcLczoIuRfnXO+FHcxMcqdi6Sfmk=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"OU8UEgiqC9TgFaK3gZzU6Q\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:RZB47k/ZQSx1aVul0JVyaLDi0XsPoTq9K5MopmlrLkZ9A9q5rfPl3p8tgDsBV9Xr9btYE6AiUbA2y0BBOM1HVw==:"
+        },
+        "body": {
+          "approvalId": "apr_TEST_0001",
+          "waitMs": 25000
+        },
+        "bodyText": "{\"approvalId\":\"apr_TEST_0001\",\"waitMs\":25000}"
+      },
+      "rule": "§13.1 approvalId grammar",
+      "server": {
+        "httpStatus": 400,
+        "body": {
+          "error": "invalid_request"
+        }
+      }
+    },
+    {
+      "name": "another device's approval",
+      "state": "s4sjL-9Cycp7mqG-tLJbtQ was created by test-key-1",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals/get",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"9zM47kLP-8ZxTNH9bHuotA\";keyid=\"ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:HIgIpd7Bzj85f1IL4a3VgmJB1P5myeZCojfOrD/iRFR10SbULrAxskL5AiPuwI3SwXBvt7h0yYWrL4JHR/4Tnw==:"
+        },
+        "body": {
+          "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+          "waitMs": 25000
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "rule": "§13.1 ownership",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "not_found"
+        }
+      }
+    }
+  ]
+}

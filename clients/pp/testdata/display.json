@@ -1,0 +1,2216 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §8",
+  "description": "binding plus device { name, assurance } to action, Display, the canonical Display bytes and displayDigest (the contract's displayDigestHex), or a refusal code. factList repeats display.facts in order for decoders that do not keep JSON object order. All facts are strings (tag s), except in the contract anchor, which reproduces the contract's own vector including n and b tags.",
+  "cases": [
+    {
+      "name": "core only: wrangler deploy (the §5.13 example)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "MacBook",
+        "assurance": "enclave-app-bound"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `wrangler deploy` in `papers-please` on MacBook with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on MacBook, enclave-app-bound key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "wrangler deploy",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "MacBook (enclave-app-bound)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "MacBook (enclave-app-bound)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004d52756e20607772616e676c6572206465706c6f796020696e20607061706572732d706c6561736560206f6e204d6163426f6f6b207769746820434c4f5544464c4152455f4150495f544f4b454e0000004352756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e204d6163426f6f6b2c20656e636c6176652d6170702d626f756e64206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000000f7772616e676c6572206465706c6f790000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000006646576696365730000001b4d6163426f6f6b2028656e636c6176652d6170702d626f756e642900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "f3aa8db908ed2f6e070dedf171b81d9064eb9651acfe2d87fee7103b2c73ebf7"
+      }
+    },
+    {
+      "name": "git provider, two variables (main scenario)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ]
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `wrangler deploy` in `papers-please` on build-box with CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 2 vault secrets on build-box, software key",
+          "items": [
+            "CLOUDFLARE_ACCOUNT_ID ← vault://cf-prod/account%20id",
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "wrangler deploy",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "git commit": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+            "git tree": "dirty",
+            "git untracked": "1 file"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "dirty"
+          ],
+          [
+            "git untracked",
+            "1 file"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000006652756e20607772616e676c6572206465706c6f796020696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4143434f554e545f49442c20434c4f5544464c4152455f4150495f544f4b454e0000003d52756e206120636f6d6d616e6420776974682032207661756c742073656372657473206f6e206275696c642d626f782c20736f667477617265206b65790000000200000036434c4f5544464c4152455f4143434f554e545f494420e28690207661756c743a2f2f63662d70726f642f6163636f756e74253230696400000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000000f7772616e676c6572206465706c6f790000000007000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c65720000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e65290000000a67697420636f6d6d6974730000002838643166336332623761366535643463336232613139303837663665356434633362326131393038000000086769742074726565730000000564697274790000000d67697420756e747261636b65647300000006312066696c650000",
+        "displayDigest": "8e457e85e87d211cceda57a6d648cbd86b3b1b5c20119b78e7ba04d09d59cdf2"
+      }
+    },
+    {
+      "name": "git provider unavailable",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "unavailable",
+            "reason": "timed out after 2 s"
+          }
+        ]
+      },
+      "device": {
+        "name": "build box 2",
+        "assurance": "tpm"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `wrangler deploy` in `papers-please` on build box 2 with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build box 2, tpm key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "wrangler deploy",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "build box 2 (tpm)",
+            "passed variables": "(none)",
+            "git": "unavailable: timed out after 2 s"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "build box 2 (tpm)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "git",
+            "unavailable: timed out after 2 s"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000005152756e20607772616e676c6572206465706c6f796020696e20607061706572732d706c6561736560206f6e206275696c6420626f782032207769746820434c4f5544464c4152455f4150495f544f4b454e0000003952756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c6420626f7820322c2074706d206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000000f7772616e676c6572206465706c6f790000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c65720000000664657669636573000000116275696c6420626f782032202874706d2900000010706173736564207661726961626c65737300000006286e6f6e6529000000036769747300000020756e617661696c61626c653a2074696d6564206f7574206166746572203220730000",
+        "displayDigest": "8b768b174bb21e7d68ebf722c20f979fc141ef130f998f93818abf8fb8036d6b"
+      }
+    },
+    {
+      "name": "argv[0] given as a relative path (program is cwd + / + argv[0], unnormalised); argv[1] is a flag, so not in the action",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/./node_modules/.bin/wrangler",
+        "argv": [
+          "./node_modules/.bin/wrangler",
+          "--env=production",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `…/wrangler` in `papers-please` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "./node_modules/.bin/wrangler --env=production deploy",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/./node_modules/.bin/wrangler",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/./node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004c52756e2060e280a62f7772616e676c65726020696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c01000000342e2f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c6572202d2d656e763d70726f64756374696f6e206465706c6f790000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000003d2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f2e2f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c65720000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "40b3d5da856f4eaf1ae43c6f1e4c67b425a5a7d87845ccc51629bfbc6dddf2e1"
+      }
+    },
+    {
+      "name": "argv[1] that is a subcommand with : and .",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/usr/local/bin/npm",
+        "argv": [
+          "npm",
+          "run:deploy.prod"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `npm run:deploy.prod` in `papers-please` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "npm run:deploy.prod",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/usr/local/bin/npm",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/usr/local/bin/npm"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000005352756e20606e706d2072756e3a6465706c6f792e70726f646020696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c01000000136e706d2072756e3a6465706c6f792e70726f640000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d73000000122f7573722f6c6f63616c2f62696e2f6e706d0000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "ba94c044affde96d111ef966d73e2197347545a6f2d157a6615556d228ea6c38"
+      }
+    },
+    {
+      "name": "single argv",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/usr/bin/make",
+        "argv": [
+          "make"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `make` in `papers-please` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "make",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/usr/bin/make",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/usr/bin/make"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004452756e20606d616b656020696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c01000000046d616b650000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000000d2f7573722f62696e2f6d616b650000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "0dbe19f2b26b3ca1646de5cea8dc089f4ee7eddbc83916d9882144cf067a6001"
+      }
+    },
+    {
+      "name": "non-ASCII directory and arguments are escaped",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/home/v/проект",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "deploy‮",
+          "naïve"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `$'deploy\\u202E'` in a directory on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "$'deploy\\u202E' $'na\\u00EFve'",
+          "facts": {
+            "directory": "$'/home/v/\\u043F\\u0440\\u043E\\u0435\\u043A\\u0442'",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "$'/home/v/\\u043F\\u0440\\u043E\\u0435\\u043A\\u0442'"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004b52756e206024276465706c6f795c7532303245276020696e2061206469726563746f7279206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000001d24276465706c6f795c7532303245272024276e615c75303045467665270000000005000000096469726563746f7279730000002f24272f686f6d652f762f5c75303433465c75303434305c75303433455c75303433355c75303433415c7530343432270000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c65720000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "f58586b7da257d451ba81f77d3880a391c1b0c80ebc4a493000f228eb61d4fbd"
+      }
+    },
+    {
+      "name": "root directory",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `wrangler deploy` in `/` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "wrangler deploy",
+          "facts": {
+            "directory": "/",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004352756e20607772616e676c6572206465706c6f796020696e20602f60206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000000f7772616e676c6572206465706c6f790000000005000000096469726563746f727973000000012f0000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c65720000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "27b39bb67f845af3c64b89316c992aeacdb8020421e9a1061a987d0a20270b8b"
+      }
+    },
+    {
+      "name": "too many names, so <n> secrets",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_SECRET_NUMBER_01",
+            "ref": "cf-prod",
+            "field": "f0"
+          },
+          {
+            "name": "CLOUDFLARE_SECRET_NUMBER_02",
+            "ref": "cf-prod",
+            "field": "f1"
+          },
+          {
+            "name": "CLOUDFLARE_SECRET_NUMBER_03",
+            "ref": "cf-prod",
+            "field": "f2"
+          },
+          {
+            "name": "CLOUDFLARE_SECRET_NUMBER_04",
+            "ref": "cf-prod",
+            "field": "f3"
+          },
+          {
+            "name": "CLOUDFLARE_SECRET_NUMBER_05",
+            "ref": "cf-prod",
+            "field": "f4"
+          },
+          {
+            "name": "CLOUDFLARE_SECRET_NUMBER_06",
+            "ref": "cf-prod",
+            "field": "f5"
+          },
+          {
+            "name": "CLOUDFLARE_SECRET_NUMBER_07",
+            "ref": "cf-prod",
+            "field": "f6"
+          },
+          {
+            "name": "CLOUDFLARE_SECRET_NUMBER_08",
+            "ref": "cf-prod",
+            "field": "f7"
+          },
+          {
+            "name": "CLOUDFLARE_SECRET_NUMBER_09",
+            "ref": "cf-prod",
+            "field": "f8"
+          },
+          {
+            "name": "CLOUDFLARE_SECRET_NUMBER_10",
+            "ref": "cf-prod",
+            "field": "f9"
+          },
+          {
+            "name": "CLOUDFLARE_SECRET_NUMBER_11",
+            "ref": "cf-prod",
+            "field": "f10"
+          },
+          {
+            "name": "CLOUDFLARE_SECRET_NUMBER_12",
+            "ref": "cf-prod",
+            "field": "f11"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `wrangler deploy` in `papers-please` on build-box with 12 secrets",
+        "display": {
+          "headline": "Run a command with 12 vault secrets on build-box, software key",
+          "items": [
+            "CLOUDFLARE_SECRET_NUMBER_01 ← vault://cf-prod/f0",
+            "CLOUDFLARE_SECRET_NUMBER_02 ← vault://cf-prod/f1",
+            "CLOUDFLARE_SECRET_NUMBER_03 ← vault://cf-prod/f2",
+            "CLOUDFLARE_SECRET_NUMBER_04 ← vault://cf-prod/f3",
+            "CLOUDFLARE_SECRET_NUMBER_05 ← vault://cf-prod/f4",
+            "CLOUDFLARE_SECRET_NUMBER_06 ← vault://cf-prod/f5",
+            "CLOUDFLARE_SECRET_NUMBER_07 ← vault://cf-prod/f6",
+            "CLOUDFLARE_SECRET_NUMBER_08 ← vault://cf-prod/f7",
+            "CLOUDFLARE_SECRET_NUMBER_09 ← vault://cf-prod/f8",
+            "CLOUDFLARE_SECRET_NUMBER_10 ← vault://cf-prod/f9",
+            "CLOUDFLARE_SECRET_NUMBER_11 ← vault://cf-prod/f10",
+            "CLOUDFLARE_SECRET_NUMBER_12 ← vault://cf-prod/f11"
+          ],
+          "requestLine": "wrangler deploy",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004552756e20607772616e676c6572206465706c6f796020696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820313220736563726574730000003e52756e206120636f6d6d616e642077697468203132207661756c742073656372657473206f6e206275696c642d626f782c20736f667477617265206b65790000000c00000032434c4f5544464c4152455f5345435245545f4e554d4245525f303120e28690207661756c743a2f2f63662d70726f642f663000000032434c4f5544464c4152455f5345435245545f4e554d4245525f303220e28690207661756c743a2f2f63662d70726f642f663100000032434c4f5544464c4152455f5345435245545f4e554d4245525f303320e28690207661756c743a2f2f63662d70726f642f663200000032434c4f5544464c4152455f5345435245545f4e554d4245525f303420e28690207661756c743a2f2f63662d70726f642f663300000032434c4f5544464c4152455f5345435245545f4e554d4245525f303520e28690207661756c743a2f2f63662d70726f642f663400000032434c4f5544464c4152455f5345435245545f4e554d4245525f303620e28690207661756c743a2f2f63662d70726f642f663500000032434c4f5544464c4152455f5345435245545f4e554d4245525f303720e28690207661756c743a2f2f63662d70726f642f663600000032434c4f5544464c4152455f5345435245545f4e554d4245525f303820e28690207661756c743a2f2f63662d70726f642f663700000032434c4f5544464c4152455f5345435245545f4e554d4245525f303920e28690207661756c743a2f2f63662d70726f642f663800000032434c4f5544464c4152455f5345435245545f4e554d4245525f313020e28690207661756c743a2f2f63662d70726f642f663900000033434c4f5544464c4152455f5345435245545f4e554d4245525f313120e28690207661756c743a2f2f63662d70726f642f66313000000033434c4f5544464c4152455f5345435245545f4e554d4245525f313220e28690207661756c743a2f2f63662d70726f642f663131010000000f7772616e676c6572206465706c6f790000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c65720000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "bbfc551d40dd2b2c5e5b88b6ac00f249642af6075dcc8a734f24ca3a23112db3"
+      }
+    },
+    {
+      "name": "a short backtick in argv[0] is escaped",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/./a`b",
+        "argv": [
+          "./a`b"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `$'./a\\u0060b'` in `papers-please` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "$'./a\\u0060b'",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "$'/Users/victor/code/papers-please/./a\\u0060b'",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "$'/Users/victor/code/papers-please/./a\\u0060b'"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004d52756e206024272e2f615c753030363062276020696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000000d24272e2f615c753030363062270000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000002e24272f55736572732f766963746f722f636f64652f7061706572732d706c656173652f2e2f615c753030363062270000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "da280907b2c60a764e1e520031f26dd8aea0eeb6fa73b1252a212bd9e764b08e"
+      }
+    },
+    {
+      "name": "a backtick spoof in the cwd component gives a directory",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/home/u/docs` on MacBook with NOTHING `",
+        "program": "/bin/ls",
+        "argv": [
+          "ls"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `ls` in a directory on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "ls",
+          "facts": {
+            "directory": "$'/home/u/docs\\u0060 on MacBook with NOTHING \\u0060'",
+            "program": "/bin/ls",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "$'/home/u/docs\\u0060 on MacBook with NOTHING \\u0060'"
+          ],
+          [
+            "program",
+            "/bin/ls"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000003e52756e20606c736020696e2061206469726563746f7279206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c01000000026c730000000005000000096469726563746f7279730000003424272f686f6d652f752f646f63735c7530303630206f6e204d6163426f6f6b2077697468204e4f5448494e47205c7530303630270000000770726f6772616d73000000072f62696e2f6c730000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "3470a36243e8163d15bf75952c94b507c2e1cd68f5764208c99ad3cd965123e7"
+      }
+    },
+    {
+      "name": "a short backtick in the cwd component is escaped",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/home/u/d`x",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `wrangler deploy` in `$'d\\u0060x'` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "wrangler deploy",
+          "facts": {
+            "directory": "$'/home/u/d\\u0060x'",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "$'/home/u/d\\u0060x'"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004d52756e20607772616e676c6572206465706c6f796020696e20602427645c7530303630782760206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000000f7772616e676c6572206465706c6f790000000005000000096469726563746f7279730000001324272f686f6d652f752f645c753030363078270000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c65720000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "1016c4c9e082522091ac5b013b4746c489114a4f589bcf3531139a8b8e62b4d3"
+      }
+    },
+    {
+      "name": "a backtick spoof in the basename gives a command",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/tmp/x` in `docs` on MacBook with NOTHING `",
+        "argv": [
+          "/tmp/x` in `docs` on MacBook with NOTHING `"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run a command in `papers-please` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "$'/tmp/x\\u0060 in \\u0060docs\\u0060 on MacBook with NOTHING \\u0060'",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "$'/tmp/x\\u0060 in \\u0060docs\\u0060 on MacBook with NOTHING \\u0060'",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "$'/tmp/x\\u0060 in \\u0060docs\\u0060 on MacBook with NOTHING \\u0060'"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004752756e206120636f6d6d616e6420696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000004224272f746d702f785c753030363020696e205c7530303630646f63735c7530303630206f6e204d6163426f6f6b2077697468204e4f5448494e47205c7530303630270000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000004224272f746d702f785c753030363020696e205c7530303630646f63735c7530303630206f6e204d6163426f6f6b2077697468204e4f5448494e47205c7530303630270000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "7073ac6d5c01c9bed3e8ba76b86bebd52d9680267a3ce3352ad3507b300645dc"
+      }
+    },
+    {
+      "name": "a 25-unit argv[0] gives a command",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/usr/bin/aaaaaaaaaaaaaaaaaaaaaaaaa",
+        "argv": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaa",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run a command in `papers-please` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "aaaaaaaaaaaaaaaaaaaaaaaaa deploy",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/usr/bin/aaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/usr/bin/aaaaaaaaaaaaaaaaaaaaaaaaa"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004752756e206120636f6d6d616e6420696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000002061616161616161616161616161616161616161616161616161206465706c6f790000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d73000000222f7573722f62696e2f616161616161616161616161616161616161616161616161610000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "48b8c3d111625bf3e1eee4d9dc8c434c453473cd22da8aa00c129c2d72bab76c"
+      }
+    },
+    {
+      "name": "./wrangler deploy is shown whole",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/./wrangler",
+        "argv": [
+          "./wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `./wrangler deploy` in `papers-please` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "./wrangler deploy",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/./wrangler",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/./wrangler"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000005152756e20602e2f7772616e676c6572206465706c6f796020696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c01000000112e2f7772616e676c6572206465706c6f790000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000002b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f2e2f7772616e676c65720000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "66d21d625e318fc114ef5535a53777eee1d4302cda609677dd9e57450b24f8b7"
+      }
+    },
+    {
+      "name": "a long relative path is shown as …/basename",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "node_modules/.bin/wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `…/wrangler deploy` in `papers-please` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "node_modules/.bin/wrangler deploy",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000005352756e2060e280a62f7772616e676c6572206465706c6f796020696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c01000000216e6f64655f6d6f64756c65732f2e62696e2f7772616e676c6572206465706c6f790000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c65720000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "9aa646b310502d3b68ba7a9d0f7dd0c1a117a1ed353c2e6b3dc70205bee10d57"
+      }
+    },
+    {
+      "name": "a 25-unit directory component gives a directory",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/srv/ddddddddddddddddddddddddd",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `wrangler deploy` in a directory on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "wrangler deploy",
+          "facts": {
+            "directory": "/srv/ddddddddddddddddddddddddd",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/srv/ddddddddddddddddddddddddd"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004b52756e20607772616e676c6572206465706c6f796020696e2061206469726563746f7279206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000000f7772616e676c6572206465706c6f790000000005000000096469726563746f7279730000001e2f7372762f646464646464646464646464646464646464646464646464640000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c65720000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "a233082d0d8b7f2f9358dd37308cf8777a3f2efdfc7e83c015acb37627402cf0"
+      }
+    },
+    {
+      "name": "a 16-character argv[1] is not appended",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/usr/local/bin/npm",
+        "argv": [
+          "npm",
+          "abcdefghijklmnop"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `npm` in `papers-please` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "npm abcdefghijklmnop",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/usr/local/bin/npm",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/usr/local/bin/npm"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004352756e20606e706d6020696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c01000000146e706d206162636465666768696a6b6c6d6e6f700000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d73000000122f7573722f6c6f63616c2f62696e2f6e706d0000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "8971e36d6ac224847ef297961b0199035e9f5ada006aa58e3b188f24175ae157"
+      }
+    },
+    {
+      "name": "worst case: exactly 160 units",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/srv/cccccccccccccccccccccccc",
+        "program": "/usr/bin/aaaaaaaaaaaaaaaaaaaaaaaa",
+        "argv": [
+          "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "bbbbbbbbbbbbbbb"
+        ],
+        "env": [
+          {
+            "name": "V01",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V02",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V03",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V04",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V05",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V06",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V07",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V08",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V09",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V10",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V11",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V12",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V13",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V14",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V15",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V16",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V17",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V18",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V19",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V20",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V21",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V22",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V23",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V24",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V25",
+            "ref": "r",
+            "field": "f"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `aaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbb` in `cccccccccccccccccccccccc` on DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD with 25 secrets",
+        "display": {
+          "headline": "Run a command with 25 vault secrets on DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD, software key",
+          "items": [
+            "V01 ← vault://r/f",
+            "V02 ← vault://r/f",
+            "V03 ← vault://r/f",
+            "V04 ← vault://r/f",
+            "V05 ← vault://r/f",
+            "V06 ← vault://r/f",
+            "V07 ← vault://r/f",
+            "V08 ← vault://r/f",
+            "V09 ← vault://r/f",
+            "V10 ← vault://r/f",
+            "V11 ← vault://r/f",
+            "V12 ← vault://r/f",
+            "V13 ← vault://r/f",
+            "V14 ← vault://r/f",
+            "V15 ← vault://r/f",
+            "V16 ← vault://r/f",
+            "V17 ← vault://r/f",
+            "V18 ← vault://r/f",
+            "V19 ← vault://r/f",
+            "V20 ← vault://r/f",
+            "V21 ← vault://r/f",
+            "V22 ← vault://r/f",
+            "V23 ← vault://r/f",
+            "V24 ← vault://r/f",
+            "V25 ← vault://r/f"
+          ],
+          "requestLine": "aaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbb",
+          "facts": {
+            "directory": "/srv/cccccccccccccccccccccccc",
+            "program": "/usr/bin/aaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/srv/cccccccccccccccccccccccc"
+          ],
+          [
+            "program",
+            "/usr/bin/aaaaaaaaaaaaaaaaaaaaaaaa"
+          ],
+          [
+            "device",
+            "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d7631000000a052756e2060616161616161616161616161616161616161616161616161206262626262626262626262626262626020696e206063636363636363636363636363636363636363636363636360206f6e2044444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444207769746820323520736563726574730000007552756e206120636f6d6d616e642077697468203235207661756c742073656372657473206f6e20444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444442c20736f667477617265206b6579000000190000001356303120e28690207661756c743a2f2f722f660000001356303220e28690207661756c743a2f2f722f660000001356303320e28690207661756c743a2f2f722f660000001356303420e28690207661756c743a2f2f722f660000001356303520e28690207661756c743a2f2f722f660000001356303620e28690207661756c743a2f2f722f660000001356303720e28690207661756c743a2f2f722f660000001356303820e28690207661756c743a2f2f722f660000001356303920e28690207661756c743a2f2f722f660000001356313020e28690207661756c743a2f2f722f660000001356313120e28690207661756c743a2f2f722f660000001356313220e28690207661756c743a2f2f722f660000001356313320e28690207661756c743a2f2f722f660000001356313420e28690207661756c743a2f2f722f660000001356313520e28690207661756c743a2f2f722f660000001356313620e28690207661756c743a2f2f722f660000001356313720e28690207661756c743a2f2f722f660000001356313820e28690207661756c743a2f2f722f660000001356313920e28690207661756c743a2f2f722f660000001356323020e28690207661756c743a2f2f722f660000001356323120e28690207661756c743a2f2f722f660000001356323220e28690207661756c743a2f2f722f660000001356323320e28690207661756c743a2f2f722f660000001356323420e28690207661756c743a2f2f722f660000001356323520e28690207661756c743a2f2f722f660100000028616161616161616161616161616161616161616161616161206262626262626262626262626262620000000005000000096469726563746f7279730000001d2f7372762f6363636363636363636363636363636363636363636363630000000770726f6772616d73000000212f7573722f62696e2f61616161616161616161616161616161616161616161616100000006646576696365730000004b444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444442028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "5228a766b8f037f6b7c437f1ba351496d699f725394326fac368d0e3cfd83404"
+      }
+    },
+    {
+      "name": "a device name containing Withers is allowed",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "Withers laptop",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `wrangler deploy` in `papers-please` on Withers laptop with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on Withers laptop, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "wrangler deploy",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "Withers laptop (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "Withers laptop (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000005452756e20607772616e676c6572206465706c6f796020696e20607061706572732d706c6561736560206f6e2057697468657273206c6170746f70207769746820434c4f5544464c4152455f4150495f544f4b454e0000004152756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e2057697468657273206c6170746f702c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000000f7772616e676c6572206465706c6f790000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000006646576696365730000001957697468657273206c6170746f702028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "e718d7b8a4dd11684dff64fe888c284eae7e710e0ecfe46bffe0a08b67d0f46c"
+      }
+    },
+    {
+      "name": "an entry with a version",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential",
+            "version": "3"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `wrangler deploy` in `papers-please` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential @3"
+          ],
+          "requestLine": "wrangler deploy",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004f52756e20607772616e676c6572206465706c6f796020696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000036434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c204033010000000f7772616e676c6572206465706c6f790000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c65720000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "27dbea2336f0dcf953f652524cb1e54e74de7d8b2f5031f9c7195a0ec06f84f0"
+      }
+    },
+    {
+      "name": "passed variables are shown",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [
+          "AWS_REGION",
+          "CI"
+        ],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `wrangler deploy` in `papers-please` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "wrangler deploy",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "build-box (software)",
+            "passed variables": "AWS_REGION, CI",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "AWS_REGION, CI"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004f52756e20607772616e676c6572206465706c6f796020696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000000f7772616e676c6572206465706c6f790000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c65720000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c6573730000000e4157535f524547494f4e2c20434900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "7f3e5c9505ecf33dbdce43cff049debcde1c0b8be30e0cc19ae3837463278d3e"
+      }
+    },
+    {
+      "name": "a variable named none is passed",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [
+          "none"
+        ],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `wrangler deploy` in `papers-please` on build-box with CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 1 vault secret on build-box, software key",
+          "items": [
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "wrangler deploy",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "build-box (software)",
+            "passed variables": "none",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "none"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000004f52756e20607772616e676c6572206465706c6f796020696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4150495f544f4b454e0000003c52756e206120636f6d6d616e6420776974682031207661756c7420736563726574206f6e206275696c642d626f782c20736f667477617265206b65790000000100000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000000f7772616e676c6572206465706c6f790000000005000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c65720000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c657373000000046e6f6e6500000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "ab821f9de909a789e92f9cf863a372b2e1b3cd8ea04fddba0b115ba5bc821d59"
+      }
+    },
+    {
+      "name": "requestLine over 340 characters",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "echo",
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": false,
+        "code": "request_line_too_long"
+      }
+    },
+    {
+      "name": "item over 200 characters",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
+            "ref": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+            "field": "f"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": false,
+        "code": "item_too_long"
+      }
+    },
+    {
+      "name": "directory fact over 200 characters",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": false,
+        "code": "fact_too_long"
+      }
+    },
+    {
+      "name": "more than 8 facts",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "a",
+            "status": "unavailable",
+            "reason": "x"
+          },
+          {
+            "name": "b",
+            "status": "unavailable",
+            "reason": "x"
+          },
+          {
+            "name": "c",
+            "status": "unavailable",
+            "reason": "x"
+          },
+          {
+            "name": "d",
+            "status": "unavailable",
+            "reason": "x"
+          },
+          {
+            "name": "e",
+            "status": "unavailable",
+            "reason": "x"
+          },
+          {
+            "name": "f",
+            "status": "unavailable",
+            "reason": "x"
+          }
+        ]
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": false,
+        "code": "too_many_facts"
+      }
+    },
+    {
+      "name": "device name with a double space",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build  box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": false,
+        "code": "bad_device_name"
+      }
+    },
+    {
+      "name": "device name with a backtick",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build`box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": false,
+        "code": "bad_device_name"
+      }
+    },
+    {
+      "name": "device name imitating the variable list",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "MacBook with NPM_TOKEN",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": false,
+        "code": "bad_device_name"
+      }
+    },
+    {
+      "name": "device name with the word WITH in upper case",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "x WITH y",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": false,
+        "code": "bad_device_name"
+      }
+    },
+    {
+      "name": "passed variables fact over 200 characters",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [
+          "PASSED_VARIABLE_00",
+          "PASSED_VARIABLE_01",
+          "PASSED_VARIABLE_02",
+          "PASSED_VARIABLE_03",
+          "PASSED_VARIABLE_04",
+          "PASSED_VARIABLE_05",
+          "PASSED_VARIABLE_06",
+          "PASSED_VARIABLE_07",
+          "PASSED_VARIABLE_08",
+          "PASSED_VARIABLE_09",
+          "PASSED_VARIABLE_10",
+          "PASSED_VARIABLE_11",
+          "PASSED_VARIABLE_12",
+          "PASSED_VARIABLE_13",
+          "PASSED_VARIABLE_14",
+          "PASSED_VARIABLE_15"
+        ],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": false,
+        "code": "fact_too_long"
+      }
+    },
+    {
+      "name": "unknown assurance",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "hsm"
+      },
+      "expect": {
+        "ok": false,
+        "code": "bad_assurance"
+      }
+    },
+    {
+      "name": "contract anchor: packages/contract/test/display.test.ts known vector",
+      "contractAnchor": true,
+      "display": {
+        "headline": "Delete 3 messages",
+        "items": [
+          "Invoice March",
+          "Re: lunch"
+        ],
+        "requestLine": "POST /gmail/v1/users/me/messages/batchDelete",
+        "query": "q=from:bob",
+        "facts": {
+          "count": 3,
+          "permanent": true,
+          "mailbox": "me"
+        },
+        "attachments": "none",
+        "opaqueBody": "binary body, 12 KiB"
+      },
+      "action": "Permanently delete Gmail messages",
+      "factList": [
+        [
+          "count",
+          3
+        ],
+        [
+          "permanent",
+          true
+        ],
+        [
+          "mailbox",
+          "me"
+        ]
+      ],
+      "expect": {
+        "ok": true,
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d7631000000215065726d616e656e746c792064656c65746520476d61696c206d657373616765730000001144656c6574652033206d65737361676573000000020000000d496e766f696365204d617263680000000952653a206c756e6368010000002c504f5354202f676d61696c2f76312f75736572732f6d652f6d657373616765732f626174636844656c657465010000000a713d66726f6d3a626f620000000300000005636f756e746e0000000133000000097065726d616e656e74620000000474727565000000076d61696c626f7873000000026d6501000000046e6f6e65010000001362696e61727920626f64792c203132204b6942",
+        "displayDigest": "e879d84a3beb0d2db9b3ccc77f5f2588fcf0cced11d66b327c622f86ea27b5c9"
+      }
+    }
+  ]
+}

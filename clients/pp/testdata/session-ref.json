@@ -1,0 +1,31 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §12",
+  "description": "sessionRef = hex(SHA-256(LP(domain) ‖ LP(deviceId) ‖ LP(recipientKey bytes)))[0..16].",
+  "domain": "papers-please-pp-session-v1",
+  "cases": [
+    {
+      "name": "test key 1 with the test recipient",
+      "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+      "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d73657373696f6e2d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee",
+      "sessionRef": "6509266eb656c5fc"
+    },
+    {
+      "name": "test key 2 with the test recipient",
+      "deviceId": "ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A",
+      "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d73657373696f6e2d76310000002f7070645f69414c5172626f53675662685644775850476b364554706558503471327547645f6e623572653572733541000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee",
+      "sessionRef": "9b32c6884cc9268a"
+    },
+    {
+      "name": "test key 1 with test key 2's point as recipient",
+      "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+      "recipientKey": "BO7jHL3iM3vomf9N46u_7CFVKIXk35lAmVdA52WjXdpPWC-qRLKT8egpoYwrpGnxYQ7zFrfRFvZZrKQp5vx3YJ8",
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d73657373696f6e2d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f304245746154317230770000004104eee31cbde2337be899ff4de3abbfec21552885e4df9940995740e765a35dda4f582faa44b293f1e829a18c2ba469f1610ef316b7d116f659aca429e6fc77609f",
+      "sessionRef": "2165ea3f10bc89bc"
+    }
+  ]
+}

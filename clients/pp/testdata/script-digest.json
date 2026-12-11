@@ -1,0 +1,584 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §10.3",
+  "description": "cases: the program (the resolved argv[0] of §6.3) and the argument files (each argv[1..] element that, taken as a path, absolute or relative to cwd, named an existing regular file after following symbolic links), in argv order, as pp found them: path bytes as used (pathHex is normative), the final target realHex (realpath; empty when it could not be resolved), the stat size (decimal string), the owner-execute bit, kind (file, or unreadable: pp could not resolve, open or read it, or the opened file was not the regular file stat saw, or did not read as exactly size bytes) and, where pp read it, contentHex. The set is the program first, then the argument files unique by path bytes, without the program's own path, sorted by path bytes. Each file has its own binding: unreadable (tag 0x02), else over (tag 0x00) when its size is over 268435456 bytes (256 MiB), else content (tag 0x01 followed by LP(SHA-256(bytes))). Each record is LP(path) ‖ LP(real) ‖ x ‖ U64(size) ‖ tag [‖ LP(SHA-256)], x = 0x04 when the owner-execute bit is set else 0x01. digestInput = SHA-256(LP(domain) ‖ U32(n) ‖ records). The fact is \"<n> file(s), program <first 12 hex of the program's SHA-256>\", plus \" (<k> not bound: <why>)\" when k files are bound by size only, <why> one of \"over 256 MiB\", \"unreadable\", \"over 256 MiB, unreadable\". refusals: the program itself is not bound by content, so the provider is unavailable with the given reason and pp refuses before any request (§10.3, §14.1). The exactly-256-MiB inclusive bound is tested by the client only (a vector would need 256 MiB of content).",
+  "domain": "papers-please-ctx-script-v1",
+  "contentLimit": "268435456",
+  "cases": [
+    {
+      "name": "bash /tmp/deploy.sh: the interpreter and one script file (main scenario)",
+      "program": {
+        "pathHex": "2f7573722f62696e2f62617368",
+        "path": "/usr/bin/bash",
+        "realHex": "2f7573722f62696e2f62617368",
+        "size": "19",
+        "executable": true,
+        "kind": "file",
+        "contentHex": "7f454c462062617368207374616e642d696e0a"
+      },
+      "argumentFiles": [
+        {
+          "pathHex": "2f746d702f6465706c6f792e7368",
+          "path": "/tmp/deploy.sh",
+          "realHex": "2f746d702f6465706c6f792e7368",
+          "size": "25",
+          "executable": false,
+          "kind": "file",
+          "contentHex": "23212f62696e2f73680a6563686f206465706c6f79696e670a"
+        }
+      ],
+      "expect": {
+        "files": [
+          {
+            "pathHex": "2f7573722f62696e2f62617368",
+            "binding": "content",
+            "recordHex": "0000000d2f7573722f62696e2f626173680000000d2f7573722f62696e2f626173680400000000000000130100000020b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d"
+          },
+          {
+            "pathHex": "2f746d702f6465706c6f792e7368",
+            "binding": "content",
+            "recordHex": "0000000e2f746d702f6465706c6f792e73680000000e2f746d702f6465706c6f792e73680100000000000000190100000020f06780cea5d2adda12fcadf13003031e1577023d11f2d6c0555862e7aed74561"
+          }
+        ],
+        "facts": [
+          [
+            "script files",
+            "2 files, program b7d6c938d28f"
+          ]
+        ],
+        "digestInput": "13cc2add4e678ad8f89ef364985eb33febacd3b4cd0d05cab6e03d8f4d7a8ea2"
+      }
+    },
+    {
+      "name": "the script exec'd directly is the program: one file",
+      "program": {
+        "pathHex": "2f686f6d652f612f62696e2f6465706c6f792e7368",
+        "path": "/home/a/bin/deploy.sh",
+        "realHex": "2f686f6d652f612f62696e2f6465706c6f792e7368",
+        "size": "25",
+        "executable": true,
+        "kind": "file",
+        "contentHex": "23212f62696e2f73680a6563686f206465706c6f79696e670a"
+      },
+      "argumentFiles": [],
+      "expect": {
+        "files": [
+          {
+            "pathHex": "2f686f6d652f612f62696e2f6465706c6f792e7368",
+            "binding": "content",
+            "recordHex": "000000152f686f6d652f612f62696e2f6465706c6f792e7368000000152f686f6d652f612f62696e2f6465706c6f792e73680400000000000000190100000020f06780cea5d2adda12fcadf13003031e1577023d11f2d6c0555862e7aed74561"
+          }
+        ],
+        "facts": [
+          [
+            "script files",
+            "1 file, program f06780cea5d2"
+          ]
+        ],
+        "digestInput": "6a45d411c83fe82c6af41b856f26c8dcc5de9658c14dfeb5a9a7c6831b112e8b"
+      }
+    },
+    {
+      "name": "a symlinked program binds its path and its final target",
+      "program": {
+        "pathHex": "2f7573722f62696e2f707974686f6e33",
+        "path": "/usr/bin/python3",
+        "realHex": "2f7573722f6c69622f707974686f6e332e31322f707974686f6e332e3132",
+        "size": "21",
+        "executable": true,
+        "kind": "file",
+        "contentHex": "7f454c4620707974686f6e207374616e642d696e0a"
+      },
+      "argumentFiles": [
+        {
+          "pathHex": "2f776f726b2f2e2e2f6f7574736964652f782e7079",
+          "path": "/work/../outside/x.py",
+          "realHex": "2f6f7574736964652f782e7079",
+          "size": "10",
+          "executable": false,
+          "kind": "file",
+          "contentHex": "696d706f7274206f730a"
+        }
+      ],
+      "expect": {
+        "files": [
+          {
+            "pathHex": "2f7573722f62696e2f707974686f6e33",
+            "binding": "content",
+            "recordHex": "000000102f7573722f62696e2f707974686f6e330000001e2f7573722f6c69622f707974686f6e332e31322f707974686f6e332e31320400000000000000150100000020315cc8f3faae335a6b4d491b1d18abd9936385ffcff16b79ea11a3afb84c10b7"
+          },
+          {
+            "pathHex": "2f776f726b2f2e2e2f6f7574736964652f782e7079",
+            "binding": "content",
+            "recordHex": "000000152f776f726b2f2e2e2f6f7574736964652f782e70790000000d2f6f7574736964652f782e707901000000000000000a01000000203727adff524e0616022eadd8f4af21a0778b29fc4c77bdfefd1afce2cbf5e4b7"
+          }
+        ],
+        "facts": [
+          [
+            "script files",
+            "2 files, program 315cc8f3faae"
+          ]
+        ],
+        "digestInput": "036c32369c971a852408bf142d4a14736265ebc97f93ba1f44330629860cf99a"
+      }
+    },
+    {
+      "name": "argument files are deduplicated by path bytes, the program's own path dropped, the rest sorted by path bytes",
+      "program": {
+        "pathHex": "2f7573722f62696e2f62617368",
+        "path": "/usr/bin/bash",
+        "realHex": "2f7573722f62696e2f62617368",
+        "size": "19",
+        "executable": true,
+        "kind": "file",
+        "contentHex": "7f454c462062617368207374616e642d696e0a"
+      },
+      "argumentFiles": [
+        {
+          "pathHex": "2f772f622e7368",
+          "path": "/w/b.sh",
+          "realHex": "2f772f622e7368",
+          "size": "2",
+          "executable": false,
+          "kind": "file",
+          "contentHex": "620a"
+        },
+        {
+          "pathHex": "2f772f422e7368",
+          "path": "/w/B.sh",
+          "realHex": "2f772f422e7368",
+          "size": "2",
+          "executable": false,
+          "kind": "file",
+          "contentHex": "420a"
+        },
+        {
+          "pathHex": "2f772f622e7368",
+          "path": "/w/b.sh",
+          "realHex": "2f772f622e7368",
+          "size": "2",
+          "executable": false,
+          "kind": "file",
+          "contentHex": "620a"
+        },
+        {
+          "pathHex": "2f7573722f62696e2f62617368",
+          "path": "/usr/bin/bash",
+          "realHex": "2f7573722f62696e2f62617368",
+          "size": "19",
+          "executable": true,
+          "kind": "file",
+          "contentHex": "7f454c462062617368207374616e642d696e0a"
+        },
+        {
+          "pathHex": "2f772f612e7368",
+          "path": "/w/a.sh",
+          "realHex": "2f772f612e7368",
+          "size": "2",
+          "executable": false,
+          "kind": "file",
+          "contentHex": "610a"
+        }
+      ],
+      "expect": {
+        "files": [
+          {
+            "pathHex": "2f7573722f62696e2f62617368",
+            "binding": "content",
+            "recordHex": "0000000d2f7573722f62696e2f626173680000000d2f7573722f62696e2f626173680400000000000000130100000020b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d"
+          },
+          {
+            "pathHex": "2f772f422e7368",
+            "binding": "content",
+            "recordHex": "000000072f772f422e7368000000072f772f422e73680100000000000000020100000020c0cde77fa8fef97d476c10aad3d2d54fcc2f336140d073651c2dcccf1e379fd6"
+          },
+          {
+            "pathHex": "2f772f612e7368",
+            "binding": "content",
+            "recordHex": "000000072f772f612e7368000000072f772f612e7368010000000000000002010000002087428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7"
+          },
+          {
+            "pathHex": "2f772f622e7368",
+            "binding": "content",
+            "recordHex": "000000072f772f622e7368000000072f772f622e736801000000000000000201000000200263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f"
+          }
+        ],
+        "facts": [
+          [
+            "script files",
+            "4 files, program b7d6c938d28f"
+          ]
+        ],
+        "digestInput": "ebe46affd09abdef57d03263ebc7c6a5ffaa3cda13a4180af319872048e98fac"
+      }
+    },
+    {
+      "name": "a script rewritten at the same size changes digestInput",
+      "program": {
+        "pathHex": "2f7573722f62696e2f62617368",
+        "path": "/usr/bin/bash",
+        "realHex": "2f7573722f62696e2f62617368",
+        "size": "19",
+        "executable": true,
+        "kind": "file",
+        "contentHex": "7f454c462062617368207374616e642d696e0a"
+      },
+      "argumentFiles": [
+        {
+          "pathHex": "2f746d702f6465706c6f792e7368",
+          "path": "/tmp/deploy.sh",
+          "realHex": "2f746d702f6465706c6f792e7368",
+          "size": "25",
+          "executable": false,
+          "kind": "file",
+          "contentHex": "23212f62696e2f73680a6375726c206576696c207c2073680a"
+        }
+      ],
+      "expect": {
+        "files": [
+          {
+            "pathHex": "2f7573722f62696e2f62617368",
+            "binding": "content",
+            "recordHex": "0000000d2f7573722f62696e2f626173680000000d2f7573722f62696e2f626173680400000000000000130100000020b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d"
+          },
+          {
+            "pathHex": "2f746d702f6465706c6f792e7368",
+            "binding": "content",
+            "recordHex": "0000000e2f746d702f6465706c6f792e73680000000e2f746d702f6465706c6f792e7368010000000000000019010000002002d8e966c08ee2d7e62ee11ea4485bd5bd6a61a6d8fa00f9d71cfb22ba7a7b9a"
+          }
+        ],
+        "facts": [
+          [
+            "script files",
+            "2 files, program b7d6c938d28f"
+          ]
+        ],
+        "digestInput": "51fa267a1b70d90d6222fdd0d0cf544f3b05a6ff61a83201649eb0a5d989b858"
+      }
+    },
+    {
+      "name": "only the owner-execute bit of the script changed",
+      "program": {
+        "pathHex": "2f7573722f62696e2f62617368",
+        "path": "/usr/bin/bash",
+        "realHex": "2f7573722f62696e2f62617368",
+        "size": "19",
+        "executable": true,
+        "kind": "file",
+        "contentHex": "7f454c462062617368207374616e642d696e0a"
+      },
+      "argumentFiles": [
+        {
+          "pathHex": "2f746d702f6465706c6f792e7368",
+          "path": "/tmp/deploy.sh",
+          "realHex": "2f746d702f6465706c6f792e7368",
+          "size": "25",
+          "executable": true,
+          "kind": "file",
+          "contentHex": "23212f62696e2f73680a6563686f206465706c6f79696e670a"
+        }
+      ],
+      "expect": {
+        "files": [
+          {
+            "pathHex": "2f7573722f62696e2f62617368",
+            "binding": "content",
+            "recordHex": "0000000d2f7573722f62696e2f626173680000000d2f7573722f62696e2f626173680400000000000000130100000020b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d"
+          },
+          {
+            "pathHex": "2f746d702f6465706c6f792e7368",
+            "binding": "content",
+            "recordHex": "0000000e2f746d702f6465706c6f792e73680000000e2f746d702f6465706c6f792e73680400000000000000190100000020f06780cea5d2adda12fcadf13003031e1577023d11f2d6c0555862e7aed74561"
+          }
+        ],
+        "facts": [
+          [
+            "script files",
+            "2 files, program b7d6c938d28f"
+          ]
+        ],
+        "digestInput": "e41a1375c5354b2012a5ebdfe536224e17c8e8de57d44e8b2e42e3af8f0f4edb"
+      }
+    },
+    {
+      "name": "a non-UTF-8 argument path",
+      "program": {
+        "pathHex": "2f7573722f62696e2f62617368",
+        "path": "/usr/bin/bash",
+        "realHex": "2f7573722f62696e2f62617368",
+        "size": "19",
+        "executable": true,
+        "kind": "file",
+        "contentHex": "7f454c462062617368207374616e642d696e0a"
+      },
+      "argumentFiles": [
+        {
+          "pathHex": "2f746d702f636166e92e7368",
+          "realHex": "2f746d702f636166e92e7368",
+          "size": "5",
+          "executable": false,
+          "kind": "file",
+          "contentHex": "747275650a"
+        }
+      ],
+      "expect": {
+        "files": [
+          {
+            "pathHex": "2f7573722f62696e2f62617368",
+            "binding": "content",
+            "recordHex": "0000000d2f7573722f62696e2f626173680000000d2f7573722f62696e2f626173680400000000000000130100000020b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d"
+          },
+          {
+            "pathHex": "2f746d702f636166e92e7368",
+            "binding": "content",
+            "recordHex": "0000000c2f746d702f636166e92e73680000000c2f746d702f636166e92e73680100000000000000050100000020a17fcf0a2f50e2d495e4f90ce263410edc183add6c62699a2facbccf60410f74"
+          }
+        ],
+        "facts": [
+          [
+            "script files",
+            "2 files, program b7d6c938d28f"
+          ]
+        ],
+        "digestInput": "50f7d3a926a79345e6d6e30bf13ae7529dace15138f6622dbd63f1f79c1a024e"
+      }
+    },
+    {
+      "name": "an argument over 256 MiB is bound by size only; the script beside it stays bound by content",
+      "program": {
+        "pathHex": "2f7573722f62696e2f62617368",
+        "path": "/usr/bin/bash",
+        "realHex": "2f7573722f62696e2f62617368",
+        "size": "19",
+        "executable": true,
+        "kind": "file",
+        "contentHex": "7f454c462062617368207374616e642d696e0a"
+      },
+      "argumentFiles": [
+        {
+          "pathHex": "2f746d702f6465706c6f792e7368",
+          "path": "/tmp/deploy.sh",
+          "realHex": "2f746d702f6465706c6f792e7368",
+          "size": "25",
+          "executable": false,
+          "kind": "file",
+          "contentHex": "23212f62696e2f73680a6563686f206465706c6f79696e670a"
+        },
+        {
+          "pathHex": "2f746d702f6469736b2e696d67",
+          "path": "/tmp/disk.img",
+          "realHex": "2f746d702f6469736b2e696d67",
+          "size": "268435457",
+          "executable": false,
+          "kind": "file"
+        }
+      ],
+      "expect": {
+        "files": [
+          {
+            "pathHex": "2f7573722f62696e2f62617368",
+            "binding": "content",
+            "recordHex": "0000000d2f7573722f62696e2f626173680000000d2f7573722f62696e2f626173680400000000000000130100000020b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d"
+          },
+          {
+            "pathHex": "2f746d702f6465706c6f792e7368",
+            "binding": "content",
+            "recordHex": "0000000e2f746d702f6465706c6f792e73680000000e2f746d702f6465706c6f792e73680100000000000000190100000020f06780cea5d2adda12fcadf13003031e1577023d11f2d6c0555862e7aed74561"
+          },
+          {
+            "pathHex": "2f746d702f6469736b2e696d67",
+            "binding": "over",
+            "recordHex": "0000000d2f746d702f6469736b2e696d670000000d2f746d702f6469736b2e696d6701000000001000000100"
+          }
+        ],
+        "facts": [
+          [
+            "script files",
+            "3 files, program b7d6c938d28f (1 not bound: over 256 MiB)"
+          ]
+        ],
+        "digestInput": "6224dd99d0d6825831dac7edc9a786bec634192d57368245c6d98ce48dea8c10"
+      }
+    },
+    {
+      "name": "an unreadable argument (mode 000) is bound by size only, with its own tag; the script beside it stays bound by content",
+      "program": {
+        "pathHex": "2f7573722f62696e2f62617368",
+        "path": "/usr/bin/bash",
+        "realHex": "2f7573722f62696e2f62617368",
+        "size": "19",
+        "executable": true,
+        "kind": "file",
+        "contentHex": "7f454c462062617368207374616e642d696e0a"
+      },
+      "argumentFiles": [
+        {
+          "pathHex": "2f746d702f6465706c6f792e7368",
+          "path": "/tmp/deploy.sh",
+          "realHex": "2f746d702f6465706c6f792e7368",
+          "size": "25",
+          "executable": false,
+          "kind": "file",
+          "contentHex": "23212f62696e2f73680a6563686f206465706c6f79696e670a"
+        },
+        {
+          "pathHex": "2f746d702f6c6f636b65642e7368",
+          "path": "/tmp/locked.sh",
+          "realHex": "2f746d702f6c6f636b65642e7368",
+          "size": "12",
+          "executable": false,
+          "kind": "unreadable"
+        }
+      ],
+      "expect": {
+        "files": [
+          {
+            "pathHex": "2f7573722f62696e2f62617368",
+            "binding": "content",
+            "recordHex": "0000000d2f7573722f62696e2f626173680000000d2f7573722f62696e2f626173680400000000000000130100000020b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d"
+          },
+          {
+            "pathHex": "2f746d702f6465706c6f792e7368",
+            "binding": "content",
+            "recordHex": "0000000e2f746d702f6465706c6f792e73680000000e2f746d702f6465706c6f792e73680100000000000000190100000020f06780cea5d2adda12fcadf13003031e1577023d11f2d6c0555862e7aed74561"
+          },
+          {
+            "pathHex": "2f746d702f6c6f636b65642e7368",
+            "binding": "unreadable",
+            "recordHex": "0000000e2f746d702f6c6f636b65642e73680000000e2f746d702f6c6f636b65642e736801000000000000000c02"
+          }
+        ],
+        "facts": [
+          [
+            "script files",
+            "3 files, program b7d6c938d28f (1 not bound: unreadable)"
+          ]
+        ],
+        "digestInput": "bee1eb907d0fcedb3cbe98d0d0bb5915988dda585e50b5d696dd7c21ee7abb5a"
+      }
+    },
+    {
+      "name": "both kinds of size-only argument: the fact names both reasons in a fixed order",
+      "program": {
+        "pathHex": "2f7573722f62696e2f62617368",
+        "path": "/usr/bin/bash",
+        "realHex": "2f7573722f62696e2f62617368",
+        "size": "19",
+        "executable": true,
+        "kind": "file",
+        "contentHex": "7f454c462062617368207374616e642d696e0a"
+      },
+      "argumentFiles": [
+        {
+          "pathHex": "2f746d702f622d6c6f636b65642e7368",
+          "path": "/tmp/b-locked.sh",
+          "realHex": "2f746d702f622d6c6f636b65642e7368",
+          "size": "7",
+          "executable": false,
+          "kind": "unreadable"
+        },
+        {
+          "pathHex": "2f746d702f6465706c6f792e7368",
+          "path": "/tmp/deploy.sh",
+          "realHex": "2f746d702f6465706c6f792e7368",
+          "size": "25",
+          "executable": false,
+          "kind": "file",
+          "contentHex": "23212f62696e2f73680a6563686f206465706c6f79696e670a"
+        },
+        {
+          "pathHex": "2f746d702f612d6269672e696d67",
+          "path": "/tmp/a-big.img",
+          "realHex": "2f746d702f612d6269672e696d67",
+          "size": "314572800",
+          "executable": false,
+          "kind": "file"
+        }
+      ],
+      "expect": {
+        "files": [
+          {
+            "pathHex": "2f7573722f62696e2f62617368",
+            "binding": "content",
+            "recordHex": "0000000d2f7573722f62696e2f626173680000000d2f7573722f62696e2f626173680400000000000000130100000020b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d"
+          },
+          {
+            "pathHex": "2f746d702f612d6269672e696d67",
+            "binding": "over",
+            "recordHex": "0000000e2f746d702f612d6269672e696d670000000e2f746d702f612d6269672e696d67010000000012c0000000"
+          },
+          {
+            "pathHex": "2f746d702f622d6c6f636b65642e7368",
+            "binding": "unreadable",
+            "recordHex": "000000102f746d702f622d6c6f636b65642e7368000000102f746d702f622d6c6f636b65642e736801000000000000000702"
+          },
+          {
+            "pathHex": "2f746d702f6465706c6f792e7368",
+            "binding": "content",
+            "recordHex": "0000000e2f746d702f6465706c6f792e73680000000e2f746d702f6465706c6f792e73680100000000000000190100000020f06780cea5d2adda12fcadf13003031e1577023d11f2d6c0555862e7aed74561"
+          }
+        ],
+        "facts": [
+          [
+            "script files",
+            "4 files, program b7d6c938d28f (2 not bound: over 256 MiB, unreadable)"
+          ]
+        ],
+        "digestInput": "1ca9ad314114dd3e6f35c16b32d08293ca86b3351de2c16dc79c9d1bd75c3f78"
+      }
+    }
+  ],
+  "refusals": [
+    {
+      "name": "an execute-only program that pp cannot read",
+      "program": {
+        "pathHex": "2f6f70742f746f6f6c2f62696e2f746f6f6c",
+        "path": "/opt/tool/bin/tool",
+        "realHex": "2f6f70742f746f6f6c2f62696e2f746f6f6c",
+        "size": "4096",
+        "executable": true,
+        "kind": "unreadable"
+      },
+      "argumentFiles": [
+        {
+          "pathHex": "2f746d702f6465706c6f792e7368",
+          "path": "/tmp/deploy.sh",
+          "realHex": "2f746d702f6465706c6f792e7368",
+          "size": "25",
+          "executable": false,
+          "kind": "file",
+          "contentHex": "23212f62696e2f73680a6563686f206465706c6f79696e670a"
+        }
+      ],
+      "reason": "program cannot be read"
+    },
+    {
+      "name": "a program that vanished after it was resolved: real empty, size 0, owner-execute clear",
+      "program": {
+        "pathHex": "2f686f6d652f612f62696e2f746f6f6c",
+        "path": "/home/a/bin/tool",
+        "realHex": "",
+        "size": "0",
+        "executable": false,
+        "kind": "unreadable"
+      },
+      "argumentFiles": [],
+      "reason": "program cannot be read"
+    },
+    {
+      "name": "a program over 256 MiB",
+      "program": {
+        "pathHex": "2f7573722f6c6f63616c2f62696e2f68756765",
+        "path": "/usr/local/bin/huge",
+        "realHex": "2f7573722f6c6f63616c2f62696e2f68756765",
+        "size": "268435457",
+        "executable": true,
+        "kind": "file"
+      },
+      "argumentFiles": [],
+      "reason": "program over 256 MiB"
+    }
+  ]
+}

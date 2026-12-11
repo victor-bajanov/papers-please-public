@@ -1,0 +1,8 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["@cloudflare/workers-types/latest", "@cloudflare/vitest-pool-workers", "node"]
+  },
+  "include": ["src/**/*", "test/**/*", "*.config.ts"]
+}

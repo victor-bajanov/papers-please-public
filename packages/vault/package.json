@@ -1,0 +1,29 @@
+{
+  "name": "@papers-please/vault",
+  "version": "0.0.0",
+  "private": true,
+  "license": "BUSL-1.1",
+  "type": "module",
+  "description": "Vault Worker library: VaultProvider contract implementations (first: 1Password Connect), grant-checked secret release.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./entry": "./src/entry.ts",
+    "./fake-vault": "./src/adapters/onepassword-connect/fake/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run --passWithNoTests && vitest run --config vitest.node.config.ts --passWithNoTests && vitest run --config vitest.integration.config.ts --passWithNoTests && pnpm run --if-present test:private",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@papers-please/contract": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "0.12.21",
+    "@cloudflare/workers-types": "4.20260504.1",
+    "@types/node": "^22.0.0",
+    "miniflare": "4.20260430.0",
+    "typescript": "^5.5.0",
+    "vitest": "3.2.4",
+    "wrangler": "4.166.0"
+  }
+}

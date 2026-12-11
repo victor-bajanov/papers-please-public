@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: BUSL-1.1
+/** Temporary fixture trees for the static scanners' planted-violation tests. */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** The repository root (packages/approval/test/static → ../../../..). */
+export const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
+
+/** Creates a temporary tree from `files` (relative path → content), runs `fn`, removes the tree. */
+export function withFixture<T>(files: Record<string, string>, fn: (root: string) => T): T {
+  const root = mkdtempSync(join(tmpdir(), "pp-static-"));
+  try {
+    for (const [rel, content] of Object.entries(files)) {
+      const path = join(root, rel);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    }
+    return fn(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}

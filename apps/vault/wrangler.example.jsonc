@@ -1,0 +1,135 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Vault Worker (design §5.10, §8.2; plan Q27, Q31, Q35, V8, V9, V13;
+  // vault-backend plan C1-C4, C15, C16, C19, N1, N2, N4, N8).
+  //
+  // Top level is production ("vault"). Its one public way in is the device
+  // release route on the prod tenant host (C19, phase 4b D2):
+  // approve-your-tenant.example.com/device/v1/release on its zone, no
+  // custom domain; workers_dev and preview_urls are false and every other
+  // path answers 404. CONSUMERS and SCOPES are committed empty ("{}"): as
+  // committed it refuses every consumer. codemode-mcp's prod browser
+  // provider (deployment browser, tenant your-tenant, provider browser) is
+  // enabled only by the prod upgrade script's vault step run with
+  // BROWSER_PRINCIPAL (the owner's Cloudflare user id, a leak-guarded id
+  // that is never committed), which adds both by --var; without it browser
+  // stays refused.
+  // DEVICE_RELEASE and DEVICE_SCOPES are committed empty and reach prod only
+  // through the prod upgrade script's --var, so a deploy without the script
+  // serves no device: the release path answers 404 (4b D45, fail closed).
+  // The env.dev section is a full copy for vault-dev, with its own route on
+  // the dev tenant host.
+  //
+  // Bindings: VERIFIER reaches the approvals Worker's GrantVerifierApi with
+  // props naming this deployment, which the approvals Worker checks against
+  // its VERIFIERS registry; prod binds approvals, dev binds approvals-dev,
+  // never crossed. In both envs CONNECT is the Durable Object class
+  // ConnectContainer of this Worker (no script_name: never another script's
+  // class, C16), which runs 1Password Connect in a Cloudflare Container under
+  // the one constant instance name "connect"; it is not the fake Connect
+  // Worker, which is test equipment only and bound by no env here (N4). It is
+  // the only vault I/O path (no global fetch). Dev binds -dev Workers only.
+  //
+  // The Container (both envs, the same application; N2, C19): exactly one
+  // containers entry (class ConnectContainer, scheduling policy
+  // durable_object, one image named connect), one Durable Object binding and
+  // one migration (v1, new_sqlite_classes, as Containers require). wrangler
+  // 4.166.0 refuses max_instances and instance_type for such an application
+  // (R2); the instance type is set at start. The image is a digest-pinned
+  // reference into the account's vault-connect repository (N8, C4), and each
+  // env pins its own (R60): the dev upgrade script's image step prints a new
+  // reference to paste into env.dev only, so dev can move ahead while prod
+  // stays on the image it was brought up with. Prod moves only by a
+  // deliberate edit of the top level to an image dev has soaked (vault prod
+  // runbook). The top level never holds the placeholder PASTE_CONNECT_IMAGE
+  // (R3).
+  //
+  // Stores nothing: no KV, R2, D1, queue or cache (V8). Its one Durable
+  // Object, ConnectContainer, is stateless: it never touches its storage,
+  // SQL, alarms or a snapshot (N1, C15); the SQLite backing is only what the
+  // Containers platform requires of the class.
+  //
+  // No compatibility_flags at all (G11).
+  //
+  // Workers Logs keeps the audit lines the Worker writes itself but no
+  // invocation logs (R30), whose URL and headers would carry raw vault and
+  // item ids, so the audit line stays the only log (C13).
+  //
+  // Each SCOPES entry pins the approver it was provisioned for (P3-14):
+  // "approverRef" is that user's vault pin, shown on the approvals site's
+  // /admin directory page. A release is refused unless the principal is
+  // linked to exactly that user, so a relink needs a SCOPES change. vault-dev
+  // commits the placeholder PASTE_APPROVER_REF, which the Worker refuses (its
+  // whole config, fail closed); leave it in place. The upgrade script deploys
+  // vault-dev with the owner's pin from APPROVER_REF in its place (--var
+  // SCOPES:…), read from approvals-dev's /admin (release-check runbook §1).
+  // Every vault-dev SCOPES entry is the owner's, so every approverRef is that
+  // one placeholder and the script pins them all. The browser-dev entry
+  // (codemode-mcp's browser provider) is keyed by the placeholder
+  // PASTE_BROWSER_DEV_PRINCIPAL: its principal is the owner's Cloudflare
+  // sub, known only after the first sign-in (browser-dev's first AUDIT
+  // line). The upgrade script renames the key from BROWSER_DEV_PRINCIPAL, or
+  // leaves the browser-dev scope out of the deployed SCOPES while that is
+  // unset, so browser-dev releases stay refused until then.
+  // Its container namespace is the id of the dev-only vault "Papers Please
+  // Dev" on the dev Connect server (U4: dev never holds prod's vault); an
+  // id, not a secret.
+  //
+  // Secrets (wrangler secret put from 1Password over stdin, never in this
+  // file): OP_SESSION, the Connect server's credentials file (base64), which
+  // ConnectContainer passes to the Container at start and nothing else
+  // reads; OP_TOKEN_U1, the token for slot "u1" (OP_TOKEN_<SLOT
+  // upper-cased>), read only by the adapter; and the tenant's device release
+  // key. In dev they are the dev Connect server's, put by the dev upgrade
+  // scripts (scripts/upgrade/vault-connect-dev.sh and phase 4b),
+  // not the fake's test token. In prod they are the prod Connect server's
+  // and PP_RELEASE_KEY_PROD, put by the prod upgrade script (C19).
+  "name": "vault",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "minify": true,
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "approve-your-tenant.example.com/device/v1/release", "zone_name": "example.com" }],
+  "services": [
+    { "binding": "VERIFIER", "service": "approvals", "entrypoint": "GrantVerifierApi", "props": { "contract": 2, "deployment": "vault" } }
+  ],
+  "containers": [{ "class_name": "ConnectContainer", "scheduling_policy": "durable_object", "images": { "connect": { "image": "PASTE_CONNECT_IMAGE" } } }],
+  "durable_objects": { "bindings": [{ "name": "CONNECT", "class_name": "ConnectContainer" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ConnectContainer"] }],
+  "vars": {
+    "DEPLOYMENT_NAME": "vault",
+    "CONNECT_SLEEP_MS": "600000",
+    "CONSUMERS": "{}",
+    "SCOPES": "{}",
+    "DEVICE_RELEASE": "{}",
+    "DEVICE_SCOPES": "{}",
+    "ISOLATION_POLICY": "{}"
+  },
+  "observability": { "enabled": true, "head_sampling_rate": 1, "logs": { "enabled": true, "invocation_logs": false } },
+  "env": {
+    "dev": {
+      "name": "vault-dev",
+      "minify": true,
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "approve-your-tenant-dev.example.com/device/v1/release", "zone_name": "example.com" }],
+      "services": [
+        { "binding": "VERIFIER", "service": "approvals-dev", "entrypoint": "GrantVerifierApi", "props": { "contract": 2, "deployment": "vault-dev" } }
+      ],
+      "containers": [{ "class_name": "ConnectContainer", "scheduling_policy": "durable_object", "images": { "connect": { "image": "PASTE_CONNECT_IMAGE" } } }],
+      "durable_objects": { "bindings": [{ "name": "CONNECT", "class_name": "ConnectContainer" }] },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ConnectContainer"] }],
+      "vars": {
+        "DEPLOYMENT_NAME": "vault-dev",
+        "CONNECT_SLEEP_MS": "120000",
+        "CONSUMERS": "{\"vault-stub-consumer-dev\":{\"tenant\":\"your-tenant-dev\",\"provider\":\"stub-consumer\"},\"browser-dev\":{\"tenant\":\"your-tenant-dev\",\"provider\":\"browser\"}}",
+        "SCOPES": "{\"vault-stub-consumer-dev\":{\"release-check\":{\"slot\":\"u1\",\"adapter\":\"onepassword-connect\",\"user\":\"owner\",\"approverRef\":\"PASTE_APPROVER_REF\",\"container\":{\"endpoint\":\"https://connect.internal\",\"namespace\":\"PASTE_VAULT_ID\"}}},\"browser-dev\":{\"PASTE_BROWSER_DEV_PRINCIPAL\":{\"slot\":\"u1\",\"adapter\":\"onepassword-connect\",\"user\":\"owner\",\"approverRef\":\"PASTE_APPROVER_REF\",\"container\":{\"endpoint\":\"https://connect.internal\",\"namespace\":\"PASTE_VAULT_ID\"}}}}",
+        "DEVICE_RELEASE": "{}",
+        "DEVICE_SCOPES": "{}",
+        "ISOLATION_POLICY": "{}"
+      },
+      "observability": { "enabled": true, "head_sampling_rate": 1, "logs": { "enabled": true, "invocation_logs": false } }
+    }
+  }
+}

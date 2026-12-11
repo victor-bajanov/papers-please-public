@@ -1,0 +1,24 @@
+[package]
+name = "pp-sign"
+description = "pp: DeviceKey, software key, Enclave key over pp-agent, RFC 9421 signer and verifier (card C6)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+getrandom = { workspace = true }
+p256 = { workspace = true }
+pp-core = { workspace = true }
+sha2 = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+httpsig = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }

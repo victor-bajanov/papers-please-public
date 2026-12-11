@@ -1,0 +1,1192 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §9",
+  "description": "RFC 9421 profile. signing: request to Content-Digest, signature base, Signature-Input and Signature (RFC 6979 deterministic nonce, then low-S, so a deterministic signer reproduces the bytes; a randomised signer must instead verify). verification: a request as received, the clock (integer seconds), the enrolled test keys and the nonces already recorded as [keyid, nonce, created], to { ok, keyid } or { ok: false, error, step } (step = the §9.3 check that refuses). A recorded nonce is retained until now > created + 60. Header names are lower-case.",
+  "authority": "approve-test.invalid",
+  "windowSeconds": 60,
+  "nonceRetention": "until now > created + 60",
+  "errorCodesInCheckOrder": [
+    "method_not_allowed",
+    "query_not_allowed",
+    "missing_header",
+    "bad_signature_input",
+    "stale",
+    "unknown_key",
+    "bad_content_digest",
+    "bad_signature",
+    "replayed_nonce"
+  ],
+  "keys": [
+    {
+      "id": "test-key-1",
+      "label": "TEST KEY — never enrol",
+      "derivation": "d = (OS2IP(SHA-256(\"papers-please pp TEST KEY 1 - never enrol\")) mod (n - 1)) + 1",
+      "d": "3c2b94ed07b3bbd55126971a70246e11de834cce0164c37127e1ca24344f704b",
+      "pkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgPCuU7Qezu9VRJpcacCRuEd6DTM4BZMNxJ+HKJDRPcEuhRANCAAQIiJQY3qZcTE/BWVB9kYb9vD4FMgiVQT9zGODqrON8osIpJngZ9iRmCfncZutoRrKOZgtSDkAqwRJN9Pcj8C4s",
+      "publicKey": "0408889418dea65c4c4fc159507d9186fdbc3e05320895413f7318e0eaace37ca2c229267819f6246609f9dc66eb6846b28e660b520e402ac1124df4f723f02e2c",
+      "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w"
+    },
+    {
+      "id": "test-key-2",
+      "label": "TEST KEY — never enrol",
+      "derivation": "d = (OS2IP(SHA-256(\"papers-please pp TEST KEY 2 - never enrol\")) mod (n - 1)) + 1",
+      "d": "0df1d002b6670a5255f4230bf4cf3a742ec7db177d1c4cfcfe034524de489e2b",
+      "pkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgDfHQArZnClJV9CML9M86dC7H2xd9HEz8/gNFJN5IniuhRANCAATu4xy94jN76Jn/TeOrv+whVSiF5N+ZQJlXQOdlo13aT1gvqkSyk/HoKaGMK6Rp8WEO8xa30Rb2WaykKeb8d2Cf",
+      "publicKey": "04eee31cbde2337be899ff4de3abbfec21552885e4df9940995740e765a35dda4f582faa44b293f1e829a18c2ba469f1610ef316b7d116f659aca429e6fc77609f",
+      "deviceId": "ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A"
+    },
+    {
+      "id": "test-key-3",
+      "label": "TEST KEY — never enrol",
+      "derivation": "d = (OS2IP(SHA-256(\"papers-please pp TEST KEY 3 - never enrol\")) mod (n - 1)) + 1",
+      "d": "96cf2fbf75aa51c421c9d44eb35d57cb175a68263c056170f9e25b6e844bd631",
+      "pkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgls8vv3WqUcQhydROs11XyxdaaCY8BWFw+eJbboRL1jGhRANCAAQA9N8eYumT9WYfIw7W93Ro9vEmqBduJJkyFLebQQuRshg8GOOI2Ckj3CfFrg/vJ19RdTMed9KZXfQ24shI87SH",
+      "publicKey": "0400f4df1e62e993f5661f230ed6f77468f6f126a8176e24993214b79b410b91b2183c18e388d82923dc27c5ae0fef275f5175331e77d2995df436e2c848f3b487",
+      "deviceId": "ppd_OLvjnUJfRGrtOsbLBe2U1sTbJK2Gsg4pmzBWILYY-nQ"
+    }
+  ],
+  "signing": [
+    {
+      "name": "approvals/get on the test authority",
+      "key": "test-key-1",
+      "input": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}",
+        "created": 1795510800,
+        "nonce": "5JFzlB3uGmXnN4tfaoZR7A"
+      },
+      "expect": {
+        "contentDigest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+        "signatureBase": "\"@method\": POST\n\"@authority\": approve-test.invalid\n\"@path\": /device/v1/approvals/get\n\"content-digest\": sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:\n\"@signature-params\": (\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+        "signatureInput": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+        "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+      }
+    },
+    {
+      "name": "authority with a non-443 port",
+      "key": "test-key-1",
+      "input": {
+        "method": "POST",
+        "authority": "127.0.0.1:8787",
+        "path": "/device/v1/approvals/get",
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}",
+        "created": 1795510800,
+        "nonce": "fWNYPkkZ2xw4oEx83QuLSQ"
+      },
+      "expect": {
+        "contentDigest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+        "signatureBase": "\"@method\": POST\n\"@authority\": 127.0.0.1:8787\n\"@path\": /device/v1/approvals/get\n\"content-digest\": sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:\n\"@signature-params\": (\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"fWNYPkkZ2xw4oEx83QuLSQ\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+        "signatureInput": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"fWNYPkkZ2xw4oEx83QuLSQ\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+        "signature": "pp=:/l1khiphlW2vujsmIDE/mzUyZ/DTYhNGF+j8SZJkfL9w+Wu4Z0k8dzpavifLe/68zdZ8c89d0UutxtrM+N5Gqw==:"
+      }
+    },
+    {
+      "name": "second test key",
+      "key": "test-key-2",
+      "input": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/release",
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\"}",
+        "created": 1795510770,
+        "nonce": "vrEydtOdVL8xYl-eU5flJA"
+      },
+      "expect": {
+        "contentDigest": "sha-256=:U0tANKFDZWwvhGOpRVFYMLsnUvZBQRAA8/AgOtx0efk=:",
+        "signatureBase": "\"@method\": POST\n\"@authority\": approve-test.invalid\n\"@path\": /device/v1/release\n\"content-digest\": sha-256=:U0tANKFDZWwvhGOpRVFYMLsnUvZBQRAA8/AgOtx0efk=:\n\"@signature-params\": (\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510770;nonce=\"vrEydtOdVL8xYl-eU5flJA\";keyid=\"ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+        "signatureInput": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510770;nonce=\"vrEydtOdVL8xYl-eU5flJA\";keyid=\"ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+        "signature": "pp=:iHuM10qhS5DCT8EgJDpgHxA0P84JuszlakuzhqRCu/NP7RQmugYFXBcDocFtv0UtfCjOEDzEMBQq1eQuUzPVYg==:"
+      }
+    }
+  ],
+  "verification": [
+    {
+      "name": "valid request",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": true,
+        "keyid": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w"
+      }
+    },
+    {
+      "name": "created 60 s in the past is accepted",
+      "now": 1795510860,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": true,
+        "keyid": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w"
+      }
+    },
+    {
+      "name": "created 60 s in the future is accepted",
+      "now": 1795510740,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": true,
+        "keyid": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w"
+      }
+    },
+    {
+      "name": "created 61 s in the past is stale",
+      "now": 1795510861,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "stale",
+        "step": 5
+      }
+    },
+    {
+      "name": "created 61 s in the future is stale",
+      "now": 1795510739,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "stale",
+        "step": 5
+      }
+    },
+    {
+      "name": "body tampered, digest header unchanged",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25001}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_content_digest",
+        "step": 7
+      }
+    },
+    {
+      "name": "body and digest header both replaced",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:Zz66/VCezIRq0etaTeX5Oy26Q+ZN5CI0D4I8olgKnbc=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":24999}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature",
+        "step": 8
+      }
+    },
+    {
+      "name": "path tampered",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/cancel",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature",
+        "step": 8
+      }
+    },
+    {
+      "name": "authority changed (replay to another tenant host)",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "other-tenant.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature",
+        "step": 8
+      }
+    },
+    {
+      "name": "authority with an explicit :443 is not the canonical form",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid:443",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature",
+        "step": 8
+      }
+    },
+    {
+      "name": "method GET",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "GET",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "method_not_allowed",
+        "step": 1
+      }
+    },
+    {
+      "name": "any query string, even empty",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": "",
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "query_not_allowed",
+        "step": 2
+      }
+    },
+    {
+      "name": "missing Content-Digest",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "missing_header",
+        "step": 3
+      }
+    },
+    {
+      "name": "missing Signature",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\""
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "missing_header",
+        "step": 3
+      }
+    },
+    {
+      "name": "Content-Digest with sha-512",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-512=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_content_digest",
+        "step": 7
+      }
+    },
+    {
+      "name": "components reordered",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@authority\" \"@method\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:7wkZmNDMm6kgXgIMnEbVt+awDfRLqhtfem1F9UOr8f1U763nBxXJRV62OWEu87Pywc6GWESWcWucy9+kgvVQEg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature_input",
+        "step": 4
+      }
+    },
+    {
+      "name": "extra component content-type",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\" \"content-type\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:h6bC00VNBz5oT26PMGXTTYoXwO8BtKES0H9ZGJakmh1nVkYGHGR8AR0/tcLGzYIBXOIxpxLXQawoVwybqgakLg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature_input",
+        "step": 4
+      }
+    },
+    {
+      "name": "component @authority missing",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:dLv1JtOKwrNYN+n+tiH7EkL138FhGt6TbaOuJj5f7i9IpxTWrv3r2dvhQRdHD6wIFHo+Vg8M5DnDbW3jwqH1Gg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature_input",
+        "step": 4
+      }
+    },
+    {
+      "name": "wrong alg",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p384-sha384\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:0+IA8w9Qsf8rBqWmCUvMp7siqHP07NJs2NuAMqe3/XlDPuHUCFwKaqlRTZY9R4Zm1UFzTexlG1qbymZLbbVCxw==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature_input",
+        "step": 4
+      }
+    },
+    {
+      "name": "wrong tag",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v2\"",
+          "signature": "pp=:6G7vuHAaq1sNV7foyfFDzEEgAI1rAHruf+f7DEp5+LRK8D+mP2FlVKc2dWP1pzNSwPaJFcbund8Sk9kTyL7bdw==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature_input",
+        "step": 4
+      }
+    },
+    {
+      "name": "parameters reordered",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:/Hts3UFunfNv42GCVqoQA53XpvqPxhcxLcM7aWybP+sNszwZ4/SUqL8B2QiwPsIXufZfs/gtpgaDrjkpgzpsTw==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature_input",
+        "step": 4
+      }
+    },
+    {
+      "name": "nonce of 15 bytes",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"hFN-8MT0f80aT-M_jFhY\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:X+tJqaShti/pK+5Qqa/1Tc/ak5ueBbZRv+YE92tK3Sdm96U05XxIFtvkr7Il0+Sgghha4jFNPPRnym7pb6v0Pg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature_input",
+        "step": 4
+      }
+    },
+    {
+      "name": "a second signature label",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\", sig2=(\"@method\");created=1795510800",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature_input",
+        "step": 4
+      }
+    },
+    {
+      "name": "label other than pp in Signature",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "sig1=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature",
+        "step": 8
+      }
+    },
+    {
+      "name": "high-S form of a valid signature is refused",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtjIIuaRgc0dyRGCXVO68T5UBCiWHDp5qSra+2WvdTAknw==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature",
+        "step": 8
+      }
+    },
+    {
+      "name": "keyid of a key that is not enrolled",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_OLvjnUJfRGrtOsbLBe2U1sTbJK2Gsg4pmzBWILYY-nQ\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:okvGDsL8K0u5/NlYipgRd9sJrNF9GtTtqdki+6uC60xPiduSHAqfkWMnxdnbstY/P4ccPJTkhO0EkcGKrG9V+A==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "unknown_key",
+        "step": 6
+      }
+    },
+    {
+      "name": "keyid of another enrolled key, signed by this one",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:7n152ztpgIKqeCn+3x1ErATKPCSqiCkFykkM+Y9anqcn6t6WJebksWWfdj+Y0NGDYkIGZBRgKrS25ZtbXaCoow==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature",
+        "step": 8
+      }
+    },
+    {
+      "name": "nonce already seen for this key",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [
+        [
+          "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+          "5JFzlB3uGmXnN4tfaoZR7A",
+          1795510800
+        ]
+      ],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "replayed_nonce",
+        "step": 9
+      }
+    },
+    {
+      "name": "same nonce seen for another key is not a replay",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [
+        [
+          "ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A",
+          "5JFzlB3uGmXnN4tfaoZR7A",
+          1795510800
+        ]
+      ],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": true,
+        "keyid": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w"
+      }
+    },
+    {
+      "name": "replay at now = created + 60 is still refused",
+      "now": 1795510860,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [
+        [
+          "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+          "5JFzlB3uGmXnN4tfaoZR7A",
+          1795510800
+        ]
+      ],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "replayed_nonce",
+        "step": 9
+      }
+    },
+    {
+      "name": "replay at now = created + 61 is stale, not a replay",
+      "now": 1795510861,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [
+        [
+          "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+          "5JFzlB3uGmXnN4tfaoZR7A",
+          1795510800
+        ]
+      ],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "stale",
+        "step": 5
+      }
+    },
+    {
+      "name": "Signature with a non-canonical last base64 character",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsf==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature",
+        "step": 8
+      }
+    },
+    {
+      "name": "r = 0",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature",
+        "step": 8
+      }
+    },
+    {
+      "name": "s = 0",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature",
+        "step": 8
+      }
+    },
+    {
+      "name": "r = n",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=://///wAAAAD//////////7zm+q2nF56E87nKwvxjJVE33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature",
+        "step": 8
+      }
+    },
+    {
+      "name": "r > n",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=://////////////////////////////////////////833RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature",
+        "step": 8
+      }
+    },
+    {
+      "name": "created with a leading zero",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=01795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature_input",
+        "step": 4
+      }
+    },
+    {
+      "name": "created with 16 digits",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1111111111111111;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature_input",
+        "step": 4
+      }
+    },
+    {
+      "name": "nonce with a non-canonical last character",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7B\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature_input",
+        "step": 4
+      }
+    },
+    {
+      "name": "keyid with a non-canonical last character",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0B\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature_input",
+        "step": 4
+      }
+    },
+    {
+      "name": "Signature-Input sent twice and joined with a comma",
+      "now": 1795510800,
+      "enrolledKeys": [
+        "test-key-1",
+        "test-key-2"
+      ],
+      "seenNonces": [],
+      "request": {
+        "method": "POST",
+        "authority": "approve-test.invalid",
+        "path": "/device/v1/approvals/get",
+        "query": null,
+        "headers": {
+          "content-digest": "sha-256=:knEh7JaYYCnJ5IgJsR3aSfjLxydHtFCKtiBmYOlvBOA=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\", pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"5JFzlB3uGmXnN4tfaoZR7A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:H59VXKbgHndspMz/gJ5A8R8dXu2fn3jl7xGn/1KaDtg33RltfjLiN+59oqxFDsGruL5kkWyd9VoYvmUThzMAsg==:"
+        },
+        "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"waitMs\":25000}"
+      },
+      "expect": {
+        "ok": false,
+        "error": "bad_signature_input",
+        "step": 4
+      }
+    }
+  ]
+}

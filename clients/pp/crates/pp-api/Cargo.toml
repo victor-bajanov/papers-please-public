@@ -1,0 +1,31 @@
+[package]
+name = "pp-api"
+description = "pp: DeviceApi client and fakes (card C8)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# FakeDeviceApi and FakeServer (127.0.0.1 only); never enabled in the shipped binary.
+fake = ["dep:tiny_http", "dep:getrandom", "dep:zeroize", "pp-hpke/seal"]
+
+[dependencies]
+getrandom = { workspace = true, optional = true }
+pp-core = { workspace = true }
+pp-hpke = { workspace = true }
+pp-sign = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tiny_http = { workspace = true, optional = true }
+ureq = { workspace = true }
+zeroize = { workspace = true, optional = true }
+
+[dev-dependencies]
+base64 = { workspace = true }
+tempfile = { workspace = true }
+tiny_http = { workspace = true }

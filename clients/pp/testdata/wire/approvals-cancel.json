@@ -1,0 +1,47 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §13",
+  "description": "Best effort.",
+  "endpoint": "approvals/cancel",
+  "signedBy": "test-key-1",
+  "now": 1795510800,
+  "request": {
+    "method": "POST",
+    "url": "https://approve-test.invalid/device/v1/approvals/cancel",
+    "headers": {
+      "content-type": "application/json",
+      "content-digest": "sha-256=:U0tANKFDZWwvhGOpRVFYMLsnUvZBQRAA8/AgOtx0efk=:",
+      "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"JKqJhDql9XMeqLlADAbHAw\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+      "signature": "pp=:8XGbtFBqA2G5WsXlC4/7mBUIvgz3BquZ4aFE+w3uKJE8vwuB0APu/CgtlDZVn60qwpIjgs75X5GAntv8bcjoyg==:"
+    },
+    "body": {
+      "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ"
+    },
+    "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\"}"
+  },
+  "responses": [
+    {
+      "name": "cancelled",
+      "httpStatus": 200,
+      "body": {
+        "status": "cancelled"
+      }
+    },
+    {
+      "name": "already decided",
+      "httpStatus": 200,
+      "body": {
+        "status": "approved"
+      }
+    },
+    {
+      "name": "not_found",
+      "httpStatus": 200,
+      "body": {
+        "status": "not_found"
+      }
+    }
+  ]
+}
