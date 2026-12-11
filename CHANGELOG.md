@@ -3,6 +3,16 @@
 Curated notes for each public release. Each release's pull request in this
 repository also lists the commits it carries.
 
+## v0.5.1
+
+- `@papers-please/contract` 0.5.1 has a README on npm: what the package
+  is, its exports by area, how the contract versions work, and its
+  licence. No code changes.
+- New versions of the contract are staged on npm by the publish workflow
+  and go live once the owner approves them with 2FA (`npm stage publish`).
+  This is the first version published through the workflow with
+  provenance.
+
 ## v0.5.0: first public release
 
 Papers Please gives agents on Cloudflare Workers out-of-band human approval
