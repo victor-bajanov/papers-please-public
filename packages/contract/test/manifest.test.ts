@@ -14,9 +14,15 @@ const pkg = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.jso
 >;
 
 describe("contract package.json", () => {
-  it("keeps its name, version 0.5.0 (first npm version), public and Apache-2.0", () => {
+  it("has a README for npm (npm packs README.md whatever `files` says)", () => {
+    const readme = readFileSync(join(import.meta.dirname, "..", "README.md"), "utf8");
+    expect(readme.startsWith("# @papers-please/contract\n")).toBe(true);
+    expect(readme).toContain("npm install @papers-please/contract");
+  });
+
+  it("keeps its name, version 0.5.1 (0.5.0 was the first npm version), public and Apache-2.0", () => {
     expect(pkg.name).toBe("@papers-please/contract");
-    expect(pkg.version).toBe("0.5.0");
+    expect(pkg.version).toBe("0.5.1");
     expect(pkg.private).toBe(false);
     expect(pkg.license).toBe("Apache-2.0");
   });

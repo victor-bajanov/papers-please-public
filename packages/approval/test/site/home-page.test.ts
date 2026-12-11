@@ -2,6 +2,7 @@
 /** The user's own history on `/` shows each use of a grant, grouped per grant (plan item 105, review M1). */
 import { describe, expect, it } from "vitest";
 import { APPROVAL_CSS } from "../../src/site/assets/approval-css";
+import { adminAuditResponse } from "../../src/site/pages/admin-page";
 import { renderHomePage, type HomePageInput } from "../../src/site/pages/home-page";
 import type { GrantUseSummary, HistoryRow } from "../../src/user/history";
 
@@ -54,7 +55,6 @@ describe("home page: grant use section (plan item 105, review M1)", () => {
 
 describe("admin audit page: grant uses (plan item 105)", () => {
   it("a forwarded grant.redeemed chain row renders like any other event", async () => {
-    const { adminAuditResponse } = await import("../../src/site/pages/admin-page");
     const res = adminAuditResponse({
       csrf: "c",
       next: null,

@@ -29,6 +29,11 @@ export async function inTenantDo<R>(
       now: clock.now,
       waitUntil: w.waitUntil,
     });
-    return fn(state, { clock, settle: w.settle });
+    // Drain background work inside the object call (test/harness/drain.test.ts).
+    try {
+      return await fn(state, { clock, settle: w.settle });
+    } finally {
+      await w.settle();
+    }
   });
 }

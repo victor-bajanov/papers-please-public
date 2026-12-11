@@ -47,12 +47,13 @@ describe("contract version", () => {
     expect(pkg.version.startsWith("0.")).toBe(true);
   });
 
-  it("the package version is 0.5.0", () => {
+  it("the package version is 0.5.1", () => {
     // Phase 4b D6: the pp encodings and GrantVerifierApi.verifyDeviceRelease were an additive 0.x minor over 0.2.0 (0.3.0).
     // Vault-backend VB-23: GrantVerifierApi.checkDeviceRequest is an additive 0.x minor over the published 0.3.0; VAULT_CONTRACT stays 2.
     // Approval redesign card A: the item-group grammar and GrantVerifierApi.noteEntryLabels are an additive 0.x minor over 0.4.0
     // (unpublished); VAULT_CONTRACT stays 2 and APPROVAL_CONTRACT stays 1.
-    expect(pkg.version).toBe("0.5.0");
+    // 0.5.1: the package README only (the first version published through the public repo's workflow).
+    expect(pkg.version).toBe("0.5.1");
   });
 
   it("the package has no runtime dependencies", () => {

@@ -33,8 +33,9 @@ changes (see `CHANGELOG.md`).
 - The attack suites, runbooks and implementation plans are private.
 - `@papers-please/contract` is published to npm from this repository. Once
   a release pull request is merged, the owner tags `main` here with
-  `vX.Y.Z`, and `.github/workflows/publish-contract.yml` publishes that
-  version with provenance. A version already on npm is skipped.
+  `vX.Y.Z`, and `.github/workflows/publish-contract.yml` stages that
+  version on npm with provenance (`npm stage publish`); it goes live once
+  the owner approves it on npm with 2FA. A version already on npm is skipped.
 
 ## Layout
 
