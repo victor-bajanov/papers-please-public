@@ -1,0 +1,174 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §13.9",
+  "description": "HTTP-level errors, the same on every path; then request targets and bodies refused before any other work.",
+  "responses": [
+    {
+      "name": "malformed JSON, schema violation or duplicate JSON member",
+      "httpStatus": 400,
+      "body": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "query string present",
+      "httpStatus": 400,
+      "body": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "unknown device",
+      "httpStatus": 401,
+      "body": {
+        "error": "unauthorized",
+        "reason": "unknown_device"
+      }
+    },
+    {
+      "name": "created outside the window",
+      "httpStatus": 401,
+      "body": {
+        "error": "unauthorized",
+        "reason": "stale"
+      }
+    },
+    {
+      "name": "any other verification failure",
+      "httpStatus": 401,
+      "body": {
+        "error": "unauthorized",
+        "reason": "invalid_signature"
+      }
+    },
+    {
+      "name": "revoked device",
+      "httpStatus": 403,
+      "body": {
+        "error": "revoked"
+      }
+    },
+    {
+      "name": "unknown path (any target other than the seven of §13, byte for byte)",
+      "httpStatus": 404,
+      "body": {
+        "error": "not_found"
+      }
+    },
+    {
+      "name": "not POST",
+      "httpStatus": 405,
+      "body": {
+        "error": "method_not_allowed"
+      }
+    },
+    {
+      "name": "body over 64 KiB (reading stops at 65 537 bytes whatever Content-Length says)",
+      "httpStatus": 413,
+      "body": {
+        "error": "too_large"
+      }
+    },
+    {
+      "name": "server-side rate limit before verification",
+      "httpStatus": 429,
+      "body": {
+        "error": "rate_limited",
+        "retryAfterSeconds": 30
+      }
+    },
+    {
+      "name": "transient",
+      "httpStatus": 503,
+      "body": {
+        "error": "unavailable",
+        "retryAfterSeconds": 10
+      }
+    }
+  ],
+  "targets": [
+    {
+      "target": "/device/v1/hello",
+      "accepted": true
+    },
+    {
+      "target": "/device/v1/enrol",
+      "accepted": true
+    },
+    {
+      "target": "/device/v1/enrol/status",
+      "accepted": true
+    },
+    {
+      "target": "/device/v1/approvals",
+      "accepted": true
+    },
+    {
+      "target": "/device/v1/approvals/get",
+      "accepted": true
+    },
+    {
+      "target": "/device/v1/approvals/cancel",
+      "accepted": true
+    },
+    {
+      "target": "/device/v1/release",
+      "accepted": true
+    },
+    {
+      "target": "/device/v1//approvals",
+      "accepted": false,
+      "server": {
+        "httpStatus": 404,
+        "body": {
+          "error": "not_found"
+        }
+      }
+    },
+    {
+      "target": "/device/v1/%61pprovals",
+      "accepted": false,
+      "server": {
+        "httpStatus": 404,
+        "body": {
+          "error": "not_found"
+        }
+      }
+    },
+    {
+      "target": "/device/v1/approvals/",
+      "accepted": false,
+      "server": {
+        "httpStatus": 404,
+        "body": {
+          "error": "not_found"
+        }
+      }
+    },
+    {
+      "target": "/device/v1/Approvals",
+      "accepted": false,
+      "server": {
+        "httpStatus": 404,
+        "body": {
+          "error": "not_found"
+        }
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "name": "duplicate JSON member",
+      "path": "/device/v1/approvals/get",
+      "bodyText": "{\"approvalId\":\"s4sjL-9Cycp7mqG-tLJbtQ\",\"approvalId\":\"_-voY4YxIPExoiHAJ3BuHw\",\"waitMs\":25000}",
+      "server": {
+        "httpStatus": 400,
+        "body": {
+          "error": "invalid_request"
+        }
+      }
+    }
+  ]
+}

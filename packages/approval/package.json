@@ -1,0 +1,32 @@
+{
+  "name": "@papers-please/approval",
+  "version": "0.0.0",
+  "private": true,
+  "license": "BUSL-1.1",
+  "type": "module",
+  "description": "Approvals Worker library: directory, approval records, grants, passkeys, Web Push, decision channels.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./entry": "./src/entry.ts"
+  },
+  "scripts": {
+    "test": "vitest run --passWithNoTests && vitest run --config vitest.node.config.ts --passWithNoTests && vitest run --config vitest.integration.config.ts --passWithNoTests && pnpm run --if-present test:private && vitest run --config vitest.chain.config.ts",
+    "typecheck": "tsc --noEmit && pnpm run --if-present typecheck:private"
+  },
+  "dependencies": {
+    "@papers-please/contract": "workspace:*",
+    "@simplewebauthn/server": "14.1.0",
+    "jose": "6.2.16",
+    "re2js": "2.10.0"
+  },
+  "devDependencies": {
+    "@antithesishq/bombadil": "0.8.0",
+    "@cloudflare/vitest-pool-workers": "0.12.21",
+    "@cloudflare/workers-types": "4.20260504.1",
+    "@types/node": "^22.0.0",
+    "miniflare": "4.20260430.0",
+    "typescript": "^5.5.0",
+    "vitest": "3.2.4",
+    "wrangler": "4.166.0"
+  }
+}

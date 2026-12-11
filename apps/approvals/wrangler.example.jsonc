@@ -1,0 +1,97 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Approvals Worker (design §8.1; plan Q2, Q8).
+  //
+  // Top level is production ("approvals", deployed with no --env): tenant
+  // your-tenant on approve-your-tenant.example.com, callers gmail, xero
+  // and browser (codemode's production Workers; browser's
+  // credentials.release requests are held at tier 2 or above by the release
+  // floor in code), verifier vault (the production vault
+  // Worker, for tenant your-tenant). DEVICE_SERVER_KEYS is committed "{}" in both
+  // envs: the device key reaches each Worker only at deploy. Brought up by
+  // scripts/upgrade/2026-11-27-approvals-prod.sh. "env.dev" is a full copy for
+  // approvals-dev.
+  //
+  // No compatibility_flags at all (G11): the no-flags build test bundles this
+  // config and runs it with compatibilityFlags: []. The date is current so a
+  // Durable Object is not evicted under a pending RPC (from 2026-10-01).
+  //
+  // Values that only exist after provisioning are literal placeholders
+  // (PASTE_TEAM_DOMAIN, PASTE_ACCESS_AUD, PASTE_VAPID_PUBLIC_KEY). The adapter
+  // and the VAPID loader refuse them, and the upgrade script refuses to deploy
+  // while any remains and prints the values to paste.
+  //
+  // Secrets (wrangler secret put, per env): VAPID_PRIVATE_KEY (P-256 JWK),
+  // APPROVAL_STATE_KEY, APPROVALS_BOOTSTRAP_KEY (temporary, first admin only).
+  //
+  // VERIFIERS (phase 3, Q28): the vault Workers that may call
+  // GrantVerifierApi, each with the tenants it serves. Names only: this
+  // Worker binds no other Worker (no "services") and holds no vault
+  // credential (V3). A vault Worker binds this one, never the reverse.
+  // Production lists exactly the deployment vault for tenant your-tenant (plan
+  // VB-16, C20). "{}" would be the explicit "no vault" setting, which
+  // disables vault release (hello() leaves "release" out of features and a
+  // request carrying release is refused). Anything malformed (missing, not
+  // a string, bad JSON, a duplicate key, a tenant not in TENANTS) stops this
+  // Worker: every route 404s and every RPC throws (plan item 103).
+  //
+  // APPROVAL_RETENTION_DAYS: days an approval record is kept; a decimal
+  // integer in 2..3650 (1-day max grant + 1-day margin), enforced by the
+  // config test, which the upgrade script runs before deploy.
+  "name": "approvals",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "minify": true,
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "approve-your-tenant.example.com", "custom_domain": true }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "USER_DO", "class_name": "ApprovalUser" },
+      { "name": "TENANT_DO", "class_name": "ApprovalTenant" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApprovalUser", "ApprovalTenant"] }],
+  "ratelimits": [{ "name": "SITE_RATE_LIMIT", "namespace_id": "2001", "simple": { "limit": 60, "period": 60 } }],
+  "vars": {
+    "DEPLOYMENT_NAME": "approvals",
+    "ALLOW_PII_IN_LOGS": "false",
+    "APPROVAL_RETENTION_DAYS": "90",
+    "VAPID_PUBLIC_KEY": "PASTE_VAPID_PUBLIC_KEY",
+    "VAPID_SUBJECT": "https://approve-your-tenant.example.com/",
+    "TENANTS": "{\"your-tenant\":{\"host\":\"approve-your-tenant.example.com\",\"identity\":{\"kind\":\"access\",\"teamDomain\":\"PASTE_TEAM_DOMAIN\",\"aud\":\"PASTE_ACCESS_AUD\"}}}",
+    "PROVIDERS": "{\"gmail\":{\"tenant\":\"your-tenant\",\"provider\":\"gmail\"},\"xero\":{\"tenant\":\"your-tenant\",\"provider\":\"xero\"},\"browser\":{\"tenant\":\"your-tenant\",\"provider\":\"browser\"}}",
+    "DEVICE_SERVER_KEYS": "{}",
+    "VERIFIERS": "{\"vault\":{\"tenants\":[\"your-tenant\"]}}"
+  },
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+  "env": {
+    "dev": {
+      "name": "approvals-dev",
+      "minify": true,
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "approve-your-tenant-dev.example.com", "custom_domain": true }],
+      "durable_objects": {
+        "bindings": [
+          { "name": "USER_DO", "class_name": "ApprovalUser" },
+          { "name": "TENANT_DO", "class_name": "ApprovalTenant" }
+        ]
+      },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApprovalUser", "ApprovalTenant"] }],
+      "ratelimits": [{ "name": "SITE_RATE_LIMIT", "namespace_id": "2002", "simple": { "limit": 60, "period": 60 } }],
+      "vars": {
+        "DEPLOYMENT_NAME": "approvals-dev",
+        "ALLOW_PII_IN_LOGS": "false",
+        "APPROVAL_RETENTION_DAYS": "90",
+        "VAPID_PUBLIC_KEY": "PASTE_VAPID_PUBLIC_KEY",
+        "VAPID_SUBJECT": "https://approve-your-tenant-dev.example.com/",
+        "TENANTS": "{\"your-tenant-dev\":{\"host\":\"approve-your-tenant-dev.example.com\",\"identity\":{\"kind\":\"access\",\"teamDomain\":\"PASTE_TEAM_DOMAIN\",\"aud\":\"PASTE_ACCESS_AUD\"}}}",
+        "PROVIDERS": "{\"approvals-test-caller-dev\":{\"tenant\":\"your-tenant-dev\",\"provider\":\"test-caller\"},\"vault-stub-consumer-dev\":{\"tenant\":\"your-tenant-dev\",\"provider\":\"stub-consumer\"},\"gmail-dev\":{\"tenant\":\"your-tenant-dev\",\"provider\":\"gmail\"},\"xero-dev\":{\"tenant\":\"your-tenant-dev\",\"provider\":\"xero\"},\"browser-dev\":{\"tenant\":\"your-tenant-dev\",\"provider\":\"browser\"}}",
+        "DEVICE_SERVER_KEYS": "{}",
+        "VERIFIERS": "{\"vault-dev\":{\"tenants\":[\"your-tenant-dev\"]}}"
+      },
+      "observability": { "enabled": true, "head_sampling_rate": 1 }
+    }
+  }
+}

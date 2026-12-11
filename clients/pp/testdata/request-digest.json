@@ -1,0 +1,1388 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §6",
+  "description": "binding (wire form: recipientKey and digestInput are base64url) to the canonical request bytes and requestDigest = hex(SHA-256(bytes)), or refused: true. reasonForHumans is informative only.",
+  "domain": "papers-please-pp-request-v1",
+  "cases": [
+    {
+      "name": "core binding only, no provider",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f790000000100000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c0000000000000000",
+      "requestDigest": "84f73868422697dc82ac9e186a3a63235f683f570b4bb896e2ed1de6c10a7445"
+    },
+    {
+      "name": "two variables given in sorted order",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          },
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f790000000200000015434c4f5544464c4152455f4143434f554e545f49440000000763662d70726f64000000000a6163636f756e7420696400000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c0000000000000000",
+      "requestDigest": "927f0545b9d0806efc67c1e3462a193adc02fb56340a1b7e272ea6ceecb0e595"
+    },
+    {
+      "name": "two variables given in file order (sorted before hashing)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f790000000200000015434c4f5544464c4152455f4143434f554e545f49440000000763662d70726f64000000000a6163636f756e7420696400000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c0000000000000000",
+      "requestDigest": "927f0545b9d0806efc67c1e3462a193adc02fb56340a1b7e272ea6ceecb0e595"
+    },
+    {
+      "name": "one provider, collected (main scenario)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ]
+      },
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f790000000200000015434c4f5544464c4152455f4143434f554e545f49440000000763662d70726f64000000000a6163636f756e7420696400000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c000000000000000100000003676974010000002038c4bee86ea84dfc1ab5456280b2272ad065b8825977f34ec4e0968aa65790db000000030000000a67697420636f6d6d697400000028386431663363326237613665356434633362326131393038376636653564346333623261313930380000000867697420747265650000000564697274790000000d67697420756e747261636b656400000006312066696c65",
+      "requestDigest": "65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07"
+    },
+    {
+      "name": "one provider, unavailable",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "unavailable",
+            "reason": "timed out after 2 s"
+          }
+        ]
+      },
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f790000000100000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c000000000000000100000003676974000000001374696d6564206f757420616674657220322073",
+      "requestDigest": "d5e0d42e89cace179249d4b5319085f72ed7f58b8374f256b6278a1fb6dcf766"
+    },
+    {
+      "name": "two providers: collected then unavailable",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          },
+          {
+            "name": "hg",
+            "status": "unavailable",
+            "reason": "hg not found"
+          }
+        ]
+      },
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f790000000200000015434c4f5544464c4152455f4143434f554e545f49440000000763662d70726f64000000000a6163636f756e7420696400000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c000000000000000200000003676974010000002038c4bee86ea84dfc1ab5456280b2272ad065b8825977f34ec4e0968aa65790db000000030000000a67697420636f6d6d697400000028386431663363326237613665356434633362326131393038376636653564346333623261313930380000000867697420747265650000000564697274790000000d67697420756e747261636b656400000006312066696c65000000026867000000000c6867206e6f7420666f756e64",
+      "requestDigest": "acf7ff74ba19e8ff3ae0090665d22ca756ba9fce5b995a89e8b0ac3c416dbb33"
+    },
+    {
+      "name": "non-ASCII, empty and spaced argv",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "node",
+          "",
+          "a  b",
+          "café",
+          "‮evil"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000005000000046e6f646500000000000000046120206200000005636166c3a900000007e280ae6576696c0000000100000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c0000000000000000",
+      "requestDigest": "a5d964eceee76b7163797d99f070abb62b4c988dd18f4c75f2d0d82a4c8c3057"
+    },
+    {
+      "name": "root directory and absolute argv[0]",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/",
+        "program": "/usr/bin/env",
+        "argv": [
+          "/usr/bin/env",
+          "true"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000012f0000000c2f7573722f62696e2f656e76000000020000000c2f7573722f62696e2f656e7600000004747275650000000100000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c0000000000000000",
+      "requestDigest": "eb0af3e3d7cef2729bd03e1134b46ae0c4837b973b18fa509c9b890adc777fdf"
+    },
+    {
+      "name": "version slot set (reserved: pp 4a never sends a version)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential",
+            "version": "3"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f790000000100000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f640100000001330000000a63726564656e7469616c0000000000000000",
+      "requestDigest": "643e31db0f1a2aff154699433b0c8134949a4695b213ca6f5ca4b8574f373c08"
+    },
+    {
+      "name": "field with a space and non-ASCII",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "K",
+            "ref": "r",
+            "field": "API token é"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f7900000001000000014b0000000172000000000c41504920746f6b656e20c3a90000000000000000",
+      "requestDigest": "a852d5208a029ee972e8c8cc17b8b826f7f1b7410300a6c8463c217ee3783553"
+    },
+    {
+      "name": "passEnv with one name",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [
+          "AWS_REGION"
+        ],
+        "context": []
+      },
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f790000000100000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c000000010000000a4157535f524547494f4e00000000",
+      "requestDigest": "4b2c94780553d4fd942b508e3da502ceaa74bf9aec6f2ee57d0f4cb5141bd70c"
+    },
+    {
+      "name": "passEnv with three names, sorted",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [
+          "AWS_REGION",
+          "CI",
+          "FOO_BAR"
+        ],
+        "context": []
+      },
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f790000000100000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c000000030000000a4157535f524547494f4e00000002434900000007464f4f5f42415200000000",
+      "requestDigest": "2a1d92a92175791edcc53221bb9976fc61c11e48919b7699e7a4aa0891fab9b7"
+    },
+    {
+      "name": "NUL in argv",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "a\u0000b"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "argv[1]: contains NUL"
+    },
+    {
+      "name": "empty argv",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "argv: empty"
+    },
+    {
+      "name": "relative cwd",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "cwd: not absolute"
+    },
+    {
+      "name": "relative program",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "program: not absolute"
+    },
+    {
+      "name": "duplicate variable name",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "other"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "env: duplicate name"
+    },
+    {
+      "name": "variable named LD_PRELOAD (reserved: §4.3 reserved_name)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "LD_PRELOAD",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "env: reserved name"
+    },
+    {
+      "name": "no variables",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "env: count"
+    },
+    {
+      "name": "recipientKey not on the curve",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "recipientKey: not an uncompressed P-256 point"
+    },
+    {
+      "name": "recipientKey compressed",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "AkjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "recipientKey: not an uncompressed P-256 point"
+    },
+    {
+      "name": "field containing a slash",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "a/b"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "env: bad field"
+    },
+    {
+      "name": "provider fact label without the provider prefix",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "commit",
+                "abc"
+              ]
+            ]
+          }
+        ]
+      },
+      "refused": true,
+      "reasonForHumans": "context: bad fact label"
+    },
+    {
+      "name": "provider digestInput of 31 bytes",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkA",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ]
+      },
+      "refused": true,
+      "reasonForHumans": "context: digestInput is not 32 bytes"
+    },
+    {
+      "name": "duplicate provider",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          },
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ]
+      },
+      "refused": true,
+      "reasonForHumans": "context: duplicate provider"
+    },
+    {
+      "name": "provider reason with a double space",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "unavailable",
+            "reason": "timed  out"
+          }
+        ]
+      },
+      "refused": true,
+      "reasonForHumans": "context: bad reason"
+    },
+    {
+      "name": "passEnv unsorted",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [
+          "FOO_BAR",
+          "AWS_REGION",
+          "CI"
+        ],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "passEnv: not sorted or duplicate"
+    },
+    {
+      "name": "passEnv duplicate",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [
+          "CI",
+          "CI"
+        ],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "passEnv: not sorted or duplicate"
+    },
+    {
+      "name": "passEnv bad name",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [
+          "1CI"
+        ],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "passEnv: bad name"
+    },
+    {
+      "name": "passEnv allow-listed name HOME",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [
+          "HOME"
+        ],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "passEnv: allow-listed name"
+    },
+    {
+      "name": "passEnv allow-listed name LC_ALL",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [
+          "LC_ALL"
+        ],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "passEnv: allow-listed name"
+    },
+    {
+      "name": "passEnv PATH",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [
+          "PATH"
+        ],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "passEnv: allow-listed name"
+    },
+    {
+      "name": "passEnv a mapped name",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [
+          "CLOUDFLARE_API_TOKEN"
+        ],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "passEnv: mapped name"
+    },
+    {
+      "name": "passEnv of 17 names",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [
+          "P00",
+          "P01",
+          "P02",
+          "P03",
+          "P04",
+          "P05",
+          "P06",
+          "P07",
+          "P08",
+          "P09",
+          "P10",
+          "P11",
+          "P12",
+          "P13",
+          "P14",
+          "P15",
+          "P16"
+        ],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "passEnv: missing or over 16"
+    },
+    {
+      "name": "passEnv missing",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "passEnv: missing or over 16"
+    },
+    {
+      "name": "provider named directory (reserved: it could imitate a core fact)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "directory",
+            "status": "unavailable",
+            "reason": "x"
+          }
+        ]
+      },
+      "refused": true,
+      "reasonForHumans": "context: reserved provider name"
+    },
+    {
+      "name": "provider named program (reserved: it could imitate a core fact)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "program",
+            "status": "unavailable",
+            "reason": "x"
+          }
+        ]
+      },
+      "refused": true,
+      "reasonForHumans": "context: reserved provider name"
+    },
+    {
+      "name": "provider named device (reserved: it could imitate a core fact)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "device",
+            "status": "unavailable",
+            "reason": "x"
+          }
+        ]
+      },
+      "refused": true,
+      "reasonForHumans": "context: reserved provider name"
+    },
+    {
+      "name": "provider named passed (reserved: it could imitate a core fact)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "passed",
+            "status": "unavailable",
+            "reason": "x"
+          }
+        ]
+      },
+      "refused": true,
+      "reasonForHumans": "context: reserved provider name"
+    },
+    {
+      "name": "provider named context (reserved: it could imitate a core fact)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "context",
+            "status": "unavailable",
+            "reason": "x"
+          }
+        ]
+      },
+      "refused": true,
+      "reasonForHumans": "context: reserved provider name"
+    },
+    {
+      "name": "provider named passed with a passed variables fact",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "passed",
+            "status": "collected",
+            "digestInput": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "facts": [
+              [
+                "passed variables",
+                "none"
+              ]
+            ]
+          }
+        ]
+      },
+      "refused": true,
+      "reasonForHumans": "context: reserved provider name"
+    },
+    {
+      "name": "version empty string",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential",
+            "version": ""
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "env: bad version"
+    },
+    {
+      "name": "version null",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential",
+            "version": null
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "env: bad version"
+    },
+    {
+      "name": "version a number",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential",
+            "version": 1
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "env: bad version"
+    },
+    {
+      "name": "version of 65 characters",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential",
+            "version": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "env: bad version"
+    },
+    {
+      "name": "version with a slash",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential",
+            "version": "a/b"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "env: bad version"
+    },
+    {
+      "name": "deviceId with a non-canonical last character",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0B",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": []
+      },
+      "refused": true,
+      "reasonForHumans": "deviceId: malformed"
+    }
+  ]
+}

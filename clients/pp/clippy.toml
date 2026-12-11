@@ -1,0 +1,2 @@
+# Plan Q23: unwrap is denied in library code, allowed in tests.
+allow-unwrap-in-tests = true

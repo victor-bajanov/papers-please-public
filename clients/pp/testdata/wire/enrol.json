@@ -1,0 +1,159 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §13",
+  "description": "Signed by the key being enrolled; keyid must equal deviceId(publicKey).",
+  "endpoint": "enrol",
+  "signedBy": "test-key-3",
+  "now": 1795510800,
+  "request": {
+    "method": "POST",
+    "url": "https://approve-test.invalid/device/v1/enrol",
+    "headers": {
+      "content-type": "application/json",
+      "content-digest": "sha-256=:Ey7JU2CjBsmqedS4+9k2fgJmH8v7ey3C5Rb1kBx3dCI=:",
+      "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"XWUOL9neDdwlZmhd-lTk6A\";keyid=\"ppd_OLvjnUJfRGrtOsbLBe2U1sTbJK2Gsg4pmzBWILYY-nQ\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+      "signature": "pp=:IwRqQ/HnDxGmM3OvMLJOQeC8t0Mb/nwCWfigylNOnU1HGZWeqGHMHgs+jk+q+bRIyMJTFpug3/OAYz61XpwZBw==:"
+    },
+    "body": {
+      "publicKey": "BAD03x5i6ZP1Zh8jDtb3dGj28SaoF24kmTIUt5tBC5GyGDwY44jYKSPcJ8WuD-8nX1F1Mx530pld9DbiyEjztIc",
+      "name": "build-box",
+      "assurance": "software",
+      "platform": "linux"
+    },
+    "bodyText": "{\"publicKey\":\"BAD03x5i6ZP1Zh8jDtb3dGj28SaoF24kmTIUt5tBC5GyGDwY44jYKSPcJ8WuD-8nX1F1Mx530pld9DbiyEjztIc\",\"name\":\"build-box\",\"assurance\":\"software\",\"platform\":\"linux\"}"
+  },
+  "responses": [
+    {
+      "name": "pending",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "userCode": "K7MX2PQR",
+        "expiresAt": "2026-11-24T09:10:00Z",
+        "pollAfterSeconds": 5
+      }
+    },
+    {
+      "name": "repeat while pending: a new code, the old one invalid",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "userCode": "W3NB8XTZ",
+        "expiresAt": "2026-11-24T09:11:00Z",
+        "pollAfterSeconds": 5
+      }
+    },
+    {
+      "name": "key already enrolled",
+      "httpStatus": 200,
+      "body": {
+        "status": "refused",
+        "code": "policy"
+      }
+    },
+    {
+      "name": "rate_limited",
+      "httpStatus": 200,
+      "body": {
+        "status": "rate_limited",
+        "retryAfterSeconds": 60
+      }
+    },
+    {
+      "name": "refused",
+      "httpStatus": 200,
+      "body": {
+        "status": "refused",
+        "code": "invalid_request"
+      }
+    },
+    {
+      "name": "hostile: userCode with ESC",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "userCode": "K7MX\u001b[2J",
+        "expiresAt": "2026-11-24T09:10:00Z",
+        "pollAfterSeconds": 5
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§13.3 userCode grammar"
+      }
+    },
+    {
+      "name": "hostile: userCode in lower case",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "userCode": "k7mx2pqr",
+        "expiresAt": "2026-11-24T09:10:00Z",
+        "pollAfterSeconds": 5
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§13.3 userCode grammar"
+      }
+    },
+    {
+      "name": "hostile: userCode of 9 characters",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "userCode": "K7MX2PQRS",
+        "expiresAt": "2026-11-24T09:10:00Z",
+        "pollAfterSeconds": 5
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§13.3 userCode grammar"
+      }
+    },
+    {
+      "name": "hostile: zero pollAfterSeconds",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "userCode": "K7MX2PQR",
+        "expiresAt": "2026-11-24T09:10:00Z",
+        "pollAfterSeconds": 0
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§13.3 pollAfterSeconds is an integer from 1 (then capped at 60)"
+      }
+    }
+  ],
+  "negativeRequests": [
+    {
+      "name": "keyid is not deviceId(publicKey): signed by another key",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/enrol",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:Ey7JU2CjBsmqedS4+9k2fgJmH8v7ey3C5Rb1kBx3dCI=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"woxG2f9IPNddWPZerQSV8w\";keyid=\"ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:BiwW5I6B0bzf3wvxHrKXU99dbfCpzACt/Svt+YLQ/Td6YJR4zALwt0B5O4vCLpDtpLs9oDOV/HmtkOFPUlDsHw==:"
+        },
+        "body": {
+          "publicKey": "BAD03x5i6ZP1Zh8jDtb3dGj28SaoF24kmTIUt5tBC5GyGDwY44jYKSPcJ8WuD-8nX1F1Mx530pld9DbiyEjztIc",
+          "name": "build-box",
+          "assurance": "software",
+          "platform": "linux"
+        },
+        "bodyText": "{\"publicKey\":\"BAD03x5i6ZP1Zh8jDtb3dGj28SaoF24kmTIUt5tBC5GyGDwY44jYKSPcJ8WuD-8nX1F1Mx530pld9DbiyEjztIc\",\"name\":\"build-box\",\"assurance\":\"software\",\"platform\":\"linux\"}"
+      },
+      "rule": "§13.3 proof of possession",
+      "server": {
+        "httpStatus": 401,
+        "body": {
+          "error": "unauthorized",
+          "reason": "invalid_signature"
+        }
+      }
+    }
+  ]
+}

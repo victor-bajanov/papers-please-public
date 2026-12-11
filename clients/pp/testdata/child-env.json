@@ -1,0 +1,231 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §14.1",
+  "description": "passEnv: a --pass-env name (with CLOUDFLARE_API_TOKEN mapped in .pp.env) to ok, usage (exit 64) or refused (exit 65; can load code or redirect traffic). childPath: the bound program and the OS family to the child's PATH, which pp's own PATH never influences.",
+  "mappedNames": [
+    "CLOUDFLARE_API_TOKEN"
+  ],
+  "passEnv": [
+    {
+      "name": "AWS_REGION",
+      "expect": "ok",
+      "exit": null
+    },
+    {
+      "name": "CI",
+      "expect": "ok",
+      "exit": null
+    },
+    {
+      "name": "none",
+      "expect": "ok",
+      "exit": null
+    },
+    {
+      "name": "HOME",
+      "expect": "usage",
+      "exit": 64
+    },
+    {
+      "name": "PATH",
+      "expect": "usage",
+      "exit": 64
+    },
+    {
+      "name": "LC_ALL",
+      "expect": "usage",
+      "exit": 64
+    },
+    {
+      "name": "TMPDIR",
+      "expect": "usage",
+      "exit": 64
+    },
+    {
+      "name": "CLOUDFLARE_API_TOKEN",
+      "expect": "usage",
+      "exit": 64,
+      "note": "mapped in .pp.env"
+    },
+    {
+      "name": "1BAD",
+      "expect": "usage",
+      "exit": 64
+    },
+    {
+      "name": "LD_PRELOAD",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "DYLD_INSERT_LIBRARIES",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "NODE_OPTIONS",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "npm_config_userconfig",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "PYTHONSTARTUP",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "GIT_SSH_COMMAND",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "LUA_PATH_5_4",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "HTTPS_PROXY",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "https_proxy",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "HTTP_PROXY",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "http_proxy",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "ALL_PROXY",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "all_proxy",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "NO_PROXY",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "no_proxy",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "SSL_CERT_FILE",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "SSL_CERT_DIR",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "NODE_EXTRA_CA_CERTS",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "REQUESTS_CA_BUNDLE",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "CURL_CA_BUNDLE",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "EDITOR",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "VISUAL",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "PAGER",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "XDG_CONFIG_HOME",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "TERMINFO",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "PP_CONFIG_DIR",
+      "expect": "refused",
+      "exit": 65
+    },
+    {
+      "name": "LDFLAGS",
+      "expect": "ok",
+      "exit": null,
+      "note": "prefix LD_ needs the underscore"
+    },
+    {
+      "name": "NODE_ENV",
+      "expect": "ok",
+      "exit": null
+    }
+  ],
+  "childPath": [
+    {
+      "program": "/Users/v/code/pp/node_modules/.bin/wrangler",
+      "os": "macos",
+      "expect": "/Users/v/code/pp/node_modules/.bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    },
+    {
+      "program": "/usr/bin/make",
+      "os": "linux",
+      "expect": "/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    },
+    {
+      "program": "/home/v/code/./node_modules/.bin/wrangler",
+      "os": "linux",
+      "expect": "/home/v/code/./node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    },
+    {
+      "program": "/home/v/my tools/run",
+      "os": "linux",
+      "expect": "/home/v/my tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    },
+    {
+      "program": "/opt/x/bin/tool",
+      "os": "other",
+      "expect": "/opt/x/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    },
+    {
+      "program": "/home/v/a:b/tool",
+      "os": "linux",
+      "expect": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    }
+  ]
+}

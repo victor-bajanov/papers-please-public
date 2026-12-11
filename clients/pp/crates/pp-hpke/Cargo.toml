@@ -1,0 +1,27 @@
+[package]
+name = "pp-hpke"
+description = "pp: HPKE unwrap of released values and SecretValue (card C7)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Exposes sealing; used only by the fakes (pp-api/fake) and tests.
+seal = []
+
+[dependencies]
+base64 = { workspace = true }
+aes-gcm = { workspace = true }
+getrandom = { workspace = true }
+hmac = { workspace = true }
+hpke = { workspace = true }
+pp-core = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

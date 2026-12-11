@@ -1,0 +1,68 @@
+# Papers Please `pp` client workspace (phase 4a). Plan: docs/plans/2026-11-24-phase-4a-pp-client.md
+# Q1, Q2, Q23. After card C2 this file and every crate manifest belong to the orchestrator.
+#
+# Rules (checked by the workspace policy test):
+# - every external crate is declared here once, with an exact `=` pin;
+# - every crate manifest names its dependencies only as `name = { workspace = true ... }`;
+# - every crate inherits `[workspace.package]` licence/publish and `[workspace.lints]`.
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/pp-core",
+    "crates/pp-mask",
+    "crates/pp-context",
+    "crates/pp-sign",
+    "crates/pp-hpke",
+    "crates/pp-api",
+    "crates/pp-cli",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97"
+license = "BUSL-1.1"
+publish = false
+
+[workspace.dependencies]
+# Workspace crates (path dependencies, plan §7 graph).
+pp-core = { path = "crates/pp-core" }
+pp-mask = { path = "crates/pp-mask" }
+pp-context = { path = "crates/pp-context" }
+pp-sign = { path = "crates/pp-sign" }
+pp-hpke = { path = "crates/pp-hpke" }
+pp-api = { path = "crates/pp-api" }
+pp-cli = { path = "crates/pp-cli" }
+
+# External crates (plan §3 and Q2), exact pins.
+aho-corasick = { version = "=1.1.5" }
+base64 = { version = "=0.23.1" }
+# Build dependency of pp-cli only (the pp-agent XPC shim); already locked through ring.
+cc = { version = "=1.11.3", default-features = false }
+getrandom = { version = "=0.4.3" }
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "zeroize"] }
+hmac = { version = "=0.13.0", default-features = false, features = ["zeroize"] }
+hpke = { version = "=0.15.1", default-features = false, features = ["alloc", "nistp", "aes"] }
+httpsig = { version = "=0.0.27", default-features = false }
+libc = { version = "=0.2.191" }
+p256 = { version = "=0.14.0", features = ["ecdsa", "pkcs8", "pem"] }
+percent-encoding = { version = "=2.3.2" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154" }
+sha1 = { version = "=0.11.0" }
+sha2 = { version = "=0.11.1" }
+signal-hook = { version = "=0.4.6" }
+tempfile = { version = "=3.27.0" }
+tiny_http = { version = "=0.12.0" }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+zeroize = { version = "=1.9.2", features = ["derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+unwrap_used = "deny"

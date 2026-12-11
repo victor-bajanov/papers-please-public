@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: BUSL-1.1
+import PPAgentCore
+import XCTest
+
+final class SignatureBaseTests: XCTestCase {
+    func validate(_ base: String, _ ownDeviceID: String, _ now: Int64) -> Result<BaseSummary, BaseRefusal> {
+        SignatureBase.validate(Data(base.utf8), ownDeviceID: ownDeviceID, now: now)
+    }
+
+    func test_each_signature_json_signing_vectors_base_is_accepted_at_its_created_time_for_its_keys_device_id() throws {
+        let cases = try Vectors.signingCases()
+        XCTAssertEqual(cases.count, 3)
+        for c in cases {
+            let result = validate(c.signatureBase, c.deviceID, c.created)
+            XCTAssertEqual(result, .success(BaseSummary(path: c.path, authority: c.authority)), c.name)
+        }
+    }
+
+    func test_build_reproduces_each_vectors_signatureBase_byte_for_byte() throws {
+        let cases = try Vectors.signingCases()
+        XCTAssertEqual(cases.count, 3)
+        for c in cases {
+            XCTAssertEqual(SignatureBase.contentDigest(of: c.body), c.contentDigest, c.name)
+            let built = SignatureBase.build(
+                authority: c.authority, path: c.path, contentDigest: SignatureBase.contentDigest(of: c.body),
+                created: c.created, nonce: c.nonce, keyID: c.deviceID
+            )
+            XCTAssertEqual(Data(built.utf8), Data(c.signatureBase.utf8), c.name)
+        }
+    }
+
+    func test_created_at_exactly_now_minus_60_and_now_plus_60_is_accepted() throws {
+        let c = try XCTUnwrap(Vectors.signingCases().first)
+        let ok = Result<BaseSummary, BaseRefusal>.success(BaseSummary(path: c.path, authority: c.authority))
+        XCTAssertEqual(validate(c.signatureBase, c.deviceID, c.created + 60), ok)
+        XCTAssertEqual(validate(c.signatureBase, c.deviceID, c.created - 60), ok)
+        XCTAssertEqual(validate(c.signatureBase, c.deviceID, c.created + 61), .failure(.stale))
+        XCTAssertEqual(validate(c.signatureBase, c.deviceID, c.created - 61), .failure(.stale))
+    }
+
+    func test_each_rule_refuses_its_own_mutation_with_its_reason() throws {
+        let c = try XCTUnwrap(Vectors.signingCases().first)
+        let base = c.signatureBase
+        let other = "ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A"
+        XCTAssertNotEqual(other, c.deviceID)
+        let digest = c.contentDigest
+        let mutations: [(String, String, Int64, BaseRefusal)] = [
+            ("empty", "", c.created, .empty),
+            ("4097 bytes", String(repeating: "a", count: 4097), c.created, .tooLarge),
+            ("non-ASCII", base.replacingOccurrences(of: "approve-test", with: "apprové-test"), c.created, .notASCII),
+            ("CR", base.replacingOccurrences(of: "POST\n", with: "POST\r\n"), c.created, .notASCII),
+            ("4 lines", base.components(separatedBy: "\n").prefix(4).joined(separator: "\n"), c.created, .lineCount),
+            ("6 lines", base + "\n", c.created, .lineCount),
+            ("GET", base.replacingOccurrences(of: ": POST", with: ": GET"), c.created, .method),
+            ("upper-case host", base.replacingOccurrences(of: "approve-test.invalid", with: "Approve-test.invalid"), c.created, .authority),
+            (":443", base.replacingOccurrences(of: "approve-test.invalid", with: "approve-test.invalid:443"), c.created, .authority),
+            ("[::1]", base.replacingOccurrences(of: "approve-test.invalid", with: "[::1]"), c.created, .authority),
+            ("hello", base.replacingOccurrences(of: "/device/v1/approvals/get", with: "/device/v1/hello"), c.created, .path),
+            ("digest short", base.replacingOccurrences(of: digest, with: digest.replacingOccurrences(of: "kn", with: "k")), c.created, .contentDigest),
+            ("alg swapped", base.replacingOccurrences(of: "ecdsa-p256-sha256", with: "ecdsa-p384-sha384"), c.created, .params),
+            ("another device id", base.replacingOccurrences(of: c.deviceID, with: other), c.created, .keyID),
+            ("created now + 61", base, c.created - 61, .stale),
+        ]
+        XCTAssertEqual(mutations.count, 15)
+        for (name, mutated, now, reason) in mutations {
+            if name != "created now + 61" { XCTAssertNotEqual(mutated, base, name) }
+            XCTAssertEqual(validate(mutated, c.deviceID, now), .failure(reason), name)
+        }
+    }
+
+    func test_more_mutations_are_refused_by_the_rule_they_break() throws {
+        let c = try XCTUnwrap(Vectors.signingCases().first)
+        let base = c.signatureBase
+        func host(_ h: String) -> String { base.replacingOccurrences(of: "approve-test.invalid", with: h) }
+        let label63 = String(repeating: "a", count: 63)
+        let host253 = [label63, label63, label63, String(repeating: "b", count: 61)].joined(separator: ".")
+        XCTAssertEqual(host253.count, 253)
+        let accepted = [
+            host("127.0.0.1:8787"), host("a"), host("x-1.example"), host("approve-test.invalid:1"),
+            host("approve-test.invalid:65535"), host(host253), host(label63 + ".x"),
+        ]
+        XCTAssertEqual(accepted.count, 7)
+        for b in accepted {
+            guard case .success = validate(b, c.deviceID, c.created) else {
+                XCTFail("refused: \(b.prefix(80))")
+                continue
+            }
+        }
+        let refused: [(String, BaseRefusal)] = [
+            (base.replacingOccurrences(of: "POST", with: "POST\u{0}"), .notASCII),
+            (base.replacingOccurrences(of: "POST", with: "POST\t"), .notASCII),
+            (base.replacingOccurrences(of: "\"@method\": POST", with: "\"@method\":  POST"), .method),
+            (base.replacingOccurrences(of: "\"@method\": POST", with: "\"@method\": post"), .method),
+            (host("approve-test.invalid:80"), .authority),
+            (host("approve-test.invalid:0"), .authority),
+            (host("approve-test.invalid:08787"), .authority),
+            (host("approve-test.invalid:65536"), .authority),
+            (host("approve-test.invalid:123456"), .authority),
+            (host("approve-test.invalid:"), .authority),
+            (host("approve-test.invalid:1:2"), .authority),
+            (host("approve-test.invalid."), .authority),
+            (host("approve-test..invalid"), .authority),
+            (host("-approve.invalid"), .authority),
+            (host("approve-.invalid"), .authority),
+            (host("approve_test.invalid"), .authority),
+            (host(label63 + "a.x"), .authority),
+            (host(host253 + "b"), .authority),
+            (host(""), .authority),
+            (host("user@approve-test.invalid"), .authority),
+            (host("[::1]:8787"), .authority),
+            (base.replacingOccurrences(of: "\"@authority\": ", with: "\"@authority\":"), .authority),
+            (base.replacingOccurrences(of: "/device/v1/approvals/get", with: "/device/v1/approvals/get/"), .path),
+            (base.replacingOccurrences(of: "/device/v1/approvals/get", with: "/device/v1/approvals/get?x=1"), .path),
+            (base.replacingOccurrences(of: "/device/v1/approvals/get", with: "/Device/v1/approvals/get"), .path),
+            (base.replacingOccurrences(of: "=:\n", with: ":\n"), .contentDigest),
+            (base.replacingOccurrences(of: "sha-256=:kn", with: "sha-512=:kn"), .contentDigest),
+            (base.replacingOccurrences(of: "BOA=:", with: "BOB=:"), .contentDigest),
+            (base.replacingOccurrences(of: "\"content-digest\": ", with: "\"Content-Digest\": "), .contentDigest),
+            (base.replacingOccurrences(of: "created=1795510800", with: "created=01795510800"), .params),
+            (base.replacingOccurrences(of: "created=1795510800", with: "created=-1795510800"), .params),
+            (base.replacingOccurrences(of: "created=1795510800", with: "created=1795510800000000"), .params),
+            (base.replacingOccurrences(of: "5JFzlB3uGmXnN4tfaoZR7A", with: "5JFzlB3uGmXnN4tfaoZR7B"), .params),
+            (base.replacingOccurrences(of: "5JFzlB3uGmXnN4tfaoZR7A", with: "5JFzlB3uGmXnN4tfaoZR7"), .params),
+            (base.replacingOccurrences(of: "5JFzlB3uGmXnN4tfaoZR7A", with: "5JFzlB3uGmXnN4tfaoZ+7A"), .params),
+            (base.replacingOccurrences(of: c.deviceID, with: c.deviceID + "A"), .params),
+            (base.replacingOccurrences(of: "ppd_", with: "ppx_"), .params),
+            (base.replacingOccurrences(of: "tag=\"papers-please-device-v1\"", with: "tag=\"papers-please-device-v1\";x=1"), .params),
+            (base.replacingOccurrences(of: "\"content-digest\");", with: "\"content-digest\" \"x\");"), .params),
+            (base.replacingOccurrences(of: ";nonce=", with: "; nonce="), .params),
+        ]
+        XCTAssertEqual(refused.count, 40)
+        for (b, reason) in refused {
+            XCTAssertNotEqual(b, base)
+            XCTAssertEqual(validate(b, c.deviceID, c.created), .failure(reason), b)
+        }
+    }
+
+    func test_extreme_clocks_are_stale_without_trapping() throws {
+        let c = try XCTUnwrap(Vectors.signingCases().first)
+        XCTAssertEqual(validate(c.signatureBase, c.deviceID, Int64.min), .failure(.stale))
+        XCTAssertEqual(validate(c.signatureBase, c.deviceID, Int64.max), .failure(.stale))
+    }
+}

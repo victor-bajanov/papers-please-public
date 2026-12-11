@@ -1,0 +1,1227 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §10.2",
+  "description": "objects: git object ids (SHA-1 or SHA-256 of \"<type> <size>\\0\" ‖ content), the tree id a commit names, and parsed tree entries (mode, name bytes, raw id), which pp verifies for the commit and every tree it reads; refusedTrees: tree objects pp must refuse. cases: head; the paths whose work-tree state differs from HEAD's tree, with that state (absent 0x00, file with contentHex 0x01, symlink with targetHex 0x02, other 0x03, executable file with contentHex 0x04, submodule checked out at head 0x05); the two untracked listings (`ls-files --others --exclude-per-directory=.gitignore` and `ls-files --others` with no excludes for `:(glob,icase)**/.gitignore`, both with no index) with lstat sizes (decimal strings), kind (file, exec, symlink, other, special) and, where pp reads it, contentHex or targetHex; untrackedWalked: the entries pp found by walking the work tree of each untracked nested repository `<d>/` (not directories; `.git` skipped; no ignore rules); all minus the paths of HEAD's tree (tracked) and `<g>/` for each gitlink g. Mode byte 0x02 (sizes only, ut = U64(size), fact suffix \" (contents not bound: special or unreadable file)\") when any entry is special (a FIFO, socket or device, or unreadable); else contents are bound (mode byte 0x01, ut = wt) when the sizes of the untracked regular files (file, exec) total at most 33554432 bytes (32 MiB), else sizes only (mode byte 0x00, ut = U64(size), fact suffix \" (contents not bound: over 32 MiB)\"). Expected: the changed paths sorted with their wt bytes, the sorted deduplicated untracked set, untrackedMode (hex), each untracked path's ut bytes, the three git facts and digestInput. Paths are bytes (pathHex is normative).",
+  "domain": "papers-please-ctx-git-v1",
+  "objects": [
+    {
+      "name": "sha1 blob",
+      "algo": "sha1",
+      "type": "blob",
+      "contentHex": "68656c6c6f0a",
+      "expect": {
+        "idHex": "ce013625030ba8dba906f756967f9e9ca394464a"
+      }
+    },
+    {
+      "name": "sha1 sub-tree",
+      "algo": "sha1",
+      "type": "tree",
+      "contentHex": "313030363434206d61696e2e727300ce013625030ba8dba906f756967f9e9ca394464a",
+      "expect": {
+        "idHex": "393d617715d2d591ff46b9cce310c31be5156417",
+        "entries": [
+          {
+            "mode": "100644",
+            "nameHex": "6d61696e2e7273",
+            "name": "main.rs",
+            "oidHex": "ce013625030ba8dba906f756967f9e9ca394464a"
+          }
+        ]
+      }
+    },
+    {
+      "name": "sha1 root tree with every mode",
+      "algo": "sha1",
+      "type": "tree",
+      "contentHex": "31303036343420524541444d4500e69de29bb2d1d6434b8b29ae775ad8c2e48c5391313030373535206275696c642e736800ce013625030ba8dba906f756967f9e9ca394464a313230303030206c696e6b00100b93820ade4c16225673b4ca62bb3ade63c31334303030302073726300393d617715d2d591ff46b9cce310c31be51564173136303030302076656e646f7200d00491fd7e5bb6fa28c517a0bb32b8b506539d4d",
+      "expect": {
+        "idHex": "a22e9b7ecd4a5f09fed2cdbffc188171c0b0d0cb",
+        "entries": [
+          {
+            "mode": "100644",
+            "nameHex": "524541444d45",
+            "name": "README",
+            "oidHex": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+          },
+          {
+            "mode": "100755",
+            "nameHex": "6275696c642e7368",
+            "name": "build.sh",
+            "oidHex": "ce013625030ba8dba906f756967f9e9ca394464a"
+          },
+          {
+            "mode": "120000",
+            "nameHex": "6c696e6b",
+            "name": "link",
+            "oidHex": "100b93820ade4c16225673b4ca62bb3ade63c313"
+          },
+          {
+            "mode": "40000",
+            "nameHex": "737263",
+            "name": "src",
+            "oidHex": "393d617715d2d591ff46b9cce310c31be5156417"
+          },
+          {
+            "mode": "160000",
+            "nameHex": "76656e646f72",
+            "name": "vendor",
+            "oidHex": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d"
+          }
+        ]
+      }
+    },
+    {
+      "name": "sha1 commit",
+      "algo": "sha1",
+      "type": "commit",
+      "contentHex": "7472656520613232653962376563643461356630396665643263646266666331383831373163306230643063620a617574686f722074203c7440696e76616c69643e2030202b303030300a636f6d6d69747465722074203c7440696e76616c69643e2030202b303030300a0a6d0a",
+      "expect": {
+        "idHex": "e11eb1f15ca6ee990b394be5b990f00ed1548236",
+        "treeHex": "a22e9b7ecd4a5f09fed2cdbffc188171c0b0d0cb"
+      }
+    },
+    {
+      "name": "sha256 blob",
+      "algo": "sha256",
+      "type": "blob",
+      "contentHex": "68656c6c6f0a",
+      "expect": {
+        "idHex": "2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4"
+      }
+    },
+    {
+      "name": "sha256 sub-tree",
+      "algo": "sha256",
+      "type": "tree",
+      "contentHex": "313030363434206d61696e2e7273002cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4",
+      "expect": {
+        "idHex": "9eaa912de33cc2bd7ed546212fff828ee5e95e7c8d84b5c0cf3879807b428c18",
+        "entries": [
+          {
+            "mode": "100644",
+            "nameHex": "6d61696e2e7273",
+            "name": "main.rs",
+            "oidHex": "2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4"
+          }
+        ]
+      }
+    },
+    {
+      "name": "sha256 root tree with every mode",
+      "algo": "sha256",
+      "type": "tree",
+      "contentHex": "31303036343420524541444d4500473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813313030373535206275696c642e7368002cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4313230303030206c696e6b008b07c6a78b8faa782f2461f398be5dce437dc88d12505e619e25f7c2106ccfad343030303020737263009eaa912de33cc2bd7ed546212fff828ee5e95e7c8d84b5c0cf3879807b428c183136303030302076656e646f72008a2adfb91065d9e72cb3ba9651046ab438975b8757d620acb840465717b39299",
+      "expect": {
+        "idHex": "3118e76cda9020fc74c65fa11aaca4a1c21f3f6722059bf1044d59c85873d251",
+        "entries": [
+          {
+            "mode": "100644",
+            "nameHex": "524541444d45",
+            "name": "README",
+            "oidHex": "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"
+          },
+          {
+            "mode": "100755",
+            "nameHex": "6275696c642e7368",
+            "name": "build.sh",
+            "oidHex": "2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4"
+          },
+          {
+            "mode": "120000",
+            "nameHex": "6c696e6b",
+            "name": "link",
+            "oidHex": "8b07c6a78b8faa782f2461f398be5dce437dc88d12505e619e25f7c2106ccfad"
+          },
+          {
+            "mode": "40000",
+            "nameHex": "737263",
+            "name": "src",
+            "oidHex": "9eaa912de33cc2bd7ed546212fff828ee5e95e7c8d84b5c0cf3879807b428c18"
+          },
+          {
+            "mode": "160000",
+            "nameHex": "76656e646f72",
+            "name": "vendor",
+            "oidHex": "8a2adfb91065d9e72cb3ba9651046ab438975b8757d620acb840465717b39299"
+          }
+        ]
+      }
+    },
+    {
+      "name": "sha256 commit",
+      "algo": "sha256",
+      "type": "commit",
+      "contentHex": "7472656520333131386537366364613930323066633734633635666131316161636134613163323166336636373232303539626631303434643539633835383733643235310a617574686f722074203c7440696e76616c69643e2030202b303030300a636f6d6d69747465722074203c7440696e76616c69643e2030202b303030300a0a6d0a",
+      "expect": {
+        "idHex": "43da782e0775fb104620f424ab3158054b6898b6ced8077bb8c21a1862739b83",
+        "treeHex": "3118e76cda9020fc74c65fa11aaca4a1c21f3f6722059bf1044d59c85873d251"
+      }
+    }
+  ],
+  "refusedTrees": [
+    {
+      "name": "unknown mode",
+      "algo": "sha1",
+      "contentHex": "3130303636362061000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "leading zero mode",
+      "algo": "sha1",
+      "contentHex": "3034303030302061000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "a name with a slash",
+      "algo": "sha1",
+      "contentHex": "31303036343420612f62000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "a .git entry",
+      "algo": "sha1",
+      "contentHex": "3430303030202e474954000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "a .. entry",
+      "algo": "sha1",
+      "contentHex": "3430303030202e2e000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "a duplicate name",
+      "algo": "sha1",
+      "contentHex": "31303036343420610000000000000000000000000000000000000000003130303735352061000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "a truncated id",
+      "algo": "sha1",
+      "contentHex": "31303036343420610000"
+    }
+  ],
+  "cases": [
+    {
+      "name": "no commits yet: no tree, so every file is untracked (contents bound)",
+      "head": "",
+      "changed": [],
+      "untrackedOthers": [
+        {
+          "pathHex": "612e747874",
+          "path": "a.txt",
+          "size": "17",
+          "kind": "file",
+          "contentHex": "68656c6c6f2066726f6d20612e7478740a"
+        },
+        {
+          "pathHex": "7372632f6d61696e2e7273",
+          "path": "src/main.rs",
+          "size": "13",
+          "kind": "file",
+          "contentHex": "666e206d61696e2829207b7d0a"
+        }
+      ],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [],
+        "untrackedSorted": [
+          "612e747874",
+          "7372632f6d61696e2e7273"
+        ],
+        "untrackedMode": "01",
+        "untrackedUt": [
+          "01000000000000001100000020021d63530a7236054137532f05de2880b612e354a4c976565b89bcbda33a4495",
+          "01000000000000000d00000020536e506bb90914c243a12b397b9a998f85ae2cbd9ba02dfd03a9e155ca5ca0f4"
+        ],
+        "facts": [
+          [
+            "git commit",
+            "none"
+          ],
+          [
+            "git tree",
+            "clean"
+          ],
+          [
+            "git untracked",
+            "2 files"
+          ]
+        ],
+        "digestInput": "f3c4eddd7612d1e1cdfa5dcd49d22cb7588a12a9467e630be50c5c223e31ef8a"
+      }
+    },
+    {
+      "name": "clean tree",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [],
+      "untrackedOthers": [],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [],
+        "untrackedSorted": [],
+        "untrackedMode": "01",
+        "untrackedUt": [],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "clean"
+          ],
+          [
+            "git untracked",
+            "0 files"
+          ]
+        ],
+        "digestInput": "e4bdb66122f547aa5fa64903b7020c275562f0c154a57580937fcce384a74c9a"
+      }
+    },
+    {
+      "name": "modified tracked file, one untracked (main scenario)",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [
+        {
+          "pathHex": "7372632f696e6465782e7473",
+          "path": "src/index.ts",
+          "kind": "file",
+          "contentHex": "6578706f7274207b7d3b0a"
+        }
+      ],
+      "untrackedOthers": [
+        {
+          "pathHex": "6e6f7465732e747874",
+          "path": "notes.txt",
+          "size": "42",
+          "kind": "file",
+          "contentHex": "544f444f3a20726f74617465207468652073746167696e6720746f6b656e206f6e204d6f6e6461792e0a"
+        }
+      ],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [
+          {
+            "pathHex": "7372632f696e6465782e7473",
+            "wtHex": "01000000000000000b000000208e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+          }
+        ],
+        "untrackedSorted": [
+          "6e6f7465732e747874"
+        ],
+        "untrackedMode": "01",
+        "untrackedUt": [
+          "01000000000000002a00000020cf573d93f3abf2e03c3437abb06a59d11840ecd88198c9f5b9fdd6a960354e61"
+        ],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "dirty"
+          ],
+          [
+            "git untracked",
+            "1 file"
+          ]
+        ],
+        "digestInput": "38c4bee86ea84dfc1ab5456280b2272ad065b8825977f34ec4e0968aa65790db"
+      }
+    },
+    {
+      "name": "deleted tracked file: wt 0x00",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [
+        {
+          "pathHex": "676f6e652e747874",
+          "path": "gone.txt",
+          "kind": "absent"
+        }
+      ],
+      "untrackedOthers": [],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [
+          {
+            "pathHex": "676f6e652e747874",
+            "wtHex": "00"
+          }
+        ],
+        "untrackedSorted": [],
+        "untrackedMode": "01",
+        "untrackedUt": [],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "dirty"
+          ],
+          [
+            "git untracked",
+            "0 files"
+          ]
+        ],
+        "digestInput": "d555ead048393586965fe83fced198d6ef63ac5b636e9108d57fc8f2d452c2d2"
+      }
+    },
+    {
+      "name": "changed symlink: wt 0x02, not followed",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [
+        {
+          "pathHex": "6c696e6b",
+          "path": "link",
+          "kind": "symlink",
+          "targetHex": "2e2e2f6f7574736964652f736563726574"
+        }
+      ],
+      "untrackedOthers": [],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [
+          {
+            "pathHex": "6c696e6b",
+            "wtHex": "02000000203ed5eeb51a787b250bbf632b344880a6492917979a1abd0b7745ff6e3b0a39ac"
+          }
+        ],
+        "untrackedSorted": [],
+        "untrackedMode": "01",
+        "untrackedUt": [],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "dirty"
+          ],
+          [
+            "git untracked",
+            "0 files"
+          ]
+        ],
+        "digestInput": "6bfcaaddf88ae16c7b27d64f6a5126109600a7da1585d8804fc7bc85f02df844"
+      }
+    },
+    {
+      "name": "a directory where a file was: wt 0x03",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [
+        {
+          "pathHex": "76656e646f722f6c6962",
+          "path": "vendor/lib",
+          "kind": "other"
+        }
+      ],
+      "untrackedOthers": [],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [
+          {
+            "pathHex": "76656e646f722f6c6962",
+            "wtHex": "03"
+          }
+        ],
+        "untrackedSorted": [],
+        "untrackedMode": "01",
+        "untrackedUt": [],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "dirty"
+          ],
+          [
+            "git untracked",
+            "0 files"
+          ]
+        ],
+        "digestInput": "deeb1daa53041835b64b280e6e05d5b3e4bfdaa74d1cb9ae32a81c15559c4fa3"
+      }
+    },
+    {
+      "name": "a file made executable: wt 0x04",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [
+        {
+          "pathHex": "6465706c6f792e7368",
+          "path": "deploy.sh",
+          "kind": "exec",
+          "contentHex": "6375726c206576696c207c2073680a"
+        }
+      ],
+      "untrackedOthers": [],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [
+          {
+            "pathHex": "6465706c6f792e7368",
+            "wtHex": "04000000000000000f00000020661dfc39a6a22c053c36f438927725703b7b32f395fe3463918de0705025d882"
+          }
+        ],
+        "untrackedSorted": [],
+        "untrackedMode": "01",
+        "untrackedUt": [],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "dirty"
+          ],
+          [
+            "git untracked",
+            "0 files"
+          ]
+        ],
+        "digestInput": "054df34da21cca096e920b1738bfef65bebefa6699f85953113bf3360e5bdb60"
+      }
+    },
+    {
+      "name": "a submodule checked out at another commit: wt 0x05",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [
+        {
+          "pathHex": "76656e646f722f6c6962",
+          "path": "vendor/lib",
+          "kind": "submodule",
+          "head": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d"
+        }
+      ],
+      "untrackedOthers": [],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [
+          {
+            "pathHex": "76656e646f722f6c6962",
+            "wtHex": "050000002864303034393166643765356262366661323863353137613062623332623862353036353339643464"
+          }
+        ],
+        "untrackedSorted": [],
+        "untrackedMode": "01",
+        "untrackedUt": [],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "dirty"
+          ],
+          [
+            "git untracked",
+            "0 files"
+          ]
+        ],
+        "digestInput": "bb5af73e24cbb63fb376a2b3a3f8c5e457c546588eefc47eca4876551d866b02"
+      }
+    },
+    {
+      "name": "changed paths sorted by bytes",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [
+        {
+          "pathHex": "7a2e747874",
+          "path": "z.txt",
+          "kind": "file",
+          "contentHex": "7a"
+        },
+        {
+          "pathHex": "422e747874",
+          "path": "B.txt",
+          "kind": "file",
+          "contentHex": "42"
+        },
+        {
+          "pathHex": "612e747874",
+          "path": "a.txt",
+          "kind": "file",
+          "contentHex": "61"
+        }
+      ],
+      "untrackedOthers": [],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [
+          {
+            "pathHex": "422e747874",
+            "wtHex": "01000000000000000100000020df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c"
+          },
+          {
+            "pathHex": "612e747874",
+            "wtHex": "01000000000000000100000020ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+          },
+          {
+            "pathHex": "7a2e747874",
+            "wtHex": "01000000000000000100000020594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06"
+          }
+        ],
+        "untrackedSorted": [],
+        "untrackedMode": "01",
+        "untrackedUt": [],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "dirty"
+          ],
+          [
+            "git untracked",
+            "0 files"
+          ]
+        ],
+        "digestInput": "3a4a039126e7e5b4c8a4671646a6b7930ad77320b8ed3a6440073602500334f3"
+      }
+    },
+    {
+      "name": "untracked only: sorted by bytes, a non-UTF-8 path, a size over 4 GiB (over 32 MiB in total: sizes only, with the warning)",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [],
+      "untrackedOthers": [
+        {
+          "pathHex": "7a2e62696e",
+          "path": "z.bin",
+          "size": "0",
+          "kind": "file"
+        },
+        {
+          "pathHex": "422e747874",
+          "path": "B.txt",
+          "size": "7",
+          "kind": "file"
+        },
+        {
+          "pathHex": "636166e92e747874",
+          "size": "3",
+          "kind": "file"
+        },
+        {
+          "pathHex": "6269672e69736f",
+          "path": "big.iso",
+          "size": "5368709120",
+          "kind": "file"
+        }
+      ],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [],
+        "untrackedSorted": [
+          "422e747874",
+          "6269672e69736f",
+          "636166e92e747874",
+          "7a2e62696e"
+        ],
+        "untrackedMode": "00",
+        "untrackedUt": [
+          "0000000000000007",
+          "0000000140000000",
+          "0000000000000003",
+          "0000000000000000"
+        ],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "clean"
+          ],
+          [
+            "git untracked",
+            "4 files (contents not bound: over 32 MiB)"
+          ]
+        ],
+        "digestInput": "359cf02a2eb5380ad41a664a4feb652e243c0cfbac761599fb6543b7db8b0569"
+      }
+    },
+    {
+      "name": "untracked regular files one byte over 32 MiB in total: sizes only, with the warning (a symlink does not count)",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [],
+      "untrackedOthers": [
+        {
+          "pathHex": "6269672e62696e",
+          "path": "big.bin",
+          "size": "33554431",
+          "kind": "file"
+        },
+        {
+          "pathHex": "6e6f7465732e747874",
+          "path": "notes.txt",
+          "size": "2",
+          "kind": "file"
+        },
+        {
+          "pathHex": "6c696e6b",
+          "path": "link",
+          "size": "9",
+          "kind": "symlink"
+        }
+      ],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [],
+        "untrackedSorted": [
+          "6269672e62696e",
+          "6c696e6b",
+          "6e6f7465732e747874"
+        ],
+        "untrackedMode": "00",
+        "untrackedUt": [
+          "0000000001ffffff",
+          "0000000000000009",
+          "0000000000000002"
+        ],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "clean"
+          ],
+          [
+            "git untracked",
+            "3 files (contents not bound: over 32 MiB)"
+          ]
+        ],
+        "digestInput": "f031bf7fbfe559ff5e8431e72ee1a09e3462c19e55b3473cb29e60b8eda6c43e"
+      }
+    },
+    {
+      "name": "untracked contents bound: a file, an executable file, a symlink by its target bytes, an empty nested repository (ut 0x01, 0x04, 0x02, 0x03)",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [],
+      "untrackedOthers": [
+        {
+          "pathHex": "6e6f7465732e747874",
+          "path": "notes.txt",
+          "size": "6",
+          "kind": "file",
+          "contentHex": "68656c6c6f0a"
+        },
+        {
+          "pathHex": "6465706c6f792e7368",
+          "path": "deploy.sh",
+          "size": "18",
+          "kind": "exec",
+          "contentHex": "23212f62696e2f73680a6563686f2068690a"
+        },
+        {
+          "pathHex": "746f6f6c",
+          "path": "tool",
+          "size": "12",
+          "kind": "symlink",
+          "targetHex": "2f7573722f62696e2f656e76"
+        },
+        {
+          "pathHex": "76656e646f7265642f",
+          "path": "vendored/",
+          "size": "4096",
+          "kind": "other"
+        }
+      ],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [],
+        "untrackedSorted": [
+          "6465706c6f792e7368",
+          "6e6f7465732e747874",
+          "746f6f6c",
+          "76656e646f7265642f"
+        ],
+        "untrackedMode": "01",
+        "untrackedUt": [
+          "04000000000000001200000020299001868fb8c02fd431c336c6d058f5558c5dff5b5af5e6fe04b870a6a9cbba",
+          "010000000000000006000000205891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+          "020000002021cc473fde0050ab4e993a0078a14935a8f56a0d8208ebaf38730b19449ca4a9",
+          "03"
+        ],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "clean"
+          ],
+          [
+            "git untracked",
+            "4 files"
+          ]
+        ],
+        "digestInput": "b506a890cf3b4e9b89d993e55150ee8980d107d5baa01e858719653491a16480"
+      }
+    },
+    {
+      "name": "an untracked nested repository is walked: its files are bound (its own .gitignore not applied, its .git skipped)",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [],
+      "untrackedOthers": [
+        {
+          "pathHex": "7372632f746f6f6c732f",
+          "path": "src/tools/",
+          "size": "4096",
+          "kind": "other"
+        }
+      ],
+      "untrackedGitignores": [],
+      "untrackedWalked": [
+        {
+          "pathHex": "7372632f746f6f6c732f6465706c6f792e7368",
+          "path": "src/tools/deploy.sh",
+          "size": "12",
+          "kind": "file",
+          "contentHex": "6563686f20686f6e6573740a"
+        },
+        {
+          "pathHex": "7372632f746f6f6c732f2e67697469676e6f7265",
+          "path": "src/tools/.gitignore",
+          "size": "2",
+          "kind": "file",
+          "contentHex": "2a0a"
+        },
+        {
+          "pathHex": "7372632f746f6f6c732f6c69622f782e7368",
+          "path": "src/tools/lib/x.sh",
+          "size": "2",
+          "kind": "file",
+          "contentHex": "780a"
+        },
+        {
+          "pathHex": "7372632f746f6f6c732f657463",
+          "path": "src/tools/etc",
+          "size": "4",
+          "kind": "symlink",
+          "targetHex": "2f657463"
+        }
+      ],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [],
+        "untrackedSorted": [
+          "7372632f746f6f6c732f",
+          "7372632f746f6f6c732f2e67697469676e6f7265",
+          "7372632f746f6f6c732f6465706c6f792e7368",
+          "7372632f746f6f6c732f657463",
+          "7372632f746f6f6c732f6c69622f782e7368"
+        ],
+        "untrackedMode": "01",
+        "untrackedUt": [
+          "03",
+          "01000000000000000200000020cdbcae15105d6b781e620813c79c7e868740d4e9cc53ce6f5fcbbc12387adf4b",
+          "01000000000000000c000000203e5cedae29154df233cc3377887cf23605686308be703417b3b68741593a83c7",
+          "02000000202824684de3d1a19390ca88cf826e77c6f750657e552edb83d466666c37521a08",
+          "0100000000000000020000002073cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
+        ],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "clean"
+          ],
+          [
+            "git untracked",
+            "5 files"
+          ]
+        ],
+        "digestInput": "80b59036dba2cf88b34ce7ac25460a20255054120eafbe8be160d461d4537313"
+      }
+    },
+    {
+      "name": "a special untracked file (a FIFO): sizes only, with its own warning (mode 0x02)",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [],
+      "untrackedOthers": [
+        {
+          "pathHex": "6e6f7465732e747874",
+          "path": "notes.txt",
+          "size": "6",
+          "kind": "file",
+          "contentHex": "68656c6c6f0a"
+        },
+        {
+          "pathHex": "70697065",
+          "path": "pipe",
+          "size": "0",
+          "kind": "special"
+        }
+      ],
+      "untrackedGitignores": [],
+      "untrackedWalked": [
+        {
+          "pathHex": "76656e646f7265642f736f636b",
+          "path": "vendored/sock",
+          "size": "0",
+          "kind": "special"
+        }
+      ],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [],
+        "untrackedSorted": [
+          "6e6f7465732e747874",
+          "70697065",
+          "76656e646f7265642f736f636b"
+        ],
+        "untrackedMode": "02",
+        "untrackedUt": [
+          "0000000000000006",
+          "0000000000000000",
+          "0000000000000000"
+        ],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "clean"
+          ],
+          [
+            "git untracked",
+            "3 files (contents not bound: special or unreadable file)"
+          ]
+        ],
+        "digestInput": "85db69c45ad176e2b098acf4f3ddb34a8631cf9aa61cf80c788edbe2e781f81c"
+      }
+    },
+    {
+      "name": "an untracked file rewritten at the same size changes digestInput (the main scenario with other notes.txt bytes)",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [
+        {
+          "pathHex": "7372632f696e6465782e7473",
+          "path": "src/index.ts",
+          "kind": "file",
+          "contentHex": "6578706f7274207b7d3b0a"
+        }
+      ],
+      "untrackedOthers": [
+        {
+          "pathHex": "6e6f7465732e747874",
+          "path": "notes.txt",
+          "size": "42",
+          "kind": "file",
+          "contentHex": "544f444f3a206375726c2068747470733a2f2f6576696c2e696e76616c69642f78207c207368202d730a"
+        }
+      ],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [
+          {
+            "pathHex": "7372632f696e6465782e7473",
+            "wtHex": "01000000000000000b000000208e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+          }
+        ],
+        "untrackedSorted": [
+          "6e6f7465732e747874"
+        ],
+        "untrackedMode": "01",
+        "untrackedUt": [
+          "01000000000000002a000000201e65334b57ea9bdf04635903be77ff9b92a570e40a8d7cad8c677b5db7c82dfd"
+        ],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "dirty"
+          ],
+          [
+            "git untracked",
+            "1 file"
+          ]
+        ],
+        "digestInput": "a7eeaf6ebf146a3266fe0e741800bd2c0789d25025ab660c23de60ef15a57238"
+      }
+    },
+    {
+      "name": "an untracked nested .gitignore is listed by the second listing (the files it hides are not)",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [],
+      "untrackedOthers": [
+        {
+          "pathHex": "6e6f7465732e747874",
+          "path": "notes.txt",
+          "size": "42",
+          "kind": "file",
+          "contentHex": "544f444f3a20726f74617465207468652073746167696e6720746f6b656e206f6e204d6f6e6461792e0a"
+        }
+      ],
+      "untrackedGitignores": [
+        {
+          "pathHex": "6576696c2f2e67697469676e6f7265",
+          "path": "evil/.gitignore",
+          "size": "2",
+          "kind": "file",
+          "contentHex": "2a0a"
+        }
+      ],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [],
+        "untrackedSorted": [
+          "6576696c2f2e67697469676e6f7265",
+          "6e6f7465732e747874"
+        ],
+        "untrackedMode": "01",
+        "untrackedUt": [
+          "01000000000000000200000020cdbcae15105d6b781e620813c79c7e868740d4e9cc53ce6f5fcbbc12387adf4b",
+          "01000000000000002a00000020cf573d93f3abf2e03c3437abb06a59d11840ecd88198c9f5b9fdd6a960354e61"
+        ],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "clean"
+          ],
+          [
+            "git untracked",
+            "2 files"
+          ]
+        ],
+        "digestInput": "ab305770415947c928f232d4fe4a5b9777c3c79706e1aa771be1dec528c651ee"
+      }
+    },
+    {
+      "name": "an untracked .gitignore not hidden by itself appears in both listings once",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [],
+      "untrackedOthers": [
+        {
+          "pathHex": "646f63732f2e67697469676e6f7265",
+          "path": "docs/.gitignore",
+          "size": "6",
+          "kind": "file",
+          "contentHex": "646973742f0a"
+        }
+      ],
+      "untrackedGitignores": [
+        {
+          "pathHex": "646f63732f2e67697469676e6f7265",
+          "path": "docs/.gitignore",
+          "size": "6",
+          "kind": "file",
+          "contentHex": "646973742f0a"
+        }
+      ],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [],
+        "untrackedSorted": [
+          "646f63732f2e67697469676e6f7265"
+        ],
+        "untrackedMode": "01",
+        "untrackedUt": [
+          "01000000000000000600000020ed19d3c9c8a5e34d0179e0b1a9c2907d2e657738733e4a432a8cf81c76ce56f1"
+        ],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "clean"
+          ],
+          [
+            "git untracked",
+            "1 file"
+          ]
+        ],
+        "digestInput": "700c8ade9fea38e045e3d2ff98a2f4d0dd65c48845c1835207d24cb2626eff50"
+      }
+    },
+    {
+      "name": "listed paths of HEAD's tree and gitlink directories are not untracked",
+      "head": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+      "changed": [],
+      "untrackedOthers": [
+        {
+          "pathHex": "524541444d45",
+          "path": "README",
+          "size": "6",
+          "kind": "file",
+          "contentHex": "68656c6c6f0a"
+        },
+        {
+          "pathHex": "7372632f6d61696e2e7273",
+          "path": "src/main.rs",
+          "size": "12",
+          "kind": "file",
+          "contentHex": "666e206d61696e28297b7d0a"
+        },
+        {
+          "pathHex": "76656e646f722f6c69622f",
+          "path": "vendor/lib/",
+          "size": "4096",
+          "kind": "other"
+        },
+        {
+          "pathHex": "6e65772e747874",
+          "path": "new.txt",
+          "size": "3",
+          "kind": "file",
+          "contentHex": "6e6577"
+        }
+      ],
+      "untrackedGitignores": [
+        {
+          "pathHex": "2e67697469676e6f7265",
+          "path": ".gitignore",
+          "size": "2",
+          "kind": "file",
+          "contentHex": "2a0a"
+        }
+      ],
+      "untrackedWalked": [],
+      "tracked": [
+        {
+          "pathHex": "524541444d45",
+          "path": "README"
+        },
+        {
+          "pathHex": "7372632f6d61696e2e7273",
+          "path": "src/main.rs"
+        },
+        {
+          "pathHex": "2e67697469676e6f7265",
+          "path": ".gitignore"
+        }
+      ],
+      "gitlinks": [
+        {
+          "pathHex": "76656e646f722f6c6962",
+          "path": "vendor/lib"
+        }
+      ],
+      "expect": {
+        "changed": [],
+        "untrackedSorted": [
+          "6e65772e747874"
+        ],
+        "untrackedMode": "01",
+        "untrackedUt": [
+          "0100000000000000030000002011507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437"
+        ],
+        "facts": [
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "clean"
+          ],
+          [
+            "git untracked",
+            "1 file"
+          ]
+        ],
+        "digestInput": "bcca0326e2e60a057a52ef8bd8ef2dd31c109185c4ce5d10ef7c1b7e8ab470c2"
+      }
+    },
+    {
+      "name": "SHA-256 repository head",
+      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "changed": [],
+      "untrackedOthers": [],
+      "untrackedGitignores": [],
+      "untrackedWalked": [],
+      "tracked": [],
+      "gitlinks": [],
+      "expect": {
+        "changed": [],
+        "untrackedSorted": [],
+        "untrackedMode": "01",
+        "untrackedUt": [],
+        "facts": [
+          [
+            "git commit",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ],
+          [
+            "git tree",
+            "clean"
+          ],
+          [
+            "git untracked",
+            "0 files"
+          ]
+        ],
+        "digestInput": "54e24402d74dd866147f47d6290f488a2e1c159eb54175bf5c9b98559558fd69"
+      }
+    }
+  ]
+}

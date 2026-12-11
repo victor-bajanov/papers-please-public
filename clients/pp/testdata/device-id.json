@@ -1,0 +1,67 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §5",
+  "description": "deviceId = \"ppd_\" + base64url_nopad(SHA-256(65-byte SEC1 point)); fingerprint = first 10 bytes of that hash, upper-case hex, five groups of four joined by \"-\". Anything but a valid uncompressed P-256 point is refused.",
+  "cases": [
+    {
+      "name": "test-key-1",
+      "label": "TEST KEY — never enrol",
+      "publicKey": "0408889418dea65c4c4fc159507d9186fdbc3e05320895413f7318e0eaace37ca2c229267819f6246609f9dc66eb6846b28e660b520e402ac1124df4f723f02e2c",
+      "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+      "fingerprint": "EFAA-8143-65E5-7924-3A85"
+    },
+    {
+      "name": "test-key-2",
+      "label": "TEST KEY — never enrol",
+      "publicKey": "04eee31cbde2337be899ff4de3abbfec21552885e4df9940995740e765a35dda4f582faa44b293f1e829a18c2ba469f1610ef316b7d116f659aca429e6fc77609f",
+      "deviceId": "ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A",
+      "fingerprint": "8802-D0AD-BA12-8156-E154"
+    },
+    {
+      "name": "test-key-3",
+      "label": "TEST KEY — never enrol",
+      "publicKey": "0400f4df1e62e993f5661f230ed6f77468f6f126a8176e24993214b79b410b91b2183c18e388d82923dc27c5ae0fef275f5175331e77d2995df436e2c848f3b487",
+      "deviceId": "ppd_OLvjnUJfRGrtOsbLBe2U1sTbJK2Gsg4pmzBWILYY-nQ",
+      "fingerprint": "38BB-E39D-425F-446A-ED3A"
+    },
+    {
+      "name": "RFC 6979 A.2.5 key",
+      "label": "TEST KEY — never enrol",
+      "publicKey": "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+      "deviceId": "ppd_sYuGzhOJ5G3oeqSlExzoPBFg-jPAh6sVuGNXTTHY_zw",
+      "fingerprint": "B18B-86CE-1389-E46D-E87A"
+    },
+    {
+      "name": "compressed point",
+      "publicKey": "0208889418dea65c4c4fc159507d9186fdbc3e05320895413f7318e0eaace37ca2",
+      "refused": true
+    },
+    {
+      "name": "64 bytes without the 0x04 prefix",
+      "publicKey": "08889418dea65c4c4fc159507d9186fdbc3e05320895413f7318e0eaace37ca2c229267819f6246609f9dc66eb6846b28e660b520e402ac1124df4f723f02e2c",
+      "refused": true
+    },
+    {
+      "name": "wrong prefix byte",
+      "publicKey": "0608889418dea65c4c4fc159507d9186fdbc3e05320895413f7318e0eaace37ca2c229267819f6246609f9dc66eb6846b28e660b520e402ac1124df4f723f02e2c",
+      "refused": true
+    },
+    {
+      "name": "not on the curve (y + 1)",
+      "publicKey": "0408889418dea65c4c4fc159507d9186fdbc3e05320895413f7318e0eaace37ca2c229267819f6246609f9dc66eb6846b28e660b520e402ac1124df4f723f02e2d",
+      "refused": true
+    },
+    {
+      "name": "all zero coordinates",
+      "publicKey": "0400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "refused": true
+    },
+    {
+      "name": "x = p (out of range)",
+      "publicKey": "04ffffffff00000001000000000000000000000000ffffffffffffffffffffffffc229267819f6246609f9dc66eb6846b28e660b520e402ac1124df4f723f02e2c",
+      "refused": true
+    }
+  ]
+}

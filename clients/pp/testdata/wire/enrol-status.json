@@ -1,0 +1,117 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §13",
+  "description": "Signed by the pending key. A key that is neither pending nor enrolled gets HTTP 401 unknown_device. The enrolled answer carries the server's release-signing key (serverKey, serverKeyId = pps_ ‖ base64url(SHA-256(point))), which pp pins in config.json (card G1).",
+  "endpoint": "enrol/status",
+  "signedBy": "test-key-3",
+  "now": 1795510800,
+  "request": {
+    "method": "POST",
+    "url": "https://approve-test.invalid/device/v1/enrol/status",
+    "headers": {
+      "content-type": "application/json",
+      "content-digest": "sha-256=:RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=:",
+      "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"prnNTL3idWYmlloeOOWcVg\";keyid=\"ppd_OLvjnUJfRGrtOsbLBe2U1sTbJK2Gsg4pmzBWILYY-nQ\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+      "signature": "pp=:mND6MmlgeJokw6pWZyuef5MNTQfKWjG4tWack8vOYg9jo8PhvYVk5cigTAEI+nuhLK5OdP8H5b1TEc+hfiy3fg==:"
+    },
+    "body": {},
+    "bodyText": "{}"
+  },
+  "responses": [
+    {
+      "name": "pending",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending"
+      }
+    },
+    {
+      "name": "enrolled (carries the server's release-signing key, which pp pins)",
+      "httpStatus": 200,
+      "body": {
+        "status": "enrolled",
+        "serverKey": "BLNJ84hBEzCujD1EcxWDuaYFKxNxQwHbFxOS3itx-C9hGqIcM-HDuu5Fg1vzHmHQ2Pa2uXdId9T1_g7gtg_zSLY",
+        "serverKeyId": "pps_PxDiCqUOOjoNgfsTI7ypO6QhPDWUk5Pt2EiOhWUUOmY"
+      }
+    },
+    {
+      "name": "hostile: enrolled without serverKey",
+      "httpStatus": 200,
+      "body": {
+        "status": "enrolled"
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§13.4 serverKey"
+      }
+    },
+    {
+      "name": "hostile: enrolled, serverKey not on the curve",
+      "httpStatus": 200,
+      "body": {
+        "status": "enrolled",
+        "serverKey": "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "serverKeyId": "pps_PxDiCqUOOjoNgfsTI7ypO6QhPDWUk5Pt2EiOhWUUOmY"
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§13.4 serverKey"
+      }
+    },
+    {
+      "name": "hostile: enrolled, serverKey compressed (33 bytes)",
+      "httpStatus": 200,
+      "body": {
+        "status": "enrolled",
+        "serverKey": "ArNJ84hBEzCujD1EcxWDuaYFKxNxQwHbFxOS3itx-C9h",
+        "serverKeyId": "pps_PxDiCqUOOjoNgfsTI7ypO6QhPDWUk5Pt2EiOhWUUOmY"
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§13.4 serverKey"
+      }
+    },
+    {
+      "name": "hostile: enrolled, serverKeyId of another key",
+      "httpStatus": 200,
+      "body": {
+        "status": "enrolled",
+        "serverKey": "BLNJ84hBEzCujD1EcxWDuaYFKxNxQwHbFxOS3itx-C9hGqIcM-HDuu5Fg1vzHmHQ2Pa2uXdId9T1_g7gtg_zSLY",
+        "serverKeyId": "pps_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w"
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§13.4 serverKeyId"
+      }
+    },
+    {
+      "name": "hostile: enrolled without serverKeyId",
+      "httpStatus": 200,
+      "body": {
+        "status": "enrolled",
+        "serverKey": "BLNJ84hBEzCujD1EcxWDuaYFKxNxQwHbFxOS3itx-C9hGqIcM-HDuu5Fg1vzHmHQ2Pa2uXdId9T1_g7gtg_zSLY"
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§13.4 serverKeyId"
+      }
+    },
+    {
+      "name": "expired (pending record past expiresAt, not yet purged)",
+      "httpStatus": 200,
+      "body": {
+        "status": "expired"
+      }
+    },
+    {
+      "name": "neither pending nor enrolled (or purged)",
+      "httpStatus": 401,
+      "body": {
+        "error": "unauthorized",
+        "reason": "unknown_device"
+      }
+    }
+  ]
+}

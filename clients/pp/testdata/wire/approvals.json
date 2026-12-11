@@ -1,0 +1,413 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §13",
+  "description": "Create an approval for the main scenario (request-digest.json and display.json, git provider, two variables, passEnv empty).",
+  "endpoint": "approvals",
+  "signedBy": "test-key-1",
+  "now": 1795510800,
+  "request": {
+    "method": "POST",
+    "url": "https://approve-test.invalid/device/v1/approvals",
+    "headers": {
+      "content-type": "application/json",
+      "content-digest": "sha-256=:GWBlNIPTwsdPnof/nELxIdGuhY6tyFrsSlV2Up2yJQE=:",
+      "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"plyKmXQ4b1GbDWTPCrkyZw\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+      "signature": "pp=:B0YyPVQQ/qLgG0raVk1QaG/AnCt/p+V8Yxrw8FbswL96z8RuSVZ0ICUgAYeM+lJo3qWdE+i9j91P/00iKlxGgg==:"
+    },
+    "body": {
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ]
+      },
+      "requestDigest": "65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07"
+    },
+    "bodyText": "{\"binding\":{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/Users/victor/code/papers-please\",\"program\":\"/Users/victor/code/papers-please/node_modules/.bin/wrangler\",\"argv\":[\"wrangler\",\"deploy\"],\"env\":[{\"name\":\"CLOUDFLARE_API_TOKEN\",\"ref\":\"cf-prod\",\"field\":\"credential\"},{\"name\":\"CLOUDFLARE_ACCOUNT_ID\",\"ref\":\"cf-prod\",\"field\":\"account id\"}],\"passEnv\":[],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]}]},\"requestDigest\":\"65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07\"}"
+  },
+  "responses": [
+    {
+      "name": "pending",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+        "action": "Run `wrangler deploy` in `papers-please` on build-box with CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN",
+        "expiresAt": "2026-11-24T09:05:00Z",
+        "tier": 2,
+        "url": "https://approve-test.invalid/a/s4sjL-9Cycp7mqG-tLJbtQ",
+        "notified": 1
+      }
+    },
+    {
+      "name": "not_enrolled",
+      "httpStatus": 200,
+      "body": {
+        "status": "not_enrolled",
+        "enrolUrl": "https://approve-test.invalid/enrol"
+      }
+    },
+    {
+      "name": "cooling_down",
+      "httpStatus": 200,
+      "body": {
+        "status": "cooling_down",
+        "retryAfterSeconds": 30
+      }
+    },
+    {
+      "name": "rate_limited",
+      "httpStatus": 200,
+      "body": {
+        "status": "rate_limited",
+        "retryAfterSeconds": 60
+      }
+    },
+    {
+      "name": "session_locked",
+      "httpStatus": 200,
+      "body": {
+        "status": "session_locked",
+        "retryAfterSeconds": 300
+      }
+    },
+    {
+      "name": "refused: digest mismatch",
+      "httpStatus": 200,
+      "body": {
+        "status": "refused",
+        "code": "digest_mismatch"
+      }
+    },
+    {
+      "name": "refused: policy",
+      "httpStatus": 200,
+      "body": {
+        "status": "refused",
+        "code": "policy"
+      }
+    },
+    {
+      "name": "refused: invalid request",
+      "httpStatus": 200,
+      "body": {
+        "status": "refused",
+        "code": "invalid_request"
+      }
+    },
+    {
+      "name": "pending with a different action containing ESC: shape-valid, so the client goes on but prints its own action",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+        "action": "Run \u001b[2K`true` safely",
+        "expiresAt": "2026-11-24T09:05:00Z",
+        "tier": 2,
+        "url": "https://approve-test.invalid/a/s4sjL-9Cycp7mqG-tLJbtQ",
+        "notified": 1
+      },
+      "client": {
+        "exit": null,
+        "prints": "Waiting for approval 64ac7cef0aca: Run `wrangler deploy` in `papers-please` on build-box with CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN",
+        "rule": "§14.1 the waiting line uses the locally built action"
+      }
+    },
+    {
+      "name": "hostile: action of 161 units",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+        "action": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "expiresAt": "2026-11-24T09:05:00Z",
+        "tier": 2,
+        "url": "https://approve-test.invalid/a/s4sjL-9Cycp7mqG-tLJbtQ",
+        "notified": 1
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§13.5 action is a string of at most 160 units"
+      }
+    },
+    {
+      "name": "hostile: approvalId outside the grammar",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "approvalId": "apr_TEST_0001",
+        "action": "Run `wrangler deploy` in `papers-please` on build-box with CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN",
+        "expiresAt": "2026-11-24T09:05:00Z",
+        "tier": 2,
+        "url": "https://approve-test.invalid/a/x",
+        "notified": 1
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§13.1 approvalId grammar"
+      }
+    },
+    {
+      "name": "hostile: unknown status",
+      "httpStatus": 200,
+      "body": {
+        "status": "approved_by_magic"
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§14.2 unknown value is an unexpected response"
+      }
+    }
+  ],
+  "negativeRequests": [
+    {
+      "name": "passEnv names a code-loading variable (NODE_OPTIONS)",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:58mEnE7uWD8Kxb49qY0AZctPrhl+saYdWwifiHVMYFM=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"c_iOt1gQ3_SZY6fePwGDkw\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:1NwQQ8tXke16q5H99FdIrljQloecrrmdLmocBhzrhDkHc9nGIs+qdmsLQOlOvmy9kLaNSOy1fRL+iWSsoDFX/Q==:"
+        },
+        "body": {
+          "binding": {
+            "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+            "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+            "cwd": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "argv": [
+              "wrangler",
+              "deploy"
+            ],
+            "env": [
+              {
+                "name": "CLOUDFLARE_API_TOKEN",
+                "ref": "cf-prod",
+                "field": "credential"
+              },
+              {
+                "name": "CLOUDFLARE_ACCOUNT_ID",
+                "ref": "cf-prod",
+                "field": "account id"
+              }
+            ],
+            "passEnv": [
+              "NODE_OPTIONS"
+            ],
+            "context": [
+              {
+                "name": "git",
+                "status": "collected",
+                "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+                "facts": [
+                  [
+                    "git commit",
+                    "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+                  ],
+                  [
+                    "git tree",
+                    "dirty"
+                  ],
+                  [
+                    "git untracked",
+                    "1 file"
+                  ]
+                ]
+              }
+            ]
+          },
+          "requestDigest": "8810261cadba46755a9685c8b3c5b052bb4d8e349a72fb440fb351f48017a3e4"
+        },
+        "bodyText": "{\"binding\":{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/Users/victor/code/papers-please\",\"program\":\"/Users/victor/code/papers-please/node_modules/.bin/wrangler\",\"argv\":[\"wrangler\",\"deploy\"],\"env\":[{\"name\":\"CLOUDFLARE_API_TOKEN\",\"ref\":\"cf-prod\",\"field\":\"credential\"},{\"name\":\"CLOUDFLARE_ACCOUNT_ID\",\"ref\":\"cf-prod\",\"field\":\"account id\"}],\"passEnv\":[\"NODE_OPTIONS\"],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]}]},\"requestDigest\":\"8810261cadba46755a9685c8b3c5b052bb4d8e349a72fb440fb351f48017a3e4\"}"
+      },
+      "rule": "§13.5 passEnv policy",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "policy"
+        }
+      }
+    },
+    {
+      "name": "binding.deviceId is not the keyid",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:Z9w0o6PcspIm8ZseG4KV56tEoCXnQvdiWwrzcvOwB2c=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"SGexoiZa3w2Zb8fyRSktnA\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:2rVdiU8smVraSpa5mAOI4c0jaPedlf8FRXUOqk+vNGsRS9ia44InlI5yn5lJ4lxyiusp8wlZ/lIj6FfRpSY61g==:"
+        },
+        "body": {
+          "binding": {
+            "deviceId": "ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A",
+            "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+            "cwd": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "argv": [
+              "wrangler",
+              "deploy"
+            ],
+            "env": [
+              {
+                "name": "CLOUDFLARE_API_TOKEN",
+                "ref": "cf-prod",
+                "field": "credential"
+              },
+              {
+                "name": "CLOUDFLARE_ACCOUNT_ID",
+                "ref": "cf-prod",
+                "field": "account id"
+              }
+            ],
+            "passEnv": [],
+            "context": [
+              {
+                "name": "git",
+                "status": "collected",
+                "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+                "facts": [
+                  [
+                    "git commit",
+                    "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+                  ],
+                  [
+                    "git tree",
+                    "dirty"
+                  ],
+                  [
+                    "git untracked",
+                    "1 file"
+                  ]
+                ]
+              }
+            ]
+          },
+          "requestDigest": "f1dff5633d85d321b190eacd570d6dfe1350f979fa747e4eccfe55a17106c314"
+        },
+        "bodyText": "{\"binding\":{\"deviceId\":\"ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/Users/victor/code/papers-please\",\"program\":\"/Users/victor/code/papers-please/node_modules/.bin/wrangler\",\"argv\":[\"wrangler\",\"deploy\"],\"env\":[{\"name\":\"CLOUDFLARE_API_TOKEN\",\"ref\":\"cf-prod\",\"field\":\"credential\"},{\"name\":\"CLOUDFLARE_ACCOUNT_ID\",\"ref\":\"cf-prod\",\"field\":\"account id\"}],\"passEnv\":[],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]}]},\"requestDigest\":\"f1dff5633d85d321b190eacd570d6dfe1350f979fa747e4eccfe55a17106c314\"}"
+      },
+      "rule": "§13.5 binding.deviceId == keyid",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "invalid_request"
+        }
+      }
+    },
+    {
+      "name": "requestDigest does not match the binding",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:XgkGmxecRTuZwTv0PP2Kg1nG0FsWbeYFhq9XILSlpfo=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"Cn-3rrrrR5NPpgs1Cvgk1A\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:iI91Ll+gHAtv38vbxwN4L4Y1iu1qFXxGQX1ngudo2zYywg8QZh13QDOmQsXQ/9K9YX4evpuDQGo4HowB5gIWpA==:"
+        },
+        "body": {
+          "binding": {
+            "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+            "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+            "cwd": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "argv": [
+              "wrangler",
+              "deploy"
+            ],
+            "env": [
+              {
+                "name": "CLOUDFLARE_API_TOKEN",
+                "ref": "cf-prod",
+                "field": "credential"
+              },
+              {
+                "name": "CLOUDFLARE_ACCOUNT_ID",
+                "ref": "cf-prod",
+                "field": "account id"
+              }
+            ],
+            "passEnv": [],
+            "context": [
+              {
+                "name": "git",
+                "status": "collected",
+                "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+                "facts": [
+                  [
+                    "git commit",
+                    "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+                  ],
+                  [
+                    "git tree",
+                    "dirty"
+                  ],
+                  [
+                    "git untracked",
+                    "1 file"
+                  ]
+                ]
+              }
+            ]
+          },
+          "requestDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "bodyText": "{\"binding\":{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/Users/victor/code/papers-please\",\"program\":\"/Users/victor/code/papers-please/node_modules/.bin/wrangler\",\"argv\":[\"wrangler\",\"deploy\"],\"env\":[{\"name\":\"CLOUDFLARE_API_TOKEN\",\"ref\":\"cf-prod\",\"field\":\"credential\"},{\"name\":\"CLOUDFLARE_ACCOUNT_ID\",\"ref\":\"cf-prod\",\"field\":\"account id\"}],\"passEnv\":[],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]}]},\"requestDigest\":\"0000000000000000000000000000000000000000000000000000000000000000\"}"
+      },
+      "rule": "§13.5 recompute",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "digest_mismatch"
+        }
+      }
+    }
+  ]
+}
