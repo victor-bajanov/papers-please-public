@@ -48,7 +48,7 @@ describe("contract version", () => {
     expect(pkg.version.startsWith("0.")).toBe(true);
   });
 
-  it("the package version is 0.8.0", () => {
+  it("the package version is 0.8.1", () => {
     // Phase 4b D6: the pp encodings and GrantVerifierApi.verifyDeviceRelease were an additive 0.x minor over 0.2.0 (0.3.0).
     // Vault-backend VB-23: GrantVerifierApi.checkDeviceRequest is an additive 0.x minor over the published 0.3.0; VAULT_CONTRACT stays 2.
     // Approval redesign card A: the item-group grammar and GrantVerifierApi.noteEntryLabels are an additive 0.x minor over 0.4.0
@@ -61,7 +61,8 @@ describe("contract version", () => {
     // 0.8.0 (script-review plan SR-D3): DeviceApi revision 3 — the binding's intent and its digest trailer, the approvals
     // body's review member, script provider v2 and APPROVALS_REQUEST_MAX; DEVICE_CONTRACT goes to 3, VAULT_CONTRACT stays 3
     // and APPROVAL_CONTRACT stays 1.
-    expect(pkg.version).toBe("0.8.0");
+    // 0.8.1: the package README only; every contract version is unchanged.
+    expect(pkg.version).toBe("0.8.1");
   });
 
   it("the package has no runtime dependencies", () => {
