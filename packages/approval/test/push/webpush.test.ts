@@ -424,12 +424,29 @@ describe("WebPushNotifier (design §5.6)", () => {
     expect(pushPayload("suspended-owner" as never, "not a host")).toBeNull();
   });
 
-  it("the notifier accepts exactly the six payload kinds (S1-c; Card H adds the two standing kinds)", async () => {
+  it("the notifier accepts exactly the eight payload kinds (S1-c; Card H adds the two standing kinds, S3 the two review kinds)", async () => {
     const v = await newVapid();
     const make = (payload: string) =>
       new WebPushNotifier({ vapid: { publicKey: v.publicKey, privateKey: v.keys.privateKey, subject: SUBJECT }, host: HOST, payload: payload as never });
-    for (const ok of ["approval", "recovery", "suspended-owner", "suspended-admin", "standing-use", "standing-digest"]) expect(() => make(ok), ok).not.toThrow();
+    for (const ok of ["approval", "recovery", "suspended-owner", "suspended-admin", "standing-use", "standing-digest", "review-fallback", "review-read"]) expect(() => make(ok), ok).not.toThrow();
     for (const bad of ["nope", "", "suspended-", "owner", "toString", "standing", "standing-", "standing-used"]) expect(() => make(bad), bad).toThrow("papers-please: invalid_request");
+  });
+
+  it("the review payloads are fixed text with only a checked id (script-review SR-D19)", async () => {
+    expect(JSON.parse(pushPayload("review-fallback" as never, HOST, APPROVAL_ID)!)).toStrictEqual({
+      web_push: 8030,
+      notification: { title: "Approval needed: the review did not pass", body: "Open to review.", navigate: `https://${HOST}/r/${APPROVAL_ID}` },
+    });
+    const read = { web_push: 8030, notification: { title: "An admin read a review of your request", body: "Open to review.", navigate: `https://${HOST}/` } };
+    expect(JSON.parse(pushPayload("review-read" as never, HOST)!)).toStrictEqual(read);
+    expect(JSON.parse(pushPayload("review-read" as never, HOST, APPROVAL_ID)!)).toStrictEqual(read);
+    for (const approvalId of [undefined, "../admin", "", "a b"]) expect(pushPayload("review-fallback" as never, HOST, approvalId), String(approvalId)).toBeNull();
+    for (const kind of ["review-fallback", "review-read"]) expect(pushPayload(kind as never, "not a host", APPROVAL_ID)).toBeNull();
+    const v = await newVapid();
+    const fb = capture(201);
+    const n = new WebPushNotifier({ vapid: { publicKey: v.publicKey, privateKey: v.keys.privateKey, subject: SUBJECT }, host: HOST, payload: "review-fallback" as never, fetch: fb.fetch, now: () => 1_800_000_000_000 });
+    expect(await n.notify(SUB, { approvalId: APPROVAL_ID, ttlSeconds: 60 })).toEqual({ outcome: "ok", status: 201 });
+    expect(((await decryptJson(fb.sent[0]!)) as { notification: { title: string } }).notification.title).toBe("Approval needed: the review did not pass");
   });
 
   it("the standing payloads are fixed text with only a checked id or path", async () => {

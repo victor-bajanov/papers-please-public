@@ -90,6 +90,11 @@ export interface AuditRow {
   displaySnapshot?: string | null;
   /** Absent from an admin read (Q16). */
   reason?: string | null;
+  /**
+   * Admin read only: the one fact derived from `displaySnapshot`, whether its top-level `masking` is `"off"` (an
+   * unmasked pp release or standing use, SEC L1). A fixed flag, never snapshot text. Absent from the full read.
+   */
+  unmasked?: boolean;
   /** `"tenant"` for rows written by the tenant object, `"user:<userId>"` for forwarded rows. */
   source: string;
   sourceSeq: number | null;
@@ -328,7 +333,7 @@ export function appendAudit(
   return { seq: result.seq, duplicate: result.duplicate };
 }
 
-/** A stored row as the redacted read returns it: every column but `displaySnapshot` and `reason`. */
+/** A stored row as the redacted read returns it: every column but `displaySnapshot` and `reason`, plus the derived `unmasked`. */
 interface RedactedStoredRow {
   seq: number;
   ts: number;
@@ -350,6 +355,11 @@ interface RedactedStoredRow {
   [k: string]: SqlStorageValue;
 }
 
+interface UnmaskedFlag {
+  /** 1 when the snapshot's top-level `masking` is `"off"`, else 0 (see `AUDIT_UNMASKED_SQL`). */
+  unmasked: number;
+}
+
 interface StoredRow extends RedactedStoredRow {
   displaySnapshot: string | null;
   reason: string | null;
@@ -359,17 +369,26 @@ interface StoredRow extends RedactedStoredRow {
 export const READ_AUDIT_SQL = "SELECT * FROM audit WHERE seq > ? ORDER BY seq LIMIT ?";
 
 /**
- * The admin page read (Q16): every `audit` column except `displaySnapshot` and `reason`, so the redacted text is never
- * read. A fixed list; a new column must be added here by hand (the test compares it with the table).
+ * The one value the admin read derives from `displaySnapshot` (SEC L1): 1 when it is JSON whose top-level `masking` is
+ * exactly `"off"`, else 0. Only the server writes that member (an unmasked pp decision or standing use); request
+ * content sits under other keys, and no snapshot text leaves the statement.
  */
-export const READ_AUDIT_REDACTED_SQL =
-  "SELECT seq, ts, tenant, userId, actor, event, approvalRef, deployment, capability, targetKey, sessionRef, tier, policyVersion, state, source, sourceSeq, prevHash FROM audit WHERE seq > ? ORDER BY seq LIMIT ?";
+export const AUDIT_UNMASKED_SQL = "CASE WHEN json_valid(displaySnapshot) THEN json_extract(displaySnapshot, '$.masking') IS 'off' ELSE 0 END AS unmasked";
 
-/** The API row of `r`; with `redact`, `displaySnapshot` and `reason` are left out (not set to null). */
+/**
+ * The admin page read (Q16): every `audit` column except `displaySnapshot` and `reason`, so the redacted text is never
+ * returned, plus the derived `unmasked` flag. A fixed list; a new column must be added here by hand (the test compares
+ * it with the table).
+ */
+export const READ_AUDIT_REDACTED_SQL = `SELECT seq, ts, tenant, userId, actor, event, approvalRef, deployment, capability, targetKey, sessionRef, tier, policyVersion, state, source, sourceSeq, prevHash, ${AUDIT_UNMASKED_SQL} FROM audit WHERE seq > ? ORDER BY seq LIMIT ?`;
+
+/** The API row of `r`; with `redact`, `displaySnapshot` and `reason` are left out (not set to null) and `unmasked` is set. */
 function rowOf(r: StoredRow): AuditRow;
-function rowOf(r: RedactedStoredRow, redact: true): AuditRow;
-function rowOf(r: StoredRow | RedactedStoredRow, redact = false): AuditRow {
-  const text = redact ? {} : { displaySnapshot: (r as StoredRow).displaySnapshot, reason: (r as StoredRow).reason };
+function rowOf(r: RedactedStoredRow & UnmaskedFlag, redact: true): AuditRow;
+function rowOf(r: StoredRow | (RedactedStoredRow & UnmaskedFlag), redact = false): AuditRow {
+  const text = redact
+    ? { unmasked: (r as RedactedStoredRow & UnmaskedFlag).unmasked === 1 }
+    : { displaySnapshot: (r as StoredRow).displaySnapshot, reason: (r as StoredRow).reason };
   return {
     seq: r.seq,
     ts: r.ts,
@@ -399,10 +418,10 @@ export function readAudit(state: TenantState, args: ReadAuditArgs): AuditPage {
   const limit = Number.isSafeInteger(args?.limit) && args.limit > 0 ? Math.min(args.limit, AUDIT_PAGE_MAX) : AUDIT_PAGE_DEFAULT;
   const redact = args?.redactForAdmin !== false;
   const stored = redact
-    ? state.storage.sql.exec<RedactedStoredRow>(READ_AUDIT_REDACTED_SQL, after, limit + 1).toArray()
+    ? state.storage.sql.exec<RedactedStoredRow & UnmaskedFlag>(READ_AUDIT_REDACTED_SQL, after, limit + 1).toArray()
     : state.storage.sql.exec<StoredRow>(READ_AUDIT_SQL, after, limit + 1).toArray();
   const more = stored.length > limit;
-  const rows = stored.slice(0, limit).map((r) => (redact ? rowOf(r, true) : rowOf(r as StoredRow)));
+  const rows = stored.slice(0, limit).map((r) => (redact ? rowOf(r as RedactedStoredRow & UnmaskedFlag, true) : rowOf(r as StoredRow)));
   return { rows, next: more ? rows[rows.length - 1]!.seq : null };
 }
 

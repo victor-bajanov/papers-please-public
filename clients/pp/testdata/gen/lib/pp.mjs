@@ -208,6 +208,14 @@ function byteCompare(a, b) {
   return x.length - y.length;
 }
 
+/** The headline suffix of an unmasked request (§8.2, protocol revision 2). */
+export const UNMASKED_HEADLINE_SUFFIX = ", output not masked";
+
+/** True only for an own `masking` member equal to "off" (§6.1); absent means masked. */
+export function isUnmasked(b) {
+  return Object.hasOwn(b, "masking") && b.masking === "off";
+}
+
 /** Throws Error(reason) when the binding must be refused. `recipientKey` is 65 bytes. */
 export function checkBinding(b) {
   const str = (s, what) => {
@@ -265,6 +273,12 @@ export function checkBinding(b) {
       }
     } else throw new Error("context: bad status");
   }
+  // Revision 3: the stated intent, when present (pp run always sends it from revision 3).
+  if ("intent" in b) {
+    const why = intentProblem(b.intent);
+    if (why !== null) throw new Error(`intent: ${why}`);
+  }
+  if ("masking" in b && !isUnmasked(b)) throw new Error('masking: present but not "off"');
 }
 
 export function canonicalRequestBytes(b) {
@@ -292,6 +306,10 @@ export function canonicalRequestBytes(b) {
       parts.push(lp(c.name), Uint8Array.of(0), lp(c.reason));
     }
   }
+  // Revision 3: the intent follows the providers; a binding without one keeps its bytes.
+  if ("intent" in b) parts.push(lp("intent"), lp(b.intent));
+  // Revision 2: an unmasked request appends one trailer; a masked request's bytes are unchanged.
+  if (isUnmasked(b)) parts.push(lp("masking-off"));
   return concat(...parts);
 }
 
@@ -356,7 +374,9 @@ export function buildDisplay(b, device) {
   if (units(action) > LIMITS.action) action = head + (n === 1 ? "1 secret" : `${n} secrets`);
   if (units(action) > LIMITS.action) throw new Error("internal: action over 160");
 
-  const headline = `Run a command with ${n} vault ${n === 1 ? "secret" : "secrets"} on ${device.name}, ${device.assurance} key`;
+  const headline =
+    `Run a command with ${n} vault ${n === 1 ? "secret" : "secrets"} on ${device.name}, ${device.assurance} key` +
+    (isUnmasked(b) ? UNMASKED_HEADLINE_SUFFIX : "");
   if (units(headline) > LIMITS.headline) throw new Error("headline_too_long");
 
   const requestLine = b.argv.map(displayQuote).join(" ");
@@ -720,4 +740,60 @@ export function byNameBytes(a, b) {
 export function releaseSignatureMessage(info, values) {
   const sorted = [...values].sort(byNameBytes);
   return concat(lp(RELEASE_SIG_DOMAIN), lp(info), u32(sorted.length), ...sorted.flatMap((v) => [lp(v.name), lp(v.enc), lp(v.ct)]));
+}
+
+
+// ---------------------------------------------------------------- stated intent (§6.1, revision 3)
+
+/** The intent's limit in UTF-16 code units (the contract's LIMITS.reason). */
+export const INTENT_MAX = 500;
+
+// The display text cleaner (cleanDialogText of packages/approval, BUSL-1.1, not imported here):
+// Cc, Cf, Zl and Zp become a space, whitespace runs (with the invisible fillers) collapse to one
+// space, and a run of combining marks is cut at 4.
+const DIALOG_UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+const WHITESPACE_RUN = /[\s\p{Zs}\u115f\u1160\u180e\u2800\u3164\uffa0]+/gu;
+const COMBINING_OVERRUN = /(\p{M}{4})\p{M}+/gu;
+const INVISIBLE = /[\p{White_Space}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+/** The private-use areas (Co): refused in an intent, by the server and by pp. */
+const PRIVATE_USE = /[\ue000-\uf8ff\u{f0000}-\u{ffffd}\u{100000}-\u{10fffd}]/u;
+/** Default-ignorable code points and the 66 noncharacters (SR-D36): refused in an intent by the server; not by pp's subset. */
+const INVISIBLE_CODE_POINT = /[\p{Default_Ignorable_Code_Point}\p{Noncharacter_Code_Point}]/u;
+const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+function cleanDialogText(s) {
+  return s.replace(DIALOG_UNSAFE, " ").replace(WHITESPACE_RUN, " ").replace(COMBINING_OVERRUN, "$1");
+}
+
+/** Why an intent is refused (a fixed reason), or null when it is valid. The server's rule. */
+export function intentProblem(s) {
+  if (typeof s !== "string") return "not a string";
+  if (LONE.test(s)) return "not a well-formed string";
+  if (s.length === 0) return "empty";
+  if (s.length > INTENT_MAX) return "over 500 UTF-16 units";
+  if (cleanDialogText(s) !== s) return "not clean text";
+  if (PRIVATE_USE.test(s)) return "private-use character";
+  if (INVISIBLE_CODE_POINT.test(s)) return "invisible character";
+  if (s.startsWith(" ") || s.endsWith(" ")) return "leading or trailing space";
+  if (s.replace(INVISIBLE, "") === "") return "visibly blank";
+  return null;
+}
+
+export function checkIntent(s) {
+  return intentProblem(s) === null;
+}
+
+// pp's local subset: what Rust can check without Unicode category tables.
+const LOCAL_REFUSED = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|  /;
+
+/**
+ * pp's local check of --intent: trims White_Space (Rust char::is_whitespace) at both ends, then refuses
+ * empty, over 500 UTF-16 units, C0, DEL, C1, U+2028, U+2029, the bidi controls, private-use characters and two consecutive spaces.
+ * { ok: true, sends } or { ok: false }. A string that is not well-formed cannot reach pp (Rust strings are UTF-8).
+ */
+export function intentLocal(s) {
+  if (typeof s !== "string" || LONE.test(s)) return { ok: false };
+  const t = s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  if (t.length === 0 || t.length > INTENT_MAX || LOCAL_REFUSED.test(t) || PRIVATE_USE.test(t)) return { ok: false };
+  return { ok: true, sends: t };
 }

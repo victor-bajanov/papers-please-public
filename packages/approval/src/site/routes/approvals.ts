@@ -17,6 +17,13 @@
  * the current policy, against which the object re-checks the staged spec.
  *   POST /r/<id>/decline      { csrf }
  *
+ * Script review (SR-D23): while an approval's review is red (`incomplete`,
+ * `contradicts`) or dangerous, `/begin` and `/approve` need `reviewAck:
+ * true` (the page's "I have read the warning" tick; 400 `review_ack`
+ * otherwise); and while its review runs or is red or dangerous, no timed
+ * offer is rendered and `/begin` refuses any standing field (400 `standing`
+ * `not_offered`). Decline never needs the tick.
+ *
  * The approval id comes from the path only and must be 22 base64url
  * characters; the record is read only from the signed-in user's own object
  * (`ctx.user`, opened by the router from the directory's userId, G1), so
@@ -49,6 +56,7 @@ import { guardMutation } from "../guards";
 import { jsonResponse, notFoundPage, statusPage } from "../headers";
 import { standingZones, type StandingBlockInput } from "../pages/approval-blocks";
 import { approvalPageResponse } from "../pages/approval-page";
+import { reviewHidesStanding, reviewNeedsAck } from "../pages/review-box";
 import { homePageResponse } from "../pages/home-page";
 import { afterPasskeyChange, jsonError, rpOf } from "./enrol";
 import { isRecord } from "../../util/record";
@@ -149,6 +157,8 @@ async function csrfFor(ctx: Ctx, approvalId: string) {
 async function standingFor(ctx: Ctx, record: OwnerApprovalView): Promise<StandingBlockInput | null> {
   try {
     if (record.state !== "pending" || record.tier !== 2) return null;
+    // SR-D23: no timed offer while the review runs, nor from a red or dangerous result
+    if (reviewHidesStanding(record.review)) return null;
     const policy = await ctx.tenantDo.currentPolicy();
     if (policy?.standing?.enabled !== true) return null;
     const offer = timedOfferOf(policy, record, await ctx.user.standingOffer(record.approvalId));
@@ -240,6 +250,14 @@ export const approvalBegin: SiteHandler<ApprovalsUser, ApprovalsTenant> = async 
     if (!STANDING_KEYS.has(k)) return jsonError(400, "standing", { detail: "invalid" });
     choices[k] = v;
   }
+  // SR-D23: the review, read now. A pending review only moves from reviewing to done, so a standing choice refused
+  // while it runs, and allowed only on a done result that is not red, cannot meet a red result later.
+  const view = await ctx.user.viewApproval(id);
+  if (view === null) return notFoundPage();
+  if (view.state === "pending") {
+    if (reviewNeedsAck(view.review) && g.body.reviewAck !== true) return jsonError(400, "review_ack");
+    if (Object.keys(choices).length > 0 && reviewHidesStanding(view.review)) return jsonError(400, "standing", { detail: "not_offered" });
+  }
   const policy: TenantPolicy = await ctx.tenantDo.currentPolicy();
   const r = await ctx.user.beginApproval({
     approvalId: id,
@@ -271,6 +289,8 @@ export const approvalApprove: SiteHandler<ApprovalsUser, ApprovalsTenant> = asyn
   // (after the one 404, so an id that is not this user's never reaches a standing check, G6)
   if (hasStandingKey(g.body)) return jsonError(400, "standing", { detail: "invalid" });
   if (view.state !== "pending") return pageFor(ctx, id, 409);
+  // SR-D23: a red or dangerous review needs the owner's tick, checked again here (the review may have ended since begin)
+  if (reviewNeedsAck(view.review) && g.body.reviewAck !== true) return jsonError(400, "review_ack");
   if (view.tier !== 2) {
     // T1 (and T3, which the decision refuses): a session decision; the object checks the tier again
     const r = await ctx.user.approveWithSession({ approvalId: id, actor: actorOf(ctx), actorUserId: userId, authTime: ctx.identity.authTime });

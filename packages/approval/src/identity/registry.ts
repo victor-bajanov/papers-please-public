@@ -10,11 +10,14 @@
  * whatever the adapter does (G2): `verify` only answers for the tenant it was
  * looked up for, an exception becomes `null`, a malformed identity becomes
  * `null` (including any lone surrogate) and extra fields are dropped; a `challenge` that would let the
- * request through (2xx) or throws becomes a 403.
+ * request through (2xx) or throws becomes a 403. A refusal the seam makes
+ * itself is noted as `adapter_error` (`noteIdentityRefusal`); an adapter's own
+ * note, made first, stays.
  */
 import type { BrowserIdentity, IdentityConfig, TenantConfig, VerifiedIdentity } from "@papers-please/contract";
 import { statusPage } from "../site/headers";
 import { AccessIdentity, validateAccessConfig, type AccessConfig } from "./access";
+import { noteIdentityRefusal } from "./refusal";
 import { isWellFormedText } from "./text";
 
 export interface IdentityKind {
@@ -61,10 +64,18 @@ function guarded(adapter: BrowserIdentity, bound: TenantConfig): BrowserIdentity
   const wrapper: BrowserIdentity = {
     kind: adapter.kind,
     async verify(req, tenant) {
-      if (!sameTenant(tenant, bound)) return null;
+      if (!sameTenant(tenant, bound)) {
+        noteIdentityRefusal(req, "adapter_error");
+        return null;
+      }
       try {
-        return sanitiseIdentity(await adapter.verify(req, bound));
+        const raw: unknown = await adapter.verify(req, bound);
+        if (raw === null) return null;
+        const identity = sanitiseIdentity(raw);
+        if (identity === null) noteIdentityRefusal(req, "adapter_error");
+        return identity;
       } catch {
+        noteIdentityRefusal(req, "adapter_error");
         return null;
       }
     },

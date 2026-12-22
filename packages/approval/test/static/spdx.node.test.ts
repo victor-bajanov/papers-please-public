@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
-// G10: every source file carries an SPDX header (Apache-2.0 in packages/contract, BUSL-1.1 elsewhere).
+// G10: every source file carries an SPDX header (Apache-2.0 in packages/contract, BUSL-1.1 elsewhere; MPL-2.0 for
+// the one data file derived from the public-suffix list, packages/approval/src/psl/rules.generated.ts, RS-02).
 import { describe, expect, it } from "vitest";
 import { REPO_ROOT, withFixture } from "./fixture";
 import { findSpdxViolations } from "./scanners";
@@ -21,6 +22,9 @@ describe("SPDX headers (G10)", () => {
         "scripts/missing.mjs": "export {};\n",
         "packages/approval/src/node_modules/dep/index.js": "module.exports = 1;\n",
         "packages/approval/src/data.json": "{}\n",
+        "packages/approval/src/psl/rules.generated.ts": "// SPDX-License-Identifier: MPL-2.0\nexport {};\n",
+        "packages/approval/src/psl/index.ts": "// SPDX-License-Identifier: MPL-2.0\nexport {};\n",
+        "packages/approval/src/other/rules.generated.ts": "// SPDX-License-Identifier: MPL-2.0\nexport {};\n",
       },
       (root) => findSpdxViolations(root),
     );
@@ -30,12 +34,22 @@ describe("SPDX headers (G10)", () => {
         "apps/approvals/test/missing.node.test.ts",
         "packages/approval/src/late.ts",
         "packages/approval/src/missing.ts",
+        "packages/approval/src/other/rules.generated.ts",
+        "packages/approval/src/psl/index.ts",
         "packages/approval/test/missing.test.ts",
         "packages/contract/src/wrong.ts",
         "scripts/missing.mjs",
         "scripts/upgrade/missing.sh",
       ].sort(),
     );
+  });
+
+  it("the public-suffix rules file alone carries MPL-2.0; BUSL-1.1 there is reported", () => {
+    const found = withFixture(
+      { "packages/approval/src/psl/rules.generated.ts": "// SPDX-License-Identifier: BUSL-1.1\nexport {};\n" },
+      (root) => findSpdxViolations(root),
+    );
+    expect(found).toEqual(["packages/approval/src/psl/rules.generated.ts"]);
   });
 
   it("every source file in the repository carries its SPDX header", () => {

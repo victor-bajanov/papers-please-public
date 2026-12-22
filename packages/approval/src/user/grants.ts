@@ -33,6 +33,7 @@
  * (src/user/release.ts), which also sets `releasedAt`. A grant with no
  * `releaseNotAfter` (a plain grant, or one from phase 1) never verifies.
  */
+import { compareUtf8, normaliseHost, RELEASE_SET_LIMITS } from "@papers-please/contract";
 import { ensureUserSchema } from "../storage/migrate";
 import { refusal } from "../util/errors";
 import { isId, newGrantId } from "../util/ids";
@@ -92,8 +93,15 @@ export interface WriteGrantInput extends GrantBinding {
    * (`onceLifeMs`). The window end (`approvedAt + windowMs` for a
    * `once` grant) is stored in `releaseNotAfter` and enforced only by
    * `verifyForRelease` (CR#1).
+   *
+   * `hosts` (RS-04, RS14) are the hosts the release would sign in to, read
+   * by the live-hosts cap: `[target value]` for a single release, the entry
+   * hosts of a site release set. When present: 1..16 `normaliseHost`-stable
+   * hosts in strictly ascending byte order (`isReleaseHosts`), stored as JSON
+   * in `releaseHosts`; absent stores NULL (a device approval, whose grant
+   * sits on the `pp-device` deployment the provider cap never queries).
    */
-  release?: { releaseRef: string; windowMs: number };
+  release?: { releaseRef: string; windowMs: number; hosts?: string[] };
 }
 
 export interface RedeemInput extends GrantBinding {
@@ -186,6 +194,12 @@ export function writeGrant(
   if (input.approvalRef !== undefined && !isStr(input.approvalRef)) throw refusal("invalid_request");
   const release = input.release;
   if (release !== undefined && !isReleaseRow(release)) throw refusal("invalid_request");
+  // own-property read: an inherited `hosts` is never taken as the release's hosts
+  const hosts: unknown = release !== undefined && Object.hasOwn(release, "hosts") ? release.hosts : undefined;
+  if (hosts !== undefined && !isReleaseHosts(hosts)) throw refusal("invalid_request");
+  // serialised once; the stored text itself must read back as a host list (what is checked is what is stored)
+  const releaseHosts = hosts === undefined ? null : JSON.stringify(hosts);
+  if (releaseHosts !== null && releaseHostsOf(releaseHosts) === null) throw refusal("invalid_request");
   const onceLifeMs = input.onceLifeMs ?? onceLifeMsOf(undefined, release?.windowMs);
   if (!Number.isSafeInteger(onceLifeMs) || onceLifeMs < ONCE_GRANT_MIN_MS || onceLifeMs > ONCE_GRANT_MAX_MS) throw refusal("invalid_request");
   // fail closed: a once release grant never outlives its release window (item 107, Mythos P315 L3)
@@ -214,8 +228,8 @@ export function writeGrant(
   try {
     storage.sql.exec(
       `INSERT INTO "grant" (grantId, approvalId, approvalRef, deployment, principal, capability, targetKey,
-         sessionRef, mode, requestDigest, displayDigest, releaseRef, releaseNotAfter, createdAt, expiresAt)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         sessionRef, mode, requestDigest, displayDigest, releaseRef, releaseNotAfter, releaseHosts, createdAt, expiresAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       grantId,
       input.approvalId,
       input.approvalRef ?? null,
@@ -230,6 +244,7 @@ export function writeGrant(
       mode === "once" || release !== undefined ? input.displayDigest : null,
       release === undefined ? null : release.releaseRef,
       releaseNotAfter,
+      releaseHosts,
       input.approvedAt,
       expiresAt,
     );
@@ -238,6 +253,113 @@ export function writeGrant(
     throw refusal("invalid_request");
   }
   return { grantId, mode, expiresAt };
+}
+
+// ---------------------------------------------------------------------------
+// Release hosts and the live-hosts cap (RS-04, RS13, RS14)
+
+/** A non-empty `normaliseHost`-stable host. */
+export const isHost = (h: unknown): h is string => typeof h === "string" && h !== "" && normaliseHost(h) === h;
+
+/**
+ * Whether `x` is a release grant's host list (RS14): an array of 1..16
+ * (`RELEASE_SET_LIMITS.maxEntries`) `normaliseHost`-stable hosts in strictly
+ * ascending UTF-8 byte order, so with no duplicate. The length is checked
+ * before any element is read.
+ */
+export function isReleaseHosts(x: unknown): x is string[] {
+  if (!Array.isArray(x) || x.length < 1 || x.length > RELEASE_SET_LIMITS.maxEntries) return false;
+  for (let i = 0; i < x.length; i++) {
+    if (!Object.hasOwn(x, i) || !isHost(x[i])) return false;
+    if (i > 0 && compareUtf8(x[i - 1] as string, x[i] as string) >= 0) return false;
+  }
+  return true;
+}
+
+/**
+ * A stored `releaseHosts` value read back: the host list, or null for NULL
+ * (a grant written before `USER_SCHEMA` step 6, or a device grant) and for
+ * anything that is not a valid list (`isReleaseHosts`). Callers count a null
+ * as one host of its own (fail closed).
+ */
+export function releaseHostsOf(value: unknown): string[] | null {
+  if (typeof value !== "string") return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  return isReleaseHosts(parsed) ? parsed : null;
+}
+
+/** What `liveHostsOf` found on a binding. */
+export interface LiveHosts {
+  /** The distinct hosts of the live grants with a readable host list. */
+  hosts: Set<string>;
+  /** Live grants without a readable host list (NULL or damaged): each counts as one host of its own. */
+  legacy: number;
+  /** The earliest lease end among the live grants (ms); absent when none is live. */
+  earliestEndMs?: number;
+}
+
+/**
+ * The live released hosts of a provider session (RS13): grants on
+ * `binding` (deployment, principal, sessionRef) other than `excludeGrantId`
+ * with `releasedAt` set, `revokedAt` NULL and a lease end
+ * `MAX(expiresAt, releaseNotAfter, releasedAt + LEASE_SECONDS * 1000)` after
+ * `now`. `releaseNotAfter` is the `notAfter` the release verify answers to
+ * the vault (a once grant's window end, which outlasts its own expiry; a
+ * reusable grant's expiry), so a released grant counts until the latest
+ * moment its consumer may still hold the value (cross-note B, amending
+ * RS13); a NULL `releaseNotAfter` falls back to `expiresAt` (SQLite's `MAX`
+ * would otherwise be NULL and drop the row). Revocation ends it at once. An
+ * approved but unreleased grant has `releasedAt` NULL and never counts.
+ * Synchronous, so the release verify can call it inside its transaction
+ * (RS15). A malformed binding throws `invalid_request` rather than count
+ * nothing.
+ */
+export function liveHostsOf(sql: SqlStorage, binding: GrantBinding, excludeGrantId: string, now: number): LiveHosts {
+  const out: LiveHosts = { hosts: new Set(), legacy: 0 };
+  for (const r of liveLeasesOf(sql, binding, excludeGrantId, now)) {
+    if (r.hosts === null) out.legacy++;
+    else for (const h of r.hosts) out.hosts.add(h);
+    if (out.earliestEndMs === undefined || r.endMs < out.earliestEndMs) out.earliestEndMs = r.endMs;
+  }
+  return out;
+}
+
+/** One live released grant of a provider session, as `liveLeasesOf` reads it. */
+export interface LiveLease {
+  /** Its host list (`releaseHostsOf`): null for a NULL or damaged value, which counts as one host of its own. */
+  hosts: string[] | null;
+  /** Its lease end (ms): `MAX(expiresAt, releaseNotAfter, releasedAt + LEASE_SECONDS * 1000)`. */
+  endMs: number;
+}
+
+/**
+ * The live released grants of a provider session one by one (the rows `liveHostsOf` aggregates, same rule and
+ * same refusals), so the release verify can tell when enough of them have ended for a grant to fit (RS16).
+ */
+export function liveLeasesOf(sql: SqlStorage, binding: GrantBinding, excludeGrantId: string, now: number): LiveLease[] {
+  ensureUserSchema(sql);
+  if (!bindingOk(binding) || typeof excludeGrantId !== "string" || !Number.isSafeInteger(now)) throw refusal("invalid_request");
+  const rows = sql
+    .exec<{ releaseHosts: string | null; endMs: number }>(
+      `SELECT releaseHosts, MAX(expiresAt, COALESCE(releaseNotAfter, expiresAt), releasedAt + ?) AS endMs FROM "grant"
+       WHERE deployment = ? AND principal = ? AND sessionRef = ?
+         AND releasedAt IS NOT NULL AND revokedAt IS NULL AND grantId != ?
+         AND MAX(expiresAt, COALESCE(releaseNotAfter, expiresAt), releasedAt + ?) > ?`,
+      LEASE_SECONDS * 1000,
+      binding.deployment,
+      binding.principal,
+      binding.sessionRef,
+      excludeGrantId,
+      LEASE_SECONDS * 1000,
+      now,
+    )
+    .toArray();
+  return rows.map((r) => ({ hosts: releaseHostsOf(r.releaseHosts), endMs: r.endMs }));
 }
 
 /**

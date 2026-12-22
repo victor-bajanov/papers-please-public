@@ -8,7 +8,9 @@
  * vault Worker secret `OP_TOKEN_<SLOT>` of `scope.credentialSlot`, read
  * through the `secret` port on every call. Requests:
  * - list:  `GET {endpoint}/v1/vaults/{vault}/items` (summaries, no fields)
- * - fetch: `GET {endpoint}/v1/vaults/{vault}/items/{id}` (the full item)
+ * - fetch: `GET {endpoint}/v1/vaults/{vault}/items/{id}` (the full item);
+ *   `fetchSigningKey` sends the same request and reads the item with the
+ *   signing-only reader (`signing-key.ts`, D19), never the release one
  * - prime: `GET {endpoint}/v1/vaults`, for its status only (R27: Connect
  *   starts its sync on the first request that carries a valid token; the
  *   vault Worker's readiness step sends it, and the Durable Object answers
@@ -24,6 +26,8 @@ import { VaultError } from "@papers-please/contract";
 import type { EntryMeta, SecretMaterial, VaultProvider, VaultScope } from "@papers-please/contract";
 import { bearerToken } from "./auth";
 import { isConnectId, itemToSecretMaterial, parseItemList } from "./map";
+import { itemToSigningKey } from "./signing-key";
+import { freshSigningError, type SigningKeyMaterial } from "../../sign/key-material";
 import { freshVaultError } from "../../util/vault-error";
 import { CONNECT_TIMEOUT_MS, connectGet, connectStatus, type Transport } from "./transport";
 
@@ -109,6 +113,8 @@ export function createConnectAdapter(
 ): Omit<VaultProvider, "fetchEntry"> & {
   /** `VaultProvider.fetchEntry`, its material also carrying the item title as `label` (display-only, card B). */
   fetchEntry(scope: VaultScope, ref: string, opts: { version?: string }): Promise<SecretMaterial & { label: string }>;
+  /** The one SSH key of the entry, for the sign route only (D19). */
+  fetchSigningKey(scope: VaultScope, ref: string, opts: { version?: string }): Promise<SigningKeyMaterial>;
   canServe(ref: string, version: string | undefined): boolean;
   prime(scope: VaultScope): Promise<number>;
 } {
@@ -164,6 +170,25 @@ export function createConnectAdapter(
         const body = await connectGet(transport, `${base}/${encodeURIComponent(ref)}`, token, timeoutMs);
         return itemToSecretMaterial(body, vaultId, ref, version);
       });
+    },
+
+    /**
+     * The entry's one signing key (D19, plan SB14): the same checks and the
+     * same single GET as `fetchEntry`, read by `itemToSigningKey`. Only the
+     * sign route calls it. A refusal is a fresh `VaultError`, or a fresh
+     * `SignKeyError` (`not_signing_key`) from the reader itself.
+     */
+    async fetchSigningKey(scope: VaultScope, ref: string, opts: { version?: string }): Promise<SigningKeyMaterial> {
+      try {
+        const version = opts?.version;
+        if (!connectCanServe(ref, version)) throw new VaultError("not_found");
+        const { base, vaultId } = vaultBase(scope);
+        const token = bearerToken(scope.credentialSlot, secret);
+        const body = await connectGet(transport, `${base}/${encodeURIComponent(ref)}`, token, timeoutMs);
+        return itemToSigningKey(body, vaultId, ref, version);
+      } catch (e) {
+        throw freshSigningError(e);
+      }
     },
   };
 }

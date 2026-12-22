@@ -5,7 +5,8 @@
 // released (decision 65); usernames and notes never are.
 import { VaultError, type SecretMaterial } from "@papers-please/contract";
 import { describe, expect, it } from "vitest";
-import { isConnectId, itemToEntryMeta, itemToSecretMaterial, parseItemList, SUBDOMAINS_LABEL } from "../../../src/adapters/onepassword-connect/map";
+import { isConnectId, isSshPrivateKeyLabelLoose, itemToEntryMeta, itemToSecretMaterial, parseItemList, SUBDOMAINS_LABEL } from "../../../src/adapters/onepassword-connect/map";
+import * as V from "../../fixtures/openssh/vectors";
 
 const VAULT = "ppmapvault0000000000000000";
 const OTHER_VAULT = "ppmapvaultother00000000000";
@@ -342,5 +343,147 @@ describe("adapters/onepassword-connect/map: secret material", () => {
   it("no thrown error names a value", async () => {
     const e = await vaultError(() => material([PASSWORD, { ...PASSWORD, id: "p2" }]));
     expect(`${e.message} ${JSON.stringify(e)}`).not.toContain(PASSWORD.value);
+  });
+});
+
+describe("adapters/onepassword-connect/map: SSH keys are never released (D14, D19, SB15)", () => {
+  const material = (fields: unknown[]): SecretMaterial => itemToSecretMaterial(full(fields), VAULT, ID);
+  const KEEP = { id: "keep", type: "CONCEALED", label: "keep", value: "keep-value-0001" };
+  const OPENSSH_LINE = "LS0tLS1CRUdJTiBPUEVOU1NIIFBSSVZBVEUgS0VZLS0tLS0K-marker-openssh-line";
+  // markers, not keys (no PEM armour, so a secret scanner sees no key shape)
+  const PKCS8_PEM = "pkcs8-pem-armour-elided\nMFECAQEwBQYDK2VwBCIEIA-marker-pkcs8\n";
+
+  it("a concealed field labelled ssh-private-key (any case, any purpose) is never released; an item holding only it is malformed_entry", async () => {
+    for (const label of ["ssh-private-key", "SSH-Private-Key", "SSH-PRIVATE-KEY"]) {
+      for (const purpose of [undefined, "PASSWORD", "password", "OTHER"]) {
+        const f = { id: "k", type: "CONCEALED", label, value: OPENSSH_LINE, ...(purpose !== undefined ? { purpose } : {}) };
+        const m = material([KEEP, f]);
+        expect(m.fields.map((x) => x.name)).toEqual(["keep"]);
+        expect(JSON.stringify(m)).not.toContain("marker-openssh-line");
+        expect((await vaultError(() => material([f]))).code).toBe("malformed_entry");
+      }
+    }
+  });
+
+  it("the label rule holds whatever the field's type (a STRING or SSHKEY field labelled ssh-private-key is not released either)", () => {
+    for (const type of ["STRING", "SSHKEY", "CONCEALED"]) {
+      expect(material([KEEP, { id: "k", type, label: "ssh-private-key", value: OPENSSH_LINE }]).fields.map((x) => x.name)).toEqual(["keep"]);
+    }
+  });
+
+  it("an SSHKEY field is never released (pinned), whatever its label or purpose", async () => {
+    for (const f of [
+      { id: "private_key", type: "SSHKEY", label: "private key", value: PKCS8_PEM },
+      { id: "private_key", type: "SSHKEY", purpose: "PASSWORD", label: "password", value: PKCS8_PEM },
+      { id: "private_key", type: "SSHKEY", label: "header:X-Key", value: "printable" },
+    ]) {
+      const m = material([KEEP, f]);
+      expect(m.fields.map((x) => x.name)).toEqual(["keep"]);
+      expect(JSON.stringify(m)).not.toContain("marker-pkcs8");
+      expect((await vaultError(() => material([f]))).code).toBe("malformed_entry");
+    }
+  });
+
+  it("a label that only contains ssh-private-key is an ordinary text field (the rule is equality, not a substring)", () => {
+    expect(material([{ id: "k", type: "CONCEALED", label: "my-ssh-private-key-notes", value: "text-value-0001" }]).fields).toEqual([{ name: "my-ssh-private-key-notes", value: "text-value-0001", kind: "text" }]);
+  });
+});
+
+// Security review P4 F1: near-miss labels and the key's own text (D19's purpose: a storage mistake must not leak the key).
+describe("adapters/onepassword-connect/map: near-miss labels and OpenSSH key text are never released (D19, review F1)", () => {
+  const material = (fields: unknown[]): SecretMaterial => itemToSecretMaterial(full(fields), VAULT, ID);
+  const KEEP = { id: "keep", type: "CONCEALED", label: "keep", value: "keep-value-0001" };
+  const D9_LINE = V.d9Line(V.VECTORS.mldsa44.key);
+  const OPENSSH_TEXT = V.VECTORS.ed25519.key;
+  const LOOSE = [
+    "ssh-private-key ",
+    " ssh-private-key",
+    "cookie:ssh-private-key",
+    "header:ssh-private-key",
+    "header: ssh-private-key",
+    "COOKIE:SSH-Private-Key",
+    "ssh_private_key",
+    "ssh private key",
+    "SSH Private Key",
+    "ssh-private-\u212aey",
+    "\u017fsh-private-key",
+    "ssh\u2010private\u2010key",
+    "ssh\u2013private\u2014key",
+    "\uff53\uff53\uff48-private-key",
+    "ssh-private-key\n",
+    "ssh-private-key\u0000",
+    "\tssh-private-key",
+    "ssh-private-key\u200b",
+    "ssh-\u00adprivate-key",
+  ];
+
+  it("the loose label predicate: NFKC, controls and format characters and outer whitespace dropped, a cookie:/header: tag dropped, case folded, _ space and dashes as -", () => {
+    for (const l of [...LOOSE, "ssh-private-key", "SSH-PRIVATE-KEY"]) expect(isSshPrivateKeyLabelLoose(l), JSON.stringify(l)).toBe(true);
+    for (const l of ["ssh-private-keys", "ssh-priv\u0430te-key", "my-ssh-private-key-notes", "ssh-private-key2", "sshprivatekey", "ssh-public-key", "", undefined, 7]) expect(isSshPrivateKeyLabelLoose(l), JSON.stringify(l)).toBe(false);
+  });
+
+  it("a field whose label is loosely ssh-private-key is skipped, whatever its value, type or purpose; alone it leaves the item malformed_entry", async () => {
+    for (const label of LOOSE) {
+      for (const purpose of [undefined, "PASSWORD"]) {
+        for (const value of [D9_LINE, "ordinary-value-0001"]) {
+          const f = { id: "k", type: "CONCEALED", label, value, ...(purpose !== undefined ? { purpose } : {}) };
+          const m = material([KEEP, f]);
+          expect(m.fields.map((x) => x.name), JSON.stringify(label)).toEqual(["keep"]);
+          expect((await vaultError(() => material([f]))).code).toBe("malformed_entry");
+        }
+      }
+    }
+  });
+
+  it("a released field never carries the name ssh-private-key, even after its tag is removed", () => {
+    for (const label of ["cookie:ssh-private-key", "header:SSH-PRIVATE-KEY", "cookie:ssh_private_key"]) {
+      const m = material([KEEP, { id: "k", type: "CONCEALED", label, value: "printable-value-01" }]);
+      expect(m.fields.some((x) => isSshPrivateKeyLabelLoose(x.name))).toBe(false);
+    }
+  });
+
+  it("labels the predicate does not fold (a plural, a Cyrillic letter) are still never released with a key in them: the value rule refuses the item", async () => {
+    for (const label of ["ssh-private-keys", "ssh-priv\u0430te-key", "notes", "deploy"]) {
+      for (const purpose of [undefined, "PASSWORD"]) {
+        const f = { id: "k", type: "CONCEALED", label, value: D9_LINE, ...(purpose !== undefined ? { purpose } : {}) };
+        expect((await vaultError(() => material([KEEP, f]))).code, JSON.stringify(label)).toBe("malformed_entry");
+      }
+      // the same label with an ordinary value is released as before
+      expect(material([KEEP, { id: "k", type: "CONCEALED", label, value: "ordinary-value-0001" }]).fields.length).toBe(2);
+    }
+  });
+
+  it("the value rule: OpenSSH armour anywhere, or its base64 at any of the three alignments anywhere, refuses the item; other PEM private keys are still released", async () => {
+    const b64 = (t: string) => V.b64(new TextEncoder().encode(t));
+    const refused = [OPENSSH_TEXT, `notes before\n${OPENSSH_TEXT}`, D9_LINE, b64(`\n${OPENSSH_TEXT}`), b64(`ab${OPENSSH_TEXT}`), b64(`xyz${OPENSSH_TEXT}`), `prefix ${D9_LINE}`, "-----BEGIN OPENSSH PRIVATE KEY-----"];
+    for (const value of refused) {
+      for (const f of [
+        { id: "k", type: "CONCEALED", label: "deploy", value },
+        { id: "k", type: "CONCEALED", purpose: "PASSWORD", label: "password", value },
+        { id: "k", type: "CONCEALED", label: "header:X-Key", value: value.replace(/\n/g, " ") },
+      ]) {
+        expect((await vaultError(() => material([KEEP, f]))).code).toBe("malformed_entry");
+      }
+    }
+    // a PKCS#8 PEM (any private key a pp run consumer may legitimately need) is not blocked by this rule
+    const pkcs8 = V.pkcs8Pem(V.pkcs8v2(new Uint8Array(32).fill(7), new Uint8Array(32).fill(9)));
+    expect(material([{ id: "k", type: "CONCEALED", label: "tls-key", value: pkcs8 }]).fields).toEqual([{ name: "tls-key", value: pkcs8, kind: "text" }]);
+    // fields that are never released are not checked (a key pasted in notes does not refuse the item)
+    expect(material([KEEP, { id: "n", type: "STRING", purpose: "NOTES", label: "notesPlain", value: OPENSSH_TEXT }]).fields.map((x) => x.name)).toEqual(["keep"]);
+  });
+
+  it("the label is read first: a loosely ssh-private-key field has nothing else read from it (review F4)", () => {
+    for (const label of ["ssh-private-key", "SSH Private Key", "cookie:ssh-private-key"]) {
+      const read: string[] = [];
+      const target = { id: "k", type: "CONCEALED", purpose: "PASSWORD", label, value: D9_LINE };
+      const f = new Proxy(target, {
+        getOwnPropertyDescriptor(t, k) {
+          read.push(String(k));
+          return Reflect.getOwnPropertyDescriptor(t, k);
+        },
+      });
+      expect(material([KEEP, f]).fields.map((x) => x.name)).toEqual(["keep"]);
+      expect(read).toEqual(["label"]);
+    }
   });
 });

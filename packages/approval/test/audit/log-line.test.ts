@@ -8,12 +8,18 @@ import {
   DEVICE_REFUSALS,
   formatAuditLine,
   RELEASE_REFUSALS,
+  REVIEW_AUDIT_EVENTS,
+  REVIEW_INGEST_REFUSALS,
+  REVIEW_LINE_RESULTS,
+  REVIEW_WHY,
   STANDING_AUDIT_EVENTS,
   STANDING_LINE_STATES,
   VERIFIER_REFUSAL_CODES,
   type AuditEntry,
   type DeviceAuditEntry,
+  type ReviewAuditEntry,
   type StandingAuditEntry,
+  type VerifierRefusalCode,
 } from "../../src/audit/log-line";
 import { ref12 } from "../../src/util/lp";
 import { utf8 } from "../../src/util/bytes";
@@ -192,7 +198,7 @@ describe("audit log line", () => {
   });
 
   it("refusal carries only a fixed release refusal reason; any other value is dropped (P3-16, Mythos P316 L1)", async () => {
-    expect(RELEASE_REFUSALS).toEqual(["release_tier_floor", "release_not_served"]);
+    expect(RELEASE_REFUSALS).toEqual(["release_tier_floor", "release_not_served", "release_set_over_cap"]);
     for (const refusal of RELEASE_REFUSALS) {
       const o = parse(await formatAuditLine(ENV, { event: "approval.refused", code: "invalid_request", refusal }, NOW));
       expect(o.refusal).toBe(refusal);
@@ -256,9 +262,22 @@ describe("audit log line: GrantVerifierApi events (P3-03, Q28)", () => {
       expect(parse(await formatAuditLine(ENV, { event: "verifier.refused", code }, NOW)).code).toBe(code);
     }
     // P3-14: "approver" — the principal is linked to another user than the one SCOPES pins
-    expect(VERIFIER_REFUSAL_CODES).toEqual(["tenant", "invalid", "consumer", "principal", "approver", "grant"]);
+    // RS28: "live_hosts" — the release would take the session over its live-hosts cap
+    expect(VERIFIER_REFUSAL_CODES).toEqual(["tenant", "invalid", "consumer", "principal", "approver", "grant", "live_hosts"]);
     const m = parse(await formatAuditLine(ENV, { event: "verifier.registry-mismatch", verifier: "vault-ghost", code: "registry_mismatch" }, NOW));
     expect(m).toMatchObject({ event: "verifier.registry-mismatch", verifier: "vault-ghost", code: "registry_mismatch" });
+  });
+
+  it("a verifier.refused line with code live_hosts validates; an unknown code is still refused", async () => {
+    // RS28: the live-hosts cap refusal of the release verify
+    expect(VERIFIER_REFUSAL_CODES).toContain("live_hosts");
+    const o = parse(await formatAuditLine(ENV, { event: "verifier.refused", verifier: "vault-test", consumer: "browser-test", code: "live_hosts", grantId: "AAAAAAAAAAAAAAAAAAAAAA" }, NOW));
+    expect(o).toMatchObject({ event: "verifier.refused", code: "live_hosts" });
+    const known: VerifierRefusalCode = "live_hosts";
+    expect(known).toBe("live_hosts");
+    // @ts-expect-error an unknown code is not a VerifierRefusalCode
+    const unknown: VerifierRefusalCode = "too_many_live_hosts";
+    expect(VERIFIER_REFUSAL_CODES as readonly string[]).not.toContain(unknown);
   });
 
   it("consumer is written as a plain capped string; a wrong type is dropped", async () => {
@@ -269,6 +288,34 @@ describe("audit log line: GrantVerifierApi events (P3-03, Q28)", () => {
   });
 });
 
+describe("audit log line: review ingest refusals (S1, SR-D8)", () => {
+  it("a device.request-refused line carries one fixed review refusal word; anything else is dropped", async () => {
+    expect([...REVIEW_INGEST_REFUSALS]).toEqual([
+      "review-pairing",
+      "review-member",
+      "review-not-validated",
+      "review-content-hash",
+      "review-inline-index",
+      "review-program-record",
+      "review-argument-record",
+      "review-no-script-entry",
+      "review-digest-mismatch",
+      "review-internal",
+    ]);
+    for (const reviewRefusal of REVIEW_INGEST_REFUSALS) {
+      const o = parse(await formatAuditLine(ENV, { event: "device.request-refused", code: "invalid_request", http: 200, step: 10, reviewRefusal }, NOW));
+      expect(o).toMatchObject({ event: "device.request-refused", code: "invalid_request", http: 200, step: 10, reviewRefusal });
+    }
+    for (const bad of ["review content does not match the bound files", "/home/u/deploy.sh", "toString", "digest-mismatch", 7]) {
+      const o = parse(await formatAuditLine(ENV, { event: "device.request-refused", code: "invalid_request", reviewRefusal: bad } as unknown as DeviceAuditEntry, NOW));
+      expect(o, String(bad)).not.toHaveProperty("reviewRefusal");
+    }
+    // only on the handler's refusal line
+    const other = parse(await formatAuditLine(ENV, { event: "device.refused", code: "invalid_request", reviewRefusal: "review-pairing" }, NOW));
+    expect(other).not.toHaveProperty("reviewRefusal");
+  });
+});
+
 describe("audit log line: device events (P4B-03, D34)", () => {
   const DEVICE_ID = "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w";
   const USER_ID = "uuuuuuuuuuuuuuuuuuuuuu";
@@ -276,7 +323,7 @@ describe("audit log line: device events (P4B-03, D34)", () => {
   it("device events accept refs only; any other key is a type error", async () => {
     expect(DEVICE_AUDIT_EVENTS).toEqual(["device.enrolment-started", "device.enrolled", "device.revoked", "device.refused", "device.request-refused"]);
     for (const e of DEVICE_AUDIT_EVENTS) expect(AUDIT_EVENTS).toContain(e);
-    expect(DEVICE_REFUSALS).toEqual(["interpreter", "allow_list", "assurance", "pass_env", "context_unbound", "device_inactive"]);
+    expect(DEVICE_REFUSALS).toEqual(["interpreter", "allow_list", "assurance", "pass_env", "context_unbound", "device_inactive", "sign_disabled", "sign_algorithm", "sign_forwarded", "masking"]);
 
     // the allowed fields: deviceRef = ref12(deviceId), userRef, the tenant, a fixed refusal, a fixed code, the HTTP status
     const ok: DeviceAuditEntry = { event: "device.refused", tenant: "acme", deviceId: DEVICE_ID, userId: USER_ID, refusal: "interpreter", code: "policy", http: 200 };
@@ -297,6 +344,14 @@ describe("audit log line: device events (P4B-03, D34)", () => {
     for (const refusal of DEVICE_REFUSALS) expect(parse(await formatAuditLine(ENV, { event: "device.refused", refusal }, NOW)).refusal).toBe(refusal);
     for (const code of ["invalid_signature", "stale", "unknown_device", "rate_limited", "revoked", "no_grant", "digest_mismatch", "unavailable"] as const) {
       expect(parse(await formatAuditLine(ENV, { event: "device.request-refused", code, http: 401 }, NOW)).code).toBe(code);
+    }
+
+    // the signing codes (PROTOCOL §13.10, §13.11) and refusals (plan P6)
+    for (const code of ["bad_data", "algorithm_not_allowed", "key_mismatch", "not_signing_key"] as const) {
+      expect(parse(await formatAuditLine(ENV, { event: "device.refused", code, http: 200 }, NOW)).code).toBe(code);
+    }
+    for (const refusal of ["sign_disabled", "sign_algorithm", "sign_forwarded"] as const) {
+      expect(parse(await formatAuditLine(ENV, { event: "device.refused", refusal, code: "policy" }, NOW))).toMatchObject({ refusal, code: "policy" });
     }
 
     // type level: a field that could carry a public key, a name, argv, cwd, a ref or a value is not a field
@@ -366,6 +421,15 @@ describe("audit log line: device events (P4B-03, D34)", () => {
     expect(Object.keys(g).sort()).toEqual(["deployment", "event", "ts"]);
   });
 
+  it("a device line with refusal masking writes it; an unknown refusal is still dropped (#77 NM6)", async () => {
+    const o = parse(await formatAuditLine(ENV, { event: "device.refused", tenant: "acme", refusal: "masking", code: "policy", http: 200 }, NOW));
+    expect(o).toEqual({ deployment: "approvals-test", event: "device.refused", tenant: "acme", refusal: "masking", code: "policy", http: 200, ts: new Date(NOW).toISOString() });
+    for (const refusal of ["MASKING", "masking ", "no_masking", "masking-off", "unmasked"]) {
+      const d = parse(await formatAuditLine(ENV, { event: "device.refused", refusal } as unknown as DeviceAuditEntry, NOW));
+      expect(Object.keys(d).sort(), refusal).toEqual(["deployment", "event", "ts"]);
+    }
+  });
+
   it("a device line carries step only as an integer 0..11 (the D15 step); anything else is dropped, never thrown (P4B-10)", async () => {
     for (const step of [0, 3, 9, 11]) {
       const o = parse(await formatAuditLine(ENV, { event: "device.request-refused", code: "invalid_signature", http: 401, step }, NOW));
@@ -411,6 +475,9 @@ describe("audit log line: standing events (standing approvals Card D1, SA8)", ()
       ts: new Date(NOW).toISOString(),
     });
     for (const state of STANDING_LINE_STATES) expect(parse(await formatAuditLine(ENV, { event: "standing.revoked", state }, NOW)).state).toBe(state);
+    // historical: the release-set exclusion state written before #72 still formats and reads
+    expect(STANDING_LINE_STATES).toContain("releaseSet");
+    expect(parse(await formatAuditLine(ENV, { event: "standing.excluded", state: "releaseSet" }, NOW)).state).toBe("releaseSet");
 
     // at run time: whatever the entry holds, only those fields, each checked
     const leaky = {
@@ -485,9 +552,194 @@ describe("S5-c: refs of ids with lone surrogates, and the event list", () => {
     }
   });
 
-  it("AUDIT_EVENTS ends with DEVICE_AUDIT_EVENTS and holds exactly 48 events (40, the seven standing events with SA-R41's notice-undelivered, and G1's standing.revoked-all)", () => {
+  it("AUDIT_EVENTS ends with DEVICE_AUDIT_EVENTS and holds exactly 51 events (40, identity.refused, the seven standing events with SA-R41's notice-undelivered, G1's standing.revoked-all, and the two review events of SR-D21)", () => {
     expect(AUDIT_EVENTS.slice(-DEVICE_AUDIT_EVENTS.length)).toEqual([...DEVICE_AUDIT_EVENTS]);
-    expect(AUDIT_EVENTS).toHaveLength(48);
-    expect(new Set(AUDIT_EVENTS).size).toBe(48);
+    expect(AUDIT_EVENTS).toHaveLength(51);
+    expect(new Set(AUDIT_EVENTS).size).toBe(51);
+  });
+});
+
+describe("audit log line: script review (SR-D14, SR-D21)", () => {
+  const STANDING_ID = "SSSSSSSSSSSSSSSSSSSSSS";
+  const USER_ID = "uuuuuuuuuuuuuuuuuuuuuu";
+  const APPROVAL_ID = "aaaaaaaaaaaaaaaaaaaaaa";
+  const EXCLUDED_STATES = ["reviewMismatch", "reviewDangerous", "reviewUnavailable", "reviewMissing"] as const;
+
+  it("the four standing.excluded review states are standing line states and are written as themselves", async () => {
+    expect(STANDING_LINE_STATES).toEqual(expect.arrayContaining([...EXCLUDED_STATES]));
+    for (const state of EXCLUDED_STATES) {
+      const o = parse(await formatAuditLine(ENV, { event: "standing.excluded", tenant: "acme", userId: USER_ID, standingId: STANDING_ID, state }, NOW));
+      expect(o).toEqual({
+        deployment: "approvals-test",
+        event: "standing.excluded",
+        tenant: "acme",
+        userRef: await ref12(USER_ID),
+        standingRef: await ref12(STANDING_ID),
+        state,
+        ts: new Date(NOW).toISOString(),
+      });
+    }
+  });
+
+  it("why is the fixed list of spec §5.1 plus unverified and no-intent", () => {
+    expect(REVIEW_WHY).toEqual(["unavailable", "timeout", "refused", "malformed", "too-large", "budget", "disabled", "unverified", "no-intent"]);
+  });
+
+  it("a reviewUnavailable line carries its why; every value of the list is written, any other value is dropped", async () => {
+    for (const why of REVIEW_WHY) {
+      const o = parse(await formatAuditLine(ENV, { event: "standing.excluded", standingId: STANDING_ID, state: "reviewUnavailable", why }, NOW));
+      expect(o.state).toBe("reviewUnavailable");
+      expect(o.why, why).toBe(why);
+    }
+    for (const why of ["SECRET", "", "Timeout", "timeout ", "not-reviewed", "matches", 1, true, null, { why: "timeout" }, ["timeout"]]) {
+      const o = parse(await formatAuditLine(ENV, { event: "standing.excluded", standingId: STANDING_ID, state: "reviewUnavailable", why } as unknown as StandingAuditEntry, NOW));
+      expect(Object.hasOwn(o, "why"), JSON.stringify(why)).toBe(false);
+      expect(JSON.stringify(o)).not.toContain("SECRET");
+    }
+  });
+
+  it("why is written only on a standing.excluded line whose state is reviewUnavailable", async () => {
+    for (const state of ["reviewMismatch", "reviewDangerous", "reviewMissing", "alwaysAsk", "unavailable"] as const) {
+      const o = parse(await formatAuditLine(ENV, { event: "standing.excluded", state, why: "timeout" }, NOW));
+      expect(o.state).toBe(state);
+      expect(Object.hasOwn(o, "why"), state).toBe(false);
+    }
+    for (const event of STANDING_AUDIT_EVENTS.filter((e) => e !== "standing.excluded")) {
+      const o = parse(await formatAuditLine(ENV, { event, state: "reviewUnavailable", why: "timeout" }, NOW));
+      expect(Object.hasOwn(o, "why"), event).toBe(false);
+    }
+    // a general line has no why either
+    const g = parse(await formatAuditLine(ENV, { event: "approval.approved", state: "approved", why: "timeout" } as unknown as AuditEntry, NOW));
+    expect(Object.hasOwn(g, "why")).toBe(false);
+  });
+
+  it("review.completed and review.admin-read are audit events, before the device events", () => {
+    expect(REVIEW_AUDIT_EVENTS).toEqual(["review.completed", "review.admin-read"]);
+    for (const e of REVIEW_AUDIT_EVENTS) expect(AUDIT_EVENTS).toContain(e);
+    expect(REVIEW_LINE_RESULTS).toEqual(["matches", "incomplete", "contradicts", "not-reviewed", "out-of-scope"]);
+  });
+
+  it("a review line carries only its fixed fields: tenant, userRef, approvalRef, result, dangerous, why, policyVersion, chainRef", async () => {
+    for (const event of REVIEW_AUDIT_EVENTS) {
+      const ok: ReviewAuditEntry = { event, tenant: "acme", userId: USER_ID, approvalId: APPROVAL_ID, result: "contradicts", dangerous: true, policyVersion: 4, chainHash: "c".repeat(64) };
+      const o = parse(await formatAuditLine(ENV, ok, NOW));
+      expect(o).toEqual({
+        deployment: "approvals-test",
+        event,
+        tenant: "acme",
+        userRef: await ref12(USER_ID),
+        approvalRef: await ref12(APPROVAL_ID),
+        result: "contradicts",
+        dangerous: true,
+        policyVersion: 4,
+        chainRef: await ref12("c".repeat(64)),
+        ts: new Date(NOW).toISOString(),
+      });
+    }
+    for (const result of REVIEW_LINE_RESULTS) expect(parse(await formatAuditLine(ENV, { event: "review.completed", result }, NOW)).result).toBe(result);
+    for (const why of REVIEW_WHY) {
+      const o = parse(await formatAuditLine(ENV, { event: "review.completed", result: "not-reviewed", why }, NOW));
+      expect(o.why).toBe(why);
+    }
+    expect(parse(await formatAuditLine(ENV, { event: "review.completed", result: "matches", dangerous: false }, NOW)).dangerous).toBe(false);
+    // ST1 J1: why only beside a not-reviewed result; with any other result, or none, it is dropped
+    for (const result of ["matches", "incomplete", "contradicts", "out-of-scope", undefined]) {
+      expect(parse(await formatAuditLine(ENV, { event: "review.completed", ...(result !== undefined ? { result } : {}), why: "timeout" } as never, NOW)), String(result)).not.toHaveProperty("why");
+    }
+
+    // at run time: whatever the entry holds, only those fields, each checked
+    const leaky = {
+      event: "review.completed",
+      tenant: "acme",
+      approvalId: APPROVAL_ID,
+      intent: "SECRET-INTENT",
+      description: "SECRET-DESCRIPTION",
+      reasons: [{ code: "x", text: "SECRET-REASON" }],
+      reason: "SECRET-REASON-TEXT",
+      path: "SECRET-PATH",
+      files: ["SECRET-FILE"],
+      model: "SECRET-MODEL",
+      promptVersion: "SECRET-PROMPT",
+      intentDigest: "SECRET-DIGEST",
+      capability: "SECRET-CAPABILITY",
+      caller: "SECRET-CALLER",
+      provider: "SECRET-PROVIDER",
+      sessionRef: "SECRET-SESSION",
+      targetKey: "SECRET-TARGET",
+      state: "SECRET-STATE",
+      code: "SECRET-CODE",
+      standingId: "SECRET-STANDING",
+      email: "secret@example.test",
+      approvalRef: "SECRET-APPROVAL-REF",
+    } as unknown as ReviewAuditEntry;
+    const line = await formatAuditLine({ ...ENV, ALLOW_PII_IN_LOGS: "true" }, leaky, NOW);
+    expect(line).not.toMatch(/SECRET/i);
+    expect(line).not.toContain(APPROVAL_ID);
+    expect(Object.keys(parse(line)).sort()).toEqual(["approvalRef", "deployment", "event", "tenant", "ts"]);
+    const bads: Record<string, unknown>[] = [
+      { result: "SECRET" },
+      { result: "Matches" },
+      { result: "reviewed" },
+      { dangerous: "true" },
+      { dangerous: 1 },
+      { why: "SECRET" },
+      { why: "not-reviewed" },
+      { policyVersion: -1 },
+      { policyVersion: "3" },
+      { tenant: "SECRET tenant" },
+      { userId: 7 },
+      { chainHash: null },
+    ];
+    for (const bad of bads) {
+      const b = parse(await formatAuditLine(ENV, { event: "review.admin-read", ...bad } as unknown as ReviewAuditEntry, NOW));
+      expect(Object.keys(b).sort(), JSON.stringify(bad)).toEqual(["deployment", "event", "ts"]);
+    }
+
+    // type level: no field can carry text
+    const typeOnly = (_e: ReviewAuditEntry): void => undefined;
+    // @ts-expect-error an intent is not a review audit field
+    typeOnly({ event: "review.completed", intent: "deploy" });
+    // @ts-expect-error a description is not a review audit field
+    typeOnly({ event: "review.completed", description: "it deploys" });
+    // @ts-expect-error free text is not a review result
+    typeOnly({ event: "review.completed", result: "anything" });
+    // @ts-expect-error free text is not a why
+    typeOnly({ event: "review.completed", why: "anything" });
+    // @ts-expect-error a general event is not a review event
+    typeOnly({ event: "approval.created" });
+    const standingOnly = (_e: StandingAuditEntry): void => undefined;
+    // @ts-expect-error free text is not a why on a standing line
+    standingOnly({ event: "standing.excluded", state: "reviewUnavailable", why: "anything" });
+  });
+});
+
+describe("audit log line: identity.refused (fixed fields only, G9)", () => {
+  it("carries the tenant slug and a fixed reason code, nothing else", async () => {
+    expect(AUDIT_EVENTS).toContain("identity.refused");
+    for (const code of ["config", "no_token", "malformed", "no_key", "certs_unavailable", "bad_signature", "bad_claims", "expired", "adapter_error", "unspecified"] as const) {
+      const o = parse(await formatAuditLine(ENV, { event: "identity.refused", tenant: "acme", code }, NOW));
+      expect(o, code).toEqual({ deployment: "approvals-test", event: "identity.refused", tenant: "acme", code, ts: new Date(NOW).toISOString() });
+    }
+  });
+
+  it("any other code, a non-slug tenant and every other field are dropped", async () => {
+    const entry = {
+      event: "identity.refused",
+      tenant: "Not A Slug",
+      code: "eyJhbGciOiJSUzI1NiJ9.secret",
+      route: "/r/x",
+      email: "alice@example.test",
+      userId: "uuuuuuuuuuuuuuuuuuuuuu",
+      sessionRef: "0123456789abcdef",
+      refusal: "release_tier_floor",
+      state: "expired",
+      count: 3,
+    } as unknown as AuditEntry;
+    const o = parse(await formatAuditLine({ ...ENV, ALLOW_PII_IN_LOGS: "true" }, entry, NOW));
+    expect(Object.keys(o).sort()).toEqual(["deployment", "event", "ts"]);
+    for (const code of ["unavailable", "invalid_request", "NO_TOKEN", "no_token ", 7, null]) {
+      const c = parse(await formatAuditLine(ENV, { event: "identity.refused", code } as unknown as AuditEntry, NOW));
+      expect(c, String(code)).not.toHaveProperty("code");
+    }
   });
 });

@@ -57,7 +57,7 @@ const CHUNK: usize = 64 * 1024;
 const MAX_ENTRIES: usize = 1_000_000;
 
 /// Configuration overrides (PROTOCOL.md §10.2), passed through `GIT_CONFIG_COUNT`.
-const OVERRIDES: [(&str, &str); 9] = [
+const OVERRIDES: [(&str, &str); 15] = [
     ("core.hooksPath", "/dev/null"),
     ("core.fsmonitor", "false"),
     ("core.untrackedCache", "false"),
@@ -67,6 +67,17 @@ const OVERRIDES: [(&str, &str); 9] = [
     ("index.sparse", "false"),
     ("core.bare", "false"),
     ("protocol.allow", "never"),
+    // By name as well: a repository's own `protocol.<name>.allow` outranks the general setting,
+    // and only a setting of the same name at this (command) level outranks the repository's.
+    // These six are a second layer only: a custom remote helper (`foo::…`, named by the
+    // repository) is refused by `GIT_ALLOW_PROTOCOL=none`, and no lazy fetch is tried at all
+    // under `GIT_NO_LAZY_FETCH=1` (see `Git::command`); those two variables are the control.
+    ("protocol.file.allow", "never"),
+    ("protocol.ext.allow", "never"),
+    ("protocol.ssh.allow", "never"),
+    ("protocol.git.allow", "never"),
+    ("protocol.http.allow", "never"),
+    ("protocol.https.allow", "never"),
 ];
 
 /// Everything the git provider derived (the facts and `digestInput` are what a request carries; the
@@ -801,6 +812,20 @@ mod tests {
     use std::io::Write as _;
     use std::process::Command;
 
+    /// A repository's own `protocol.<name>.allow = always` outranks the general
+    /// `protocol.allow`, so each transport is refused by name as well (P16).
+    #[test]
+    fn every_transport_is_refused_by_name_in_the_overrides() {
+        for name in ["file", "ext", "ssh", "git", "http", "https"] {
+            let key = format!("protocol.{name}.allow");
+            assert!(
+                OVERRIDES.iter().any(|(k, v)| *k == key && *v == "never"),
+                "no override {key}=never"
+            );
+        }
+        assert!(OVERRIDES.contains(&("protocol.allow", "never")));
+    }
+
     fn sh(dir: &Path, prog: &str, args: &[&str]) {
         let ok = Command::new(prog)
             .args(args)
@@ -994,4 +1019,228 @@ mod tests {
         );
         assert_eq!(r.calls, 0);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Repository facts for `pp ssh-sign` (plan SB29, D15)
+
+/// Longest `root` or `origin`, in UTF-8 bytes (PROTOCOL.md §6.4).
+pub const REPO_TEXT_MAX: usize = 1024;
+
+/// Most object ids [`objects_exist`] is asked about at once (a commit has at most 16 parents in a
+/// sign request, plan SB9).
+pub const OBJECTS_MAX: usize = 64;
+
+/// The repository `pp ssh-sign` reports with a signature for namespace `git` (D15). The server
+/// shows it as reported by the device; it is never derived from the signed bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoIdentity {
+    /// The top-level directory: absolute, symlink-free, UTF-8, at most 1024 bytes, no control
+    /// character.
+    pub root: String,
+    /// `remote.origin.url` when set, under the same rules, with the userinfo, query and fragment
+    /// removed from a URL form (`scheme://userinfo@host/path?query#fragment` becomes
+    /// `scheme://host/path`; `scheme:/…`, any letter case, and scheme-relative `//…` too); the scp
+    /// form `user@host:path` is as configured. Any other origin with a `:` before its first `@`
+    /// is not reported (`None`). A token in a remote never leaves the device.
+    pub origin: Option<String>,
+}
+
+/// A `repo.root` or `repo.origin` value: UTF-8, 1 to [`REPO_TEXT_MAX`] bytes, no C0 or C1 control.
+fn repo_text(b: &[u8]) -> Result<String, Reason> {
+    let s = std::str::from_utf8(b).map_err(|_| Reason::GitFailed)?;
+    if s.is_empty() || s.len() > REPO_TEXT_MAX || s.chars().any(char::is_control) {
+        return Err(Reason::GitFailed);
+    }
+    Ok(s.to_owned())
+}
+
+/// The length of `url`'s URL-form prefix, as the contract's `isCleanOrigin` reads it (plan
+/// SB29a): a scheme (`[A-Za-z][A-Za-z0-9+.-]*`, any letter case), `:` and one or more slashes, or
+/// scheme-relative `//` and any slashes after it. `None` when `url` is not in URL form.
+fn url_form_prefix(url: &str) -> Option<usize> {
+    let b = url.as_bytes();
+    let slashes = |from: usize| b[from..].iter().take_while(|&&c| c == b'/').count();
+    if b.starts_with(b"//") {
+        return Some(slashes(0));
+    }
+    let first = b.first()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    let scheme = 1 + b[1..]
+        .iter()
+        .take_while(|&&c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'.' | b'-'))
+        .count();
+    if b.get(scheme) != Some(&b':') {
+        return None;
+    }
+    let n = slashes(scheme + 1);
+    (n > 0).then_some(scheme + 1 + n)
+}
+
+/// The origin `pp` reports for `url`, never carrying userinfo (plan SB29a), and at least as strict
+/// as the contract's `isCleanOrigin`, so nothing it sends is refused for userinfo. In URL form
+/// ([`url_form_prefix`]): the authority ends at the first `/` only, and everything in it through
+/// its last `@` is dropped (`None` when no host follows it); then everything from the first `?` or
+/// `#` is dropped. Any other form
+/// with a `:` before its first `@` (a password-shaped userinfo `user:token@host:path`, or a scheme
+/// with no slash, `https:user:token@host/x`) is `None`: unsure, so not sent. Anything else (the
+/// scp form `user@host:path`, a local path) is as configured.
+fn clean_origin(url: &str) -> Option<String> {
+    let Some(at) = url_form_prefix(url) else {
+        let unsure = url.find('@').is_some_and(|i| url[..i].contains(':'));
+        return (!unsure).then(|| url.to_owned());
+    };
+    let (scheme, rest) = url.split_at(at);
+    let end = rest.find('/').unwrap_or(rest.len());
+    let rest = match rest[..end].rfind('@') {
+        // No host after the userinfo: what follows would read as another authority (its own
+        // userinfo included), so unsure: not sent.
+        Some(i) if i + 1 == end => return None,
+        Some(i) => &rest[i + 1..],
+        None => rest,
+    };
+    let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+    Some(format!("{scheme}{rest}"))
+}
+
+/// The hardened runner for the repository at `root` (the same fixed git path, built environment
+/// and [`OVERRIDES`] as the provider), with `budget` from now.
+fn hardened(root: PathBuf, budget: Duration) -> Result<Git, Reason> {
+    let deadline = Deadline::new(budget);
+    let git = GitProvider::new().resolve().ok_or(Reason::GitNotFound)?;
+    Ok(Git {
+        git,
+        git_dir: root.join(".git"),
+        no_index: no_index_path(Path::new("/"))?,
+        root,
+        deadline,
+    })
+}
+
+/// The top level of the repository that holds `cwd` ([`find_root`]) and its `remote.origin.url`,
+/// within `budget`. Not in a repository, or a value outside [`RepoIdentity`]'s rules, is
+/// `git failed`.
+pub fn repo_identity(cwd: &Path, budget: Duration) -> Result<RepoIdentity, Reason> {
+    let root = find_root(cwd).ok_or(Reason::GitFailed)?;
+    let root_text = repo_text(&os_to_bytes(root.as_os_str()))?;
+    if !root_text.starts_with('/') {
+        return Err(Reason::GitFailed);
+    }
+    let g = hardened(root, budget)?;
+    // A `.git` that git does not take for a repository is refused here.
+    g.run(&["rev-parse", "--git-dir"], None, &[0])?;
+    let (code, out) = g.run(
+        &["config", "-z", "--get", "remote.origin.url"],
+        None,
+        &[0, 1],
+    )?;
+    let origin = match code {
+        0 => clean_origin(&repo_text(
+            out.strip_suffix(&[0]).ok_or(Reason::GitFailed)?,
+        )?),
+        _ if out.is_empty() => None,
+        _ => return Err(Reason::GitFailed),
+    };
+    g.check_deadline()?;
+    Ok(RepoIdentity {
+        root: root_text,
+        origin,
+    })
+}
+
+/// The type of a git object, from `git cat-file --batch-check`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectType {
+    Commit,
+    Tree,
+    Blob,
+    Tag,
+}
+
+impl ObjectType {
+    fn parse(s: &str) -> Option<ObjectType> {
+        match s {
+            "commit" => Some(ObjectType::Commit),
+            "tree" => Some(ObjectType::Tree),
+            "blob" => Some(ObjectType::Blob),
+            "tag" => Some(ObjectType::Tag),
+            _ => None,
+        }
+    }
+}
+
+/// The type of each of `oids` (full lower-case hex ids) in the repository whose top level is
+/// `root`, in order, `None` for an absent one, within `budget`. An id outside the grammar, more
+/// than [`OBJECTS_MAX`] ids, or a `root` that is not a repository's top level is `git failed`.
+/// Nothing is fetched: replace refs, lazy fetches and every transport are off. `pp ssh-sign`
+/// uses it to require a commit's parents to be commits (plan SB29a).
+pub fn object_types(
+    root: &Path,
+    oids: &[&str],
+    budget: Duration,
+) -> Result<Vec<Option<ObjectType>>, Reason> {
+    if oids.len() > OBJECTS_MAX
+        || !oids.iter().all(|id| {
+            HashAlgo::from_hex_len(id.len()).is_some()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    {
+        return Err(Reason::GitFailed);
+    }
+    let canonical = fs::canonicalize(root).map_err(|_| Reason::GitFailed)?;
+    if find_root(&canonical).as_deref() != Some(canonical.as_path()) {
+        return Err(Reason::GitFailed);
+    }
+    let g = hardened(canonical, budget)?;
+    g.run(&["rev-parse", "--git-dir"], None, &[0])?;
+    if oids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut input = Vec::new();
+    for id in oids {
+        input.extend_from_slice(id.as_bytes());
+        input.push(b'\n');
+    }
+    let (_, out) = g.run(&["cat-file", "--batch-check"], Some(input), &[0])?;
+    let body = out.strip_suffix(b"\n").ok_or(Reason::GitFailed)?;
+    let lines: Vec<&[u8]> = body.split(|b| *b == b'\n').collect();
+    if lines.len() != oids.len() {
+        return Err(Reason::GitFailed);
+    }
+    let mut types = Vec::with_capacity(oids.len());
+    for (id, line) in oids.iter().zip(lines) {
+        let rest = line
+            .strip_prefix(id.as_bytes())
+            .and_then(|r| r.strip_prefix(b" "))
+            .ok_or(Reason::GitFailed)?;
+        if rest == b"missing" {
+            types.push(None);
+        } else {
+            // `<type> <size>`
+            let text = std::str::from_utf8(rest).map_err(|_| Reason::GitFailed)?;
+            let mut parts = text.split(' ');
+            let (Some(kind), Some(size), None) = (parts.next(), parts.next(), parts.next()) else {
+                return Err(Reason::GitFailed);
+            };
+            let kind = ObjectType::parse(kind).ok_or(Reason::GitFailed)?;
+            if size.parse::<u64>().is_err() {
+                return Err(Reason::GitFailed);
+            }
+            types.push(Some(kind));
+        }
+    }
+    g.check_deadline()?;
+    Ok(types)
+}
+
+/// Whether every one of `oids` (full lower-case hex ids) is an object of the repository whose top
+/// level is `root`, within `budget`: [`object_types`] with no `None`. No ids is `true`.
+pub fn objects_exist(root: &Path, oids: &[&str], budget: Duration) -> Result<bool, Reason> {
+    Ok(object_types(root, oids, budget)?
+        .iter()
+        .all(Option::is_some))
 }

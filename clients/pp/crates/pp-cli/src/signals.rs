@@ -44,8 +44,7 @@ impl Signals {
         WATCHED.iter().position(|s| *s == sig)
     }
 
-    /// Marks `sig` pending (tests).
-    #[cfg(test)]
+    /// Marks `sig` pending (tests, and `pp ssh-agent` when a requester hangs up while waiting).
     pub fn raise_flag(&self, sig: i32) {
         if let Some(i) = Self::index(sig) {
             self.flags[i].store(true, Ordering::SeqCst);

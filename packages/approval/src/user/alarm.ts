@@ -6,11 +6,13 @@
  * nothing depends on it firing: expiry is also checked on every read and
  * decision, and the outbox is also flushed after every transition.
  *
- * Steps, each isolated so one failure never stops the others: expire due
+ * Steps, each isolated so one failure never stops the others: complete
+ * script reviews past their deadline as `timeout` (SR-D15), expire due
  * approvals (waking waiters), expire due standing approvals and revoke those
  * of an expired device, send the standing digest when one is due (Card H),
  * forward the audit outbox (Q17), tidy grants,
- * nonces, approvals, history, limit counters and standing approvals; then
+ * nonces, approvals, history, limit counters and standing approvals, purge
+ * review text and contents 30 days on (SR-D20, one batch per run); then
  * reschedule. Each
  * module is imported as a namespace because they share `tidy` and
  * `nextDeadline` names.
@@ -24,6 +26,8 @@ import * as limits from "./limits";
 import * as nonces from "./nonces";
 import * as standing from "./standing";
 import * as standingNotify from "./standing-notify";
+import { nextReviewDeadline, purgeReviewContent } from "./review-store";
+import { sweepDueReviews } from "./review-runner";
 import type { UserState } from "./state";
 
 /** When rescheduling itself fails, try again after this long. */
@@ -56,6 +60,22 @@ function safe(fn: () => number | null): number | null {
   }
 }
 
+/**
+ * The earliest time the review purge has work (SR-D20, SR-D39): the first
+ * unpurged row's `contentExpiresAt` whose approval is not pending (a pending
+ * one is never purged, so it sets no deadline). While a batch was full the
+ * next row is already due, so the alarm comes back at once (re-armed).
+ */
+function nextPurgeDeadline(sql: SqlStorage): number | null {
+  return sql
+    .exec<{ d: number | null }>(
+      `SELECT MIN(r.contentExpiresAt) AS d FROM review r
+        WHERE r.purgedAt IS NULL
+          AND NOT EXISTS (SELECT 1 FROM approval a WHERE a.approvalId = r.approvalId AND a.state = 'pending')`,
+    )
+    .one().d;
+}
+
 /** The earliest deadline across this object's stores (a store that fails to answer is skipped), or null. */
 export function nextUserDeadline(state: UserState): number | null {
   const { storage } = state;
@@ -69,6 +89,9 @@ export function nextUserDeadline(state: UserState): number | null {
     safe(() => standing.nextDeadline(state)),
     // only while a digest-level standing use is waiting (Card H): no digest, no deadline
     safe(() => standingNotify.nextDigestDeadline(sql)),
+    // script review: a review past its deadline completes as timeout (SR-D15); the 30-day purge (SR-D20)
+    safe(() => nextReviewDeadline(sql)),
+    safe(() => nextPurgeDeadline(sql)),
     safe(() => (history.outboxCount(sql) > 0 ? state.now() + history.OUTBOX_RETRY_MS : null)),
   ].filter((x): x is number => x !== null);
   return all.length === 0 ? null : Math.min(...all);
@@ -101,6 +124,8 @@ export async function runUserAlarm(state: UserState, deps: approvals.ServiceDeps
   const { storage } = state;
   const sql = storage.sql;
   const steps: (() => unknown)[] = [
+    // reviews past their deadline complete as timeout first, so a held approval falls back to a person (SR-D15)
+    () => sweepDueReviews(state, deps),
     () => approvals.expireDue(state, deps),
     // standing approvals whose notAfter passed, and the rows of an expired device (plan 2026-12-08 §4.6, SA-R10)
     () => standing.expireDue(state, deps),
@@ -109,10 +134,17 @@ export async function runUserAlarm(state: UserState, deps: approvals.ServiceDeps
     () => history.flushOutbox(state, deps.auditPort),
     () => grants.tidy(storage, state.now()),
     () => nonces.tidy(sql, state.now()),
+    // git signing messages 30 days after their approval ended (SR-D35): their own step, so a retention config
+    // failure (which throws below before tidy runs) never keeps them
+    () => approvals.purgeSignMessages(sql, state.now()),
     // a retention config failure throws here: nothing is deleted, no default is used
-    () => approvals.tidy(sql, state.now(), approvalRetentionMs(state.env)),
+    // one transaction: an approval row and its review rows go together (SR-D52)
+    () => storage.transactionSync(() => approvals.tidy(sql, state.now(), approvalRetentionMs(state.env))),
     // stored device bindings (argv, cwd, refs) of approvals that ended, aged out or were tidied (P4B-09)
     () => sweepDeviceBindings(sql, state.now()),
+    // review contents and texts 30 days on, after expiry (a pending approval is never purged), one batch per run:
+    // a full batch leaves the next row due, so the reschedule below comes back at once (SR-D39)
+    () => storage.transactionSync(() => purgeReviewContent(sql, state.now())),
     () => history.tidy(storage, state.now()),
     () => limits.tidy(storage, state.now()),
     () => standing.tidy(storage, state.now()),

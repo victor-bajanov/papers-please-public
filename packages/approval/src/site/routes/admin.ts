@@ -13,6 +13,13 @@
  *                       read with `redactForAdmin` and rendered from an
  *                       allow-list of columns (no display snapshot, no
  *                       request free text: Q16, I12)
+ *   GET /admin/review?user=<userId>&ref=<approvalRef>
+ *                       card ADM (SR-D22, SR-D48): the confirm page for
+ *                       reading a flagged review, only while the tenant
+ *                       policy's `audit.adminCanReadReview` is on (else the
+ *                       fixed 404). It reads nothing, writes nothing and
+ *                       pushes nothing; its button runs the `review-read`
+ *                       action below.
  *
  * Actions, each `POST /admin/<action>/begin` then `/finish` through the
  * admin gate (`admin-assert.ts`: CSRF, role, fresh assertion bound to the
@@ -29,11 +36,19 @@
  *   grant-revoke    { grantId }                (found by fan-out; any user of this tenant)
  *   standing-revoke-all { userId }             (every standing approval of that user, S5;
  *                                              there is no admin action that creates one)
+ *   review-read     { userId, approvalRef }    (card ADM, SR-D22, SR-D48: policy
+ *                                              `audit.adminCanReadReview`, else 404; the
+ *                                              intent, description and reasons of a flagged
+ *                                              review as JSON, never a file, path or remote
+ *                                              target; one `review.admin-read` chain row with
+ *                                              the admin actor and one `review-read` push,
+ *                                              both in the user's object)
  *
  * A `userId` in an action body is only ever used after the tenant's own
  * directory returned that row (G1): the router's `forUser` is called with the
  * directory's value. An unknown id is 404 (G6). No admin route returns an
- * approval's display, action sentence or reason (I12).
+ * approval's display, action sentence or reason (I12), except
+ * `/admin/review`'s intent of a flagged review, by tenant policy (SR-D22).
  */
 import type { DirectoryRole } from "@papers-please/contract";
 import { auditLine } from "../../audit/log-line";
@@ -43,6 +58,7 @@ import { isStale, type DirectoryRow, type DirectoryRpc } from "../../tenant/dire
 import { DEFAULT_POLICY, type PolicyRpc, type PolicyVersion, type TenantPolicy } from "../../tenant/policy";
 import type { TicketsRpc } from "../../tenant/tickets";
 import type { AdminServiceRpc } from "../../user/admin-service";
+import { adminReviewConfirmResponse } from "../pages/admin-page";
 import type { ApproveServiceRpc } from "../../user/approve-service";
 import { deprovisionUser, type DeprovisionRpc } from "../../user/deprovision-service";
 import type { GrantRow, GrantsRpc } from "../../user/grants";
@@ -61,7 +77,7 @@ import { approverRefOf } from "../../user/approver-ref";
 /** What an action does to another user's object; the router builds it for a userId the directory returned. */
 export type AdminOtherUser = Pick<GrantsRpc, "listGrants" | "revokeGrant"> &
   DeprovisionRpc &
-  Pick<AdminServiceRpc, "sendRecoveryNotice"> &
+  Pick<AdminServiceRpc, "sendRecoveryNotice" | "readReviewForAdmin"> &
   Pick<ApproveServiceRpc, "notifySuspension"> &
   Pick<StandingRpc, "revokeAllStanding">;
 export type AdminUser = Omit<AdminSelf, "forUser"> & { forUser(userId: string): AdminOtherUser };
@@ -146,10 +162,10 @@ function afterParam(url: URL): number {
   return Number.isSafeInteger(n) ? n : 0;
 }
 
-/** Only the columns Q16 allows, whatever the store returns. */
+/** Only the columns Q16 allows, whatever the store returns; `unmasked` is a plain boolean (SEC L1). */
 function redacted(r: AuditRow): AuditRow {
-  const { displaySnapshot: _s, reason: _r, ...rest } = r;
-  return rest;
+  const { displaySnapshot: _s, reason: _r, unmasked, ...rest } = r;
+  return { ...rest, unmasked: unmasked === true };
 }
 
 /** GET /admin/audit */
@@ -161,7 +177,39 @@ export const adminAuditPage: SiteHandler<AdminUser, AdminTenant> = async (_req, 
     issueCsrfFor(ctx, ADMIN_CSRF_PURPOSE),
   ]);
   const emails = new Map(users.map((u) => [u.userId, u.email]));
-  return adminAuditResponse({ csrf, rows: page.rows.map(redacted), next: page.next, emails });
+  const reviewLinks = await adminCanReadReview(ctx);
+  return adminAuditResponse({ csrf, rows: page.rows.map(redacted), next: page.next, emails, reviewLinks });
+};
+
+const APPROVAL_REF = /^[0-9a-f]{12}$/;
+
+/** The one value of `name` in the query, or null when it is absent or repeated. */
+function single(url: URL, name: string): string | null {
+  const all = url.searchParams.getAll(name);
+  return all.length === 1 ? all[0]! : null;
+}
+
+/** The review-read policy: on only when the stored policy validates and says so (an unreadable policy is off). */
+async function adminCanReadReview(ctx: Ctx): Promise<boolean> {
+  return (await policyOrNull(ctx))?.audit.adminCanReadReview === true;
+}
+
+/**
+ * GET /admin/review?user=<userId>&ref=<approvalRef> (card ADM, SR-D48): the
+ * confirm page only. Reading is the `review-read` admin action (fresh
+ * passkey assertion bound to `{ userId, approvalRef }`), so this GET never
+ * addresses the user's object: a reload, prefetch or cross-site link does
+ * nothing.
+ */
+export const adminReviewPage: SiteHandler<AdminUser, AdminTenant> = async (_req, ctx) => {
+  // the existing guard first: nothing below runs for anyone else
+  if ((await currentAdmin(ctx)) === null) return statusPage(403);
+  if (!(await adminCanReadReview(ctx))) return statusPage(404);
+  const ref = single(ctx.url, "ref");
+  if (ref === null || !APPROVAL_REF.test(ref)) return statusPage(404);
+  const user = await directoryUser(ctx, single(ctx.url, "user"));
+  if (user === null) return statusPage(404);
+  return adminReviewConfirmResponse({ csrf: await issueCsrfFor(ctx, ADMIN_CSRF_PURPOSE), email: user.email, userId: user.userId, approvalRef: ref });
 };
 
 // ---------------------------------------------------------------------------
@@ -296,6 +344,36 @@ const ACTIONS: Record<string, Action> = {
     }
     return jsonResponse(200, { ok: true, revoked });
   },
+
+  // card ADM (SR-D22, SR-D48): reached only after adminFinish (CSRF, origin, role before and after, a fresh assertion
+  // bound to this exact body); then the policy, the ref and the directory, and only then the user's object
+  "review-read": async (ctx, _admin, body) => {
+    if (!(await adminCanReadReview(ctx))) return notFound();
+    const approvalRef = body.approvalRef;
+    if (typeof approvalRef !== "string" || !APPROVAL_REF.test(approvalRef)) return notFound();
+    const user = await directoryUser(ctx, body.userId);
+    if (user === null) return notFound();
+    let read;
+    try {
+      read = await ctx.user.forUser(user.userId).readReviewForAdmin({ approvalRef, host: ctx.tenant.host, actor: actorOf(ctx.identity) });
+    } catch {
+      // nothing is answered; the user's object committed no row without the read
+      return jsonError(503, "unavailable");
+    }
+    switch (read.kind) {
+      case "read": {
+        const { intent, description, reasons, result, dangerous, notified } = read;
+        // whether any push service accepted the notice, not how many devices the user has (sec-ADM R2-1)
+        return jsonResponse(200, { ok: true, review: { intent, description, reasons, result, dangerous }, notified: notified > 0 });
+      }
+      case "purged":
+        return jsonResponse(200, { ok: true, purged: true });
+      case "not-flagged":
+        return jsonError(403, "not_flagged");
+      default:
+        return notFound();
+    }
+  },
 };
 
 async function issue(ctx: Ctx, admin: DirectoryRow, body: Record<string, unknown>, kind: "enrol" | "recover"): Promise<Response> {
@@ -341,6 +419,7 @@ export const ADMIN_ROUTES: Route<AdminUser, AdminTenant>[] = [
   { method: "GET", path: "/admin/grants", access: "authenticated", handler: adminGrantsPage },
   { method: "GET", path: "/admin/policy", access: "authenticated", handler: adminPolicyPage },
   { method: "GET", path: "/admin/audit", access: "authenticated", handler: adminAuditPage },
+  { method: "GET", path: "/admin/review", access: "authenticated", handler: adminReviewPage },
   ...ADMIN_ACTION_NAMES.flatMap((a): Route<AdminUser, AdminTenant>[] => [
     { method: "POST", path: `/admin/${a}/begin`, access: "authenticated", handler: beginHandler(a) },
     { method: "POST", path: `/admin/${a}/finish`, access: "authenticated", handler: finishHandler(a) },

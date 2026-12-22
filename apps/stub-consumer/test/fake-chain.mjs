@@ -36,7 +36,7 @@ const DEFAULTS = {
   "approvals.getApproval": { status: "pending", expiresAt: "2026-11-23T00:02:00.000Z" },
   "approvals.redeemGrant": { ok: false },
   "approvals.checkGrant": { ok: false },
-  "vault.hello": { contract: 2, minContract: 1, features: [] },
+  "vault.hello": { contract: 3, minContract: 1, features: [] },
   "vault.listEntries": { entries: [DEV_ENTRY] },
   "vault.release": { ok: false, code: "no_grant" },
 };

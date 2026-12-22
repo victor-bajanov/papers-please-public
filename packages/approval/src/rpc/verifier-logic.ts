@@ -21,15 +21,40 @@
  *     must be the one the vault's scope entry pins (P3-14, plan item 106;
  *     a relinked principal is refused here, before any user object is
  *     addressed, so nothing is marked);
- *  6. the user object's `verifyForRelease`, with the verifier deployment
- *     from props, the target as its key, `(ref, version)` as `releaseRef` and
- *     the pin, which the user object checks again against its own user.
+ *  6. the tenant's current policy, read after step 5 on every verify, so a
+ *     policy change takes effect on the next one (RS20): its
+ *     `limits.liveReleasedHostsPerSession` is the live-hosts cap. A read that
+ *     fails, or a cap that is not an integer in 1..`LIVE_HOSTS_MAX`, is a fault
+ *     (`unavailable`) and no user object is addressed;
+ *  7. the user object's `verifyForRelease`, with the verifier deployment
+ *     from props, the target as its key, `(ref, version)` as `releaseRef`, the
+ *     pin, which the user object checks again against its own user, and the
+ *     cap (`liveHostsCap`, RS18).
  *
- * Every refusal in steps 2–6 is exactly `{ ok: false }` (G6) and writes one
+ * `verifySiteRelease` (papers-please #70, RS17) runs the same steps for a
+ * site release set. Step 3 differs: the target must be `{ kind: "site",
+ * value: <site> }` and `entries` a list of `{ host, ref, version? }` read as
+ * own data properties (no other key), which `siteReleaseSetRefOf` accepts:
+ * 2..16 hosts under the site by the suffix rule, in strict byte order, so a
+ * reordered or out-of-site set is refused here, before any object is
+ * addressed. The site's target key (`targetKey`) and the set ref then go to
+ * the same user object method as `targetKey` and `releaseRef`, with the set's
+ * hosts as `siteHosts`: the user object counts the grant as those hosts
+ * under the cap and throws `unavailable` (a fault) when the grant's stored
+ * host list cannot be read or is not those hosts (SEC-PP finding 2); a set ref has
+ * its own domain label, so a single release can never match a set grant nor a
+ * set a single grant. Site membership by the public-suffix list was checked
+ * at create (RS5) and is bound into the set ref.
+ *
+ * Every refusal in steps 2–7 is exactly `{ ok: false }` (G6) and writes one
  * `verifier.refused` line whose `code` says which step refused it; the line
- * carries names and digests only (no principal, ref, version or target
- * value, G9). A fault in an object (a throw) is `unavailable`, never a
- * partial answer (V4).
+ * carries names and digests only (no principal, ref, version, host or target
+ * value, G9). The one exception is the live-hosts cap (RS26, RS28): the user
+ * object's `{ ok: false, code: "too_many_live_hosts", retryAfterSeconds }`
+ * (a whole number of seconds, at least 1; the vault clamps it to 3600) is
+ * answered as exactly those three members, and its line's code is
+ * `live_hosts`. A fault in an object (a throw) is `unavailable`, never a
+ * partial answer (V4). The device path never reads the cap (invariant 7).
  *
  * The caller's `requestDigest` covering `ref` and `version` is the caller's
  * obligation (§4.5); this Worker checks equality of `releaseRef` only. What
@@ -72,7 +97,10 @@
  * B7), except `policy`, for which the owner's object wrote `device.refused`.
  *
  * `checkDeviceRequest` (vault-backend VB-23, plan §15 "C6 order", R18): the
- * read-only pre-check the vault asks before it waits for its container. It
+ * read-only pre-check the vault asks before it waits for its container,
+ * for either forwarded target (pp ssh-agent SB22): `/device/v1/release` with
+ * its 65 536-byte cap, or `/device/v1/sign` with `SIGN_REQUEST_MAX` (SB8);
+ * the signature covers the path, so a request passes only on its own. It
  * runs steps 1–4 above and the two reads that open step 5 (the tenant's
  * policy and the owner's `approverRef`) through the same code
  * (`checkDevice`), after the same props check, and stops where step 5 would
@@ -87,6 +115,10 @@
  * PROTOCOL §9.3), the owner's device row (its revocation when the tenant
  * index was not updated, its assurance level and allow-list), the approval
  * and its grant.
+ *
+ * `verifyDeviceSign` (pp ssh-agent SB21, SB22; card D13, D14) is built
+ * apart, by `createDeviceSignVerifier` (see there): the same steps 1–4 with
+ * the target `/device/v1/sign` only, then the owner's `deviceSign`.
  *
  * `noteEntryLabels` (approval redesign card C, §2.1 #2): after a successful
  * device release the vault reports each released entry's vault entry title.
@@ -114,20 +146,34 @@ import {
   isCanonicalAuthority,
   isDeviceId,
   isP256Point,
+  isSshSignAlgorithm,
   LIMITS,
+  readSignRequest,
   REQUEST_MAX,
+  SIGN_REQUEST_MAX,
+  signRequestDigestHex,
   verifyDeviceRequest,
   type CheckDeviceRequestResult,
   type DeviceReleaseEntry,
   type DeviceRequestError,
   type TenantConfig,
   type GrantVerifierApi,
+  type GrantVerifierSignApi,
   type NoteEntryLabelsArgs,
   type NoteEntryLabelsResult,
+  type NoteSignKeyLabelArgs,
+  type NoteSignKeyLabelResult,
   type VerifyDeviceReleaseArgs,
   type VerifyDeviceReleaseResult,
   type VerifyForReleaseArgs,
   type VerifyForReleaseResult,
+  type VerifySiteReleaseArgs,
+  type SignRequest,
+  type VerifyDeviceSignResult,
+  SITE_TARGET_KIND,
+  siteReleaseSetRefOf,
+  type SiteReleaseEntry,
+  RELEASE_SET_LIMITS,
 } from "@papers-please/contract";
 import { auditLine, type AuditEntry, type DeviceAuditEntry, type VerifierRefusalCode } from "../audit/log-line";
 import { serverKeyFor } from "../config/device-keys";
@@ -137,25 +183,35 @@ import { tenantByHost } from "../config/tenants";
 import { checkVerifierProps, type CheckedVerifier } from "../config/verifiers";
 import { clientKeyOf, limitKey } from "../site/rate-limit";
 import type { DeviceDirectoryRpc } from "../tenant/device-directory";
-import type { PolicyRpc, TenantPolicy } from "../tenant/policy";
+import { liveHostsCapOf, type PolicyRpc, type TenantPolicy } from "../tenant/policy";
 import type { DeviceServiceRpc } from "../user/device-service";
+import type { SignServiceRpc } from "../user/sign-service";
+import { strictJsonObject } from "../device/strict-body";
 import { targetKey, validateTarget } from "../display/target";
 import type { Env } from "../env";
 import { isDeploymentName, isTenantSlug } from "../naming";
 import { activeUser, type DirectoryRpc } from "../tenant/directory";
 import { approverRefOf } from "../user/approver-ref";
-import { checkEntryLabels } from "../user/entry-labels";
+import { checkEntryLabels, isUsableLabel } from "../user/entry-labels";
 import { releaseRefOf, type ReleaseRpc, type VerifyReleaseInput } from "../user/release";
 import { isRefusal, refusal, type ErrorCode } from "../util/errors";
 import { isPlainRecord } from "../util/record";
 import { isId } from "../util/ids";
-import { field, isRecord, SESSION_REF, text, validateRelease } from "./validate-request";
+import { field, isRecord, RELEASE_ENTRY_KEYS, SESSION_REF, text, validateRelease } from "./validate-request";
 
-/** The methods (E5 for the verifier): exactly the contract interface's. */
-export const GRANT_VERIFIER_API_METHODS = ["verifyForRelease", "verifyDeviceRelease", "checkDeviceRequest", "noteEntryLabels"] as const satisfies readonly (keyof GrantVerifierApi)[];
+/** The methods (E5 for the verifier): exactly the two contract interfaces' (SB21), served by one entrypoint. */
+export const GRANT_VERIFIER_API_METHODS = [
+  "verifyForRelease",
+  "verifyDeviceRelease",
+  "checkDeviceRequest",
+  "noteEntryLabels",
+  "verifySiteRelease",
+  "verifyDeviceSign",
+  "noteSignKeyLabel",
+] as const satisfies readonly (keyof (GrantVerifierApi & GrantVerifierSignApi))[];
 
-/** The tenant object methods a verify may reach: the principal lookup only. */
-export type VerifierTenantPort = Pick<DirectoryRpc, "resolvePrincipal">;
+/** The tenant object methods a verify may reach: the principal lookup and the current policy (the live-hosts cap, RS20). */
+export type VerifierTenantPort = Pick<DirectoryRpc, "resolvePrincipal"> & Pick<PolicyRpc, "currentPolicy">;
 
 /** The user object methods a verify may reach: `verifyForRelease` only. */
 export type VerifierUserPort = Pick<ReleaseRpc, "verifyForRelease">;
@@ -184,6 +240,15 @@ export interface VerifierDeps {
 /** What `checkDeviceRequest` may use (VB-23): the tenant's object for the key lookup and the policy, and no user object port. */
 export type DeviceCheckDeps = Pick<VerifierDeps, "env" | "deviceTenantDo" | "tenantOfHost" | "now">;
 
+/** The user object methods a device sign may reach: `deviceSign` (SB22), and `noteSignKeyLabel` after one (ssh key title). */
+export type VerifierDeviceSignUserPort = Pick<SignServiceRpc, "deviceSign" | "noteSignKeyLabel">;
+
+/** What `verifyDeviceSign` may use: the pre-check's ports and the owner's `deviceSign`, and no release or verify port (D14). */
+export interface DeviceSignDeps extends DeviceCheckDeps {
+  /** The device owner's object; `userId` is from the tenant's device index only. */
+  signUserDo(tenant: string, userId: string): VerifierDeviceSignUserPort;
+}
+
 /** `deps` without its user object ports, so a pre-check cannot reach the owner even at run time. */
 function checkDepsOf(deps: DeviceCheckDeps): DeviceCheckDeps {
   const d: DeviceCheckDeps = { env: deps.env, deviceTenantDo: deps.deviceTenantDo, now: deps.now };
@@ -192,14 +257,17 @@ function checkDepsOf(deps: DeviceCheckDeps): DeviceCheckDeps {
 }
 
 
-/** A refusal at one of steps 2–6, with the step's code for the log line. */
+/** A refusal at one of steps 2–7, with the step's code for the log line; `answer` is the coded cap refusal (RS26). */
 class Refused {
   constructor(
     readonly code: VerifierRefusalCode,
     readonly consumer?: string,
     readonly grantId?: string,
+    readonly answer?: CapRefusal,
   ) {}
 }
+
+type CapRefusal = Extract<VerifyForReleaseResult, { code: "too_many_live_hosts" }>;
 
 /**
  * Runs the arrival checks of `fn` (`validate-request.ts`), turning their
@@ -225,45 +293,96 @@ interface Checked {
   targetKey: string;
   releaseRef: string;
   approverRef: string;
+  /** A site verify only: the set's hosts, in entry order, which the set ref binds (SEC-PP finding 2). */
+  siteHosts?: string[];
 }
 
-/** Step 3: a fresh copy of the known fields, or `Refused("invalid")`. */
+/** The binding fields both verifies share (step 3); throws `invalid_request` or `Refused("invalid")`. */
+function bindingOf(o: object): Omit<Checked, "tenant" | "targetKey" | "releaseRef"> {
+  const deployment = field(o, "deployment");
+  if (!isDeploymentName(deployment)) throw new Refused("invalid");
+  const principal = text(field(o, "principal"), LIMITS.principal);
+  const sessionRef = field(o, "sessionRef");
+  if (typeof sessionRef !== "string" || !SESSION_REF.test(sessionRef)) throw new Refused("invalid");
+  const grantId = field(o, "grantId");
+  if (!isId(grantId)) throw new Refused("invalid");
+  const capability = text(field(o, "capability"), LIMITS.capability);
+  const approverRef = field(o, "approverRef");
+  if (typeof approverRef !== "string" || !isApproverRef(approverRef)) throw new Refused("invalid");
+  return { deployment, principal, sessionRef, grantId, capability, approverRef };
+}
+
+/** Step 3 of `verifyForRelease`: a fresh copy of the known fields, or `Refused("invalid")`. */
 async function validateArgs(o: object, tenant: string): Promise<Checked> {
   const a = checkedAs("invalid", () => {
-    const deployment = field(o, "deployment");
-    if (!isDeploymentName(deployment)) throw new Refused("invalid");
-    const principal = text(field(o, "principal"), LIMITS.principal);
-    const sessionRef = field(o, "sessionRef");
-    if (typeof sessionRef !== "string" || !SESSION_REF.test(sessionRef)) throw new Refused("invalid");
-    const grantId = field(o, "grantId");
-    if (!isId(grantId)) throw new Refused("invalid");
-    const capability = text(field(o, "capability"), LIMITS.capability);
+    const binding = bindingOf(o);
     const ref = field(o, "ref");
     const version = field(o, "version");
-    const approverRef = field(o, "approverRef");
-    if (typeof approverRef !== "string" || !isApproverRef(approverRef)) throw new Refused("invalid");
     const release = validateRelease(version === undefined ? { ref } : { ref, version });
     const target = validateTarget(field(o, "target"));
-    return { deployment, principal, sessionRef, grantId, capability, approverRef, release, target };
+    return { binding, release, target };
   });
   const [tk, releaseRef] = await Promise.all([targetKey(a.target), releaseRefOf(a.release.ref, a.release.version)]);
-  return {
-    tenant,
-    deployment: a.deployment,
-    principal: a.principal,
-    sessionRef: a.sessionRef,
-    grantId: a.grantId,
-    capability: a.capability,
-    targetKey: tk,
-    releaseRef,
-    approverRef: a.approverRef,
-  };
+  return { tenant, ...a.binding, targetKey: tk, releaseRef };
 }
 
-/** The user object's answer rebuilt with the contract's fields only; anything else is null. */
-function okResult(r: unknown): VerifyForReleaseResult | null {
+const SITE_TARGET_KEYS: ReadonlySet<string> = new Set(["kind", "value"]);
+
+/** One set entry as a fresh plain object: exactly `host`, `ref` and an optional `version`, own data properties only. */
+function siteEntryOf(raw: unknown): SiteReleaseEntry {
+  if (!isPlainRecord(raw) || !closed(raw, RELEASE_ENTRY_KEYS)) throw new Refused("invalid");
+  const host = field(raw, "host");
+  const ref = field(raw, "ref");
+  if (typeof host !== "string" || typeof ref !== "string") throw new Refused("invalid");
+  // an own `version: undefined` is refused, never read as absent (contract RS4)
+  if (!Object.hasOwn(raw, "version")) return { host, ref };
+  const version = field(raw, "version");
+  if (typeof version !== "string") throw new Refused("invalid");
+  return { host, ref, version };
+}
+
+/**
+ * Step 3 of `verifySiteRelease` (RS17): the shared binding fields, the site target and the entries, copied, then the
+ * site's target key and the set ref. `siteReleaseSetRefOf` refuses a set outside RS4 (count, hosts normalised and
+ * under the site, strict order, ref and version grammar), all before any object is addressed.
+ */
+async function validateSiteArgs(o: object, tenant: string): Promise<Checked> {
+  const a = checkedAs("invalid", () => {
+    const binding = bindingOf(o);
+    const rawTarget = field(o, "target");
+    if (!isPlainRecord(rawTarget) || !closed(rawTarget, SITE_TARGET_KEYS)) throw new Refused("invalid");
+    const target = validateTarget({ kind: field(rawTarget, "kind"), value: field(rawTarget, "value") });
+    if (target.kind !== SITE_TARGET_KIND) throw new Refused("invalid");
+    const rawEntries = field(o, "entries");
+    if (!Array.isArray(rawEntries)) throw new Refused("invalid");
+    // the length before the copy, so a huge sparse array is never walked
+    const length = (rawEntries as unknown[]).length;
+    if (length < RELEASE_SET_LIMITS.minEntries || length > RELEASE_SET_LIMITS.maxEntries) throw new Refused("invalid");
+    const entries: SiteReleaseEntry[] = [];
+    for (let i = 0; i < length; i++) entries.push(siteEntryOf(field(rawEntries, String(i))));
+    return { binding, target, entries };
+  });
+  let releaseRef: string;
+  try {
+    releaseRef = await siteReleaseSetRefOf(a.target.value, a.entries);
+  } catch {
+    throw new Refused("invalid");
+  }
+  return { tenant, ...a.binding, targetKey: await targetKey(a.target), releaseRef, siteHosts: a.entries.map((e) => e.host) };
+}
+
+/**
+ * The user object's answer rebuilt with the contract's fields only: a success, or the cap refusal with a whole
+ * retry-after of at least 1 s (RS26); anything else is null.
+ */
+function okResult(r: unknown): Extract<VerifyForReleaseResult, { ok: true }> | CapRefusal | null {
   if (!isRecord(r)) return null;
   const o = r as Record<string, unknown>;
+  if (o.ok === false && o.code === "too_many_live_hosts") {
+    const { retryAfterSeconds } = o;
+    if (typeof retryAfterSeconds !== "number" || !Number.isSafeInteger(retryAfterSeconds) || retryAfterSeconds < 1) return null;
+    return { ok: false, code: "too_many_live_hosts", retryAfterSeconds };
+  }
   if (o.ok !== true) return null;
   const { leaseSeconds, expiresAt } = o;
   if (typeof leaseSeconds !== "number" || !Number.isSafeInteger(leaseSeconds) || leaseSeconds < 0) return null;
@@ -286,8 +405,20 @@ function claimedDeployment(props: unknown): Pick<AuditEntry, "verifier"> {
 // ---------------------------------------------------------------------------
 // verifyDeviceRelease
 
-/** The one target the vault forwards (PROTOCOL §13.1, §13.8). */
+/** The targets the vault forwards (PROTOCOL §13.1, §13.8; plan SB7). */
 const RELEASE_PATH = "/device/v1/release";
+const SIGN_PATH = "/device/v1/sign";
+
+/** A forwarded target: its exact path, its body cap in bytes and the longest base64url text of that cap (SB8, SB22). */
+interface DeviceTarget {
+  readonly path: string;
+  readonly max: number;
+  readonly textMax: number;
+}
+
+const targetOf = (path: string, max: number): DeviceTarget => Object.freeze({ path, max, textMax: Math.ceil((max * 4) / 3) });
+const RELEASE_TARGET = targetOf(RELEASE_PATH, REQUEST_MAX);
+const SIGN_TARGET = targetOf(SIGN_PATH, SIGN_REQUEST_MAX);
 /**
  * A client address as the vault forwards one (`CF-Connecting-IP`, or `unknown`): 1 to 64 printable
  * ASCII characters, so it is a valid header value and no runtime warning can quote it.
@@ -296,8 +427,6 @@ const CLIENT_ADDRESS = /^[\x21-\x7e]{1,64}$/;
 
 /** Configured tenant hosts already reported as non-canonical in this isolate (D14: one `config.invalid` line). */
 const reportedHosts = new Set<string>();
-/** The longest base64url text of `REQUEST_MAX` bytes; anything longer is too large without decoding it. */
-const BODY_TEXT_MAX = Math.ceil((REQUEST_MAX * 4) / 3);
 const DIGEST_HEX = /^[0-9a-f]{64}$/;
 
 type DeviceAnswer = VerifyDeviceReleaseResult;
@@ -444,6 +573,8 @@ interface DeviceChecked {
   userId: string;
   verified: { keyid: string; nonce: string; created: number };
   bodyText: string;
+  /** The decoded body bytes (the vault's exact bytes). */
+  body: Uint8Array;
   policy: TenantPolicy;
   approverRef: string;
 }
@@ -468,7 +599,7 @@ async function identifyVerifier(props: unknown, deps: Pick<VerifierDeps, "env" |
  * drift. It takes no user object port. Faults throw; the caller answers them
  * `unavailable`.
  */
-async function checkDevice(deps: DeviceCheckDeps, verifier: CheckedVerifier, raw: unknown, refs: DeviceLineRefs): Promise<DeviceRefusal | DeviceChecked> {
+async function checkDevice(deps: DeviceCheckDeps, verifier: CheckedVerifier, raw: unknown, refs: DeviceLineRefs, targets: readonly DeviceTarget[]): Promise<DeviceRefusal | DeviceChecked> {
   const { env } = deps;
   // 1. the tenant of host, served by this verifier and serving pp, on a canonical host (D14)
   if (!isRecord(raw)) return { ok: false, code: "no_grant" };
@@ -486,16 +617,18 @@ async function checkDevice(deps: DeviceCheckDeps, verifier: CheckedVerifier, raw
     return http(404);
   }
 
-  // 2. the exact target, method, query, body and headers (PROTOCOL §13.1, §13.9; D48)
-  if (arg(raw, "rawPath") !== RELEASE_PATH) return http(404);
+  // 2. the exact target (one of `targets`), method, query, body under that target's cap, and headers (PROTOCOL §13.1, §13.9; D48; SB8, SB22)
+  const rawPath = arg(raw, "rawPath");
+  const target = targets.find((t) => t.path === rawPath);
+  if (target === undefined) return http(404);
   if (arg(raw, "method") !== "POST") return http(405);
   if (arg(raw, "query") !== "") return http(400);
   const bodyText = arg(raw, "body");
   if (typeof bodyText !== "string") return http(400);
-  if (bodyText.length > BODY_TEXT_MAX) return http(413);
+  if (bodyText.length > target.textMax) return http(413);
   const body = b64urlDecode(bodyText);
   if (body === null) return http(400);
-  if (body.length > REQUEST_MAX) return http(413);
+  if (body.length > target.max) return http(413);
   const headers = new Map<string, string>();
   for (const [name, key] of [
     ["content-digest", "contentDigest"],
@@ -546,7 +679,7 @@ async function checkDevice(deps: DeviceCheckDeps, verifier: CheckedVerifier, raw
   const verified = await verifyDeviceRequest({
     authority: tenant.host,
     method: "POST",
-    rawPath: RELEASE_PATH,
+    rawPath: target.path,
     query: null,
     headers: { get: (name) => headers.get(name.toLowerCase()) ?? null },
     body,
@@ -572,17 +705,25 @@ async function checkDevice(deps: DeviceCheckDeps, verifier: CheckedVerifier, raw
     userId: device.userId,
     verified: { keyid: verified.keyid, nonce: verified.nonce, created: verified.created },
     bodyText,
+    body,
     policy,
     approverRef,
   };
 }
 
-/** One `device.request-refused` line for a refusal (refs and the answer's code only, B7); none for `policy` or a pass. */
-async function deviceRefusedLine(deps: DeviceCheckDeps, refs: DeviceLineRefs, r: DeviceAnswer | CheckDeviceRequestResult): Promise<void> {
+/**
+ * The owner's codes for which its object wrote `device.refused` itself, so this Worker writes no second line.
+ * `bad_data` is not one: the owner cannot reach it for an approved approval, so its line is unpinned, and a
+ * possible second line is better than a missing one.
+ */
+const OWNER_LOGGED: ReadonlySet<string> = new Set(["policy", "algorithm_not_allowed"]);
+
+/** One `device.request-refused` line for a refusal (refs and the answer's code only, B7); none for a pass or an owner-logged code. */
+async function deviceRefusedLine(deps: DeviceCheckDeps, refs: DeviceLineRefs, r: DeviceAnswer | VerifyDeviceSignResult | CheckDeviceRequestResult): Promise<void> {
   if (r.ok) return;
   const entry: DeviceAuditEntry = { event: "device.request-refused", ...refs };
   if ("code" in r) {
-    if (r.code === "policy") return;
+    if (OWNER_LOGGED.has(r.code)) return;
     entry.code = r.code;
   } else {
     const h: HttpAnswer = r;
@@ -593,7 +734,7 @@ async function deviceRefusedLine(deps: DeviceCheckDeps, refs: DeviceLineRefs, r:
 }
 
 /** Runs one device method's steps: a fault is `unavailable` (no partial answer, no detail; B3, B7), and a refusal writes its line. */
-async function answered<R extends DeviceAnswer | CheckDeviceRequestResult>(deps: DeviceCheckDeps, steps: (refs: DeviceLineRefs) => Promise<R>): Promise<R | DeviceRefusal> {
+async function answered<R extends DeviceAnswer | VerifyDeviceSignResult | CheckDeviceRequestResult>(deps: DeviceCheckDeps, steps: (refs: DeviceLineRefs) => Promise<R>): Promise<R | DeviceRefusal> {
   const refs: DeviceLineRefs = {};
   let r: R | DeviceRefusal;
   try {
@@ -617,11 +758,175 @@ export function createDeviceRequestCheck(props: unknown, deps: DeviceCheckDeps):
     checkDeviceRequest: async (raw: VerifyDeviceReleaseArgs): Promise<CheckDeviceRequestResult> => {
       const verifier = await identifyVerifier(props, d);
       return answered(d, async (refs): Promise<CheckDeviceRequestResult> => {
-        const c = await checkDevice(d, verifier, raw, refs);
+        // both forwarded targets, each with its own cap (SB22)
+        const c = await checkDevice(d, verifier, raw, refs, [RELEASE_TARGET, SIGN_TARGET]);
         return "passed" in c ? { ok: true } : c;
       });
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// verifyDeviceSign (pp ssh-agent build SB21, SB22, SB23; card D13, D14)
+
+const SIGN_BODY_MEMBERS = ["approvalId", "requestDigest", "sign"] as const;
+const SIGN_OK_MEMBERS: ReadonlySet<string> = new Set(["ok", "deviceId", "approvalId", "requestDigest", "approverRef", "entryRef", "entryVersion", "publicKey", "algorithm", "purpose"]);
+const SIGN_OWNER_CODES: ReadonlySet<unknown> = new Set(["no_grant", "not_found", "policy", "unavailable", "algorithm_not_allowed", "bad_data"]);
+
+/** The verified `sign` body as this Worker reads it (the vault's reading: strict JSON, exactly three members, the contract's reader); null when it does not read. */
+interface SignCall {
+  approvalId: string;
+  requestDigest: string;
+  sign: SignRequest;
+}
+
+function signCallOf(body: Uint8Array): SignCall | null {
+  const o = strictJsonObject(body, SIGN_BODY_MEMBERS);
+  if (o === null) return null;
+  const { approvalId, requestDigest } = o;
+  if (typeof approvalId !== "string" || !isApprovalId(approvalId) || typeof requestDigest !== "string" || !DIGEST_HEX.test(requestDigest)) return null;
+  const read = readSignRequest(o.sign);
+  return read.ok ? { approvalId, requestDigest, sign: read.sign } : null;
+}
+
+/**
+ * The owner's `deviceSign` answer as exactly one of the contract's three
+ * shapes, a fresh plain object; null for anything else. An `ok: true` must
+ * name the verified device and the owner's `approverRef`, and every other
+ * member must equal this Worker's own reading of the body (`call`): the
+ * approval id, the digest and the request's entry, key, algorithm and
+ * purpose (D13). It gains `tenant`.
+ */
+function signOwnerAnswer(r: unknown, keyid: string, approverRef: string, tenant: string, call: SignCall | null): VerifyDeviceSignResult | null {
+  if (!isPlainRecord(r)) return null;
+  const ok = arg(r, "ok");
+  if (ok === true) {
+    // a body this Worker cannot read must be refused by the owner: an ok for it is damage
+    if (call === null) return null;
+    if (!closed(r, SIGN_OK_MEMBERS)) return null;
+    const s = call.sign;
+    if (arg(r, "deviceId") !== keyid || arg(r, "approverRef") !== approverRef) return null;
+    if (arg(r, "approvalId") !== call.approvalId || arg(r, "requestDigest") !== call.requestDigest) return null;
+    if (arg(r, "entryRef") !== s.entryRef || arg(r, "publicKey") !== s.publicKey) return null;
+    if (arg(r, "algorithm") !== s.algorithm || arg(r, "purpose") !== s.purpose) return null;
+    const algorithm = s.algorithm;
+    if (!isSshSignAlgorithm(algorithm)) return null;
+    if (Object.hasOwn(r, "entryVersion") !== (s.entryVersion !== undefined) || (s.entryVersion !== undefined && arg(r, "entryVersion") !== s.entryVersion)) return null;
+    const out: Extract<VerifyDeviceSignResult, { ok: true }> = {
+      ok: true,
+      tenant,
+      deviceId: keyid,
+      approvalId: call.approvalId,
+      requestDigest: call.requestDigest,
+      approverRef,
+      entryRef: s.entryRef,
+      publicKey: s.publicKey,
+      algorithm,
+      purpose: s.purpose,
+    };
+    if (s.entryVersion !== undefined) out.entryVersion = s.entryVersion;
+    return out;
+  }
+  if (ok !== false) return null;
+  if (Object.hasOwn(r, "code")) {
+    const code = arg(r, "code");
+    if (Object.hasOwn(r, "http") || !closed(r, CODE_MEMBERS) || !SIGN_OWNER_CODES.has(code)) return null;
+    return { ok: false, code: code as Extract<VerifyDeviceSignResult, { code: string }>["code"] };
+  }
+  // the HTTP answers are the release owner's (400, 401 with a reason, 403)
+  const h = ownerAnswer(r, keyid, approverRef, tenant);
+  return h !== null && !h.ok && "http" in h ? h : null;
+}
+
+/**
+ * `verifyDeviceSign` alone, over ports that reach only the tenant's device
+ * index and policy and the owner's `deviceSign` (D14): a sign request can
+ * never reach `deviceRelease`, and a release request never reaches here
+ * (the target is `/device/v1/sign` only). Every call re-checks the props.
+ *
+ * After the props check: steps 1–4 and the reads opening step 5, shared with
+ * `verifyDeviceRelease` (`checkDevice`) with the sign target and its cap
+ * (SB8); then, before the owner is addressed, the body as this Worker reads
+ * it, and its `requestDigest` recomputed from its own bytes with the verified
+ * device id (SB10, D13): a body that reads but whose digest is not its own is
+ * `no_grant`, and the owner (which would consume the grant) is never asked;
+ * a body that does not read goes to the owner, which records the nonce and
+ * answers 400. Then the owner's `deviceSign` (P6), which re-checks the
+ * digest against the approval's, the policy and the facts in one transaction
+ * with the UPDATE that consumes the `once` grant; its answer is rebuilt
+ * (`signOwnerAnswer`), and anything else is `unavailable`. Refusal lines as
+ * `verifyDeviceRelease`'s; none for the codes the owner logged itself.
+ *
+ * `noteSignKeyLabel` (plan 2026-12-18 ssh key title) is served by the same
+ * object over the same ports: the vault's display-only report of the signing
+ * item's title after a 200 sign (`noteSignLabel`). Every refusal and fault
+ * after the props check is a bare `{ ok: false }` with no line.
+ */
+export function createDeviceSignVerifier(props: unknown, deps: DeviceSignDeps): GrantVerifierSignApi {
+  const d: DeviceSignDeps = { env: deps.env, deviceTenantDo: deps.deviceTenantDo, signUserDo: deps.signUserDo, now: deps.now };
+  if (deps.tenantOfHost !== undefined) d.tenantOfHost = deps.tenantOfHost;
+  return {
+    verifyDeviceSign: async (raw: VerifyDeviceReleaseArgs): Promise<VerifyDeviceSignResult> => {
+      const verifier = await identifyVerifier(props, d);
+      return answered(d, async (refs): Promise<VerifyDeviceSignResult> => {
+        const c = await checkDevice(d, verifier, raw, refs, [SIGN_TARGET]);
+        if (!("passed" in c)) return c;
+        const call = signCallOf(c.body);
+        // Refused here, before the owner (P7 review I1), so the owner never records this request's nonce: a replay of
+        // it answers no_grant again rather than 401. Nothing is spent either way; asking the owner would put a body
+        // whose digest is not its own next to the grant it could consume, which is what this check exists to avoid.
+        if (call !== null && (await signRequestDigestHex(c.verified.keyid, call.sign)) !== call.requestDigest) return { ok: false, code: "no_grant" };
+        const answer: unknown = await d.signUserDo(c.tenant, c.userId).deviceSign({
+          verified: c.verified,
+          body: c.bodyText,
+          policy: c.policy,
+          verifier: verifier.deployment,
+        });
+        return signOwnerAnswer(answer, c.verified.keyid, c.approverRef, c.tenant, call) ?? unavailable();
+      });
+    },
+    noteSignKeyLabel: async (raw: NoteSignKeyLabelArgs): Promise<NoteSignKeyLabelResult> => {
+      const verifier = await identifyVerifier(props, d);
+      try {
+        return await noteSignLabel(d, verifier, raw);
+      } catch {
+        // display-only: a fault is a bare refusal, no detail and no line (the vault ignores the answer)
+        return { ok: false };
+      }
+    },
+  };
+}
+
+const NOTE_SIGN_MEMBERS: ReadonlySet<string> = new Set(["tenant", "deviceId", "approvalId", "label"]);
+
+/**
+ * `noteSignKeyLabel` after the props check (plan 2026-12-18 ssh key title,
+ * §2.1): exactly `{ tenant, deviceId, approvalId, label }`, the tenant one
+ * this verifier serves, the ids' grammar and a usable label
+ * (`isUsableLabel`); then the owner through the tenant's device index (an
+ * active device, as `noteLabels`), whose `noteSignKeyLabel` checks the
+ * approval and its grant's consumer and reads ref and fingerprint from the
+ * approval. Only an owner answer of exactly `{ ok: true }` is ok. No ref or
+ * fingerprint is accepted from the vault. No line: the label never reaches
+ * one. Faults throw; the caller answers them `{ ok: false }`.
+ */
+async function noteSignLabel(deps: DeviceSignDeps, verifier: CheckedVerifier, raw: unknown): Promise<NoteSignKeyLabelResult> {
+  const no: NoteSignKeyLabelResult = { ok: false };
+  if (!isPlainRecord(raw) || !closed(raw, NOTE_SIGN_MEMBERS)) return no;
+  const tenant = arg(raw, "tenant");
+  if (typeof tenant !== "string" || !isTenantSlug(tenant) || !verifier.tenants.includes(tenant)) return no;
+  const deviceId = arg(raw, "deviceId");
+  const approvalId = arg(raw, "approvalId");
+  if (typeof deviceId !== "string" || !isDeviceId(deviceId) || typeof approvalId !== "string" || !isApprovalId(approvalId)) return no;
+  const label = arg(raw, "label");
+  if (label === ACCESSOR || !isUsableLabel(label)) return no;
+  // the owner through the tenant's device index, as the sign and the release do (G1)
+  const row: unknown = await deps.deviceTenantDo(tenant).lookupDevice(deviceId);
+  if (!isPlainRecord(row) || arg(row, "status") !== "active" || arg(row, "expired") !== false) return no;
+  const userId = arg(row, "userId");
+  if (!isId(userId)) return no;
+  const answer: unknown = await deps.signUserDo(tenant, userId).noteSignKeyLabel({ approvalId, deviceId, verifier: verifier.deployment, label });
+  return isPlainRecord(answer) && closed(answer, NOTE_OK_MEMBERS) && arg(answer, "ok") === true ? { ok: true } : no;
 }
 
 const NOTE_MEMBERS: ReadonlySet<string> = new Set(["tenant", "deviceId", "approvalId", "labels"]);
@@ -654,24 +959,27 @@ export function createGrantVerifierApi(props: unknown, deps: VerifierDeps): Gran
 
   const identify = (): Promise<CheckedVerifier> => identifyVerifier(props, deps);
 
-  async function verify(verifier: CheckedVerifier, raw: unknown): Promise<VerifyForReleaseResult> {
+  async function verify(verifier: CheckedVerifier, raw: unknown, validate: (o: object, tenant: string) => Promise<Checked>): Promise<VerifyForReleaseResult> {
     // step 2: the tenant must be one this verifier serves (S21)
     if (!isRecord(raw)) throw new Refused("tenant");
     const tenant = checkedAs("tenant", () => field(raw, "tenant"));
     if (!isTenantSlug(tenant) || !verifier.tenants.includes(tenant)) throw new Refused("tenant");
     // step 3
-    const a = await validateArgs(raw, tenant);
+    const a = await validate(raw, tenant);
     // step 4: the consumer is this tenant's registered caller
     const providers = providerRegistry(env);
     if (providers === null) throw refusal("unavailable");
     const consumer = providers.get(a.deployment);
     if (consumer === undefined || consumer.tenant !== a.tenant) throw new Refused("consumer", a.deployment, a.grantId);
     // step 5
-    const user = activeUser(await deps.tenantDo(a.tenant).resolvePrincipal(a.deployment, a.principal));
+    const tenantPort = deps.tenantDo(a.tenant);
+    const user = activeUser(await tenantPort.resolvePrincipal(a.deployment, a.principal));
     if (user === null) throw new Refused("principal", a.deployment, a.grantId);
     // step 5, P3-14: the linked user must be the one the vault scope was provisioned for
     if ((await approverRefOf(a.tenant, user.userId)) !== a.approverRef) throw new Refused("approver", a.deployment, a.grantId);
-    // step 6
+    // step 6: the tenant's cap as it is now (RS20); a damaged value is a fault, never a default
+    const liveHostsCap = liveHostsCapOf(await tenantPort.currentPolicy());
+    // step 7
     const input: VerifyReleaseInput = {
       verifier: verifier.deployment,
       deployment: a.deployment,
@@ -682,15 +990,37 @@ export function createGrantVerifierApi(props: unknown, deps: VerifierDeps): Gran
       targetKey: a.targetKey,
       releaseRef: a.releaseRef,
       approverRef: a.approverRef,
+      liveHostsCap,
+      // a site verify: the user object counts the grant as these hosts, and refuses one whose stored list differs
+      ...(a.siteHosts !== undefined ? { siteHosts: a.siteHosts } : {}),
     };
     const ok = okResult(await deps.userDo(a.tenant, user.userId).verifyForRelease(input));
     if (ok === null) throw new Refused("grant", a.deployment, a.grantId);
+    if (!ok.ok) throw new Refused("live_hosts", a.deployment, a.grantId, ok);
     return ok;
+  }
+
+  /** Runs one verify: a refusal writes its one `verifier.refused` line and answers `{ ok: false }` (or the cap refusal). */
+  async function refusedOrAnswer(verifier: CheckedVerifier, steps: () => Promise<VerifyForReleaseResult>): Promise<VerifyForReleaseResult> {
+    try {
+      return await steps();
+    } catch (e) {
+      if (e instanceof Refused) {
+        const line: AuditEntry = { event: "verifier.refused", verifier: verifier.deployment, code: e.code };
+        if (e.consumer !== undefined) line.consumer = e.consumer;
+        if (e.grantId !== undefined) line.grantId = e.grantId;
+        await auditLine(env, line, deps.now()).catch(() => undefined);
+        // the cap refusal is okResult's fresh three-member copy
+        return e.answer ?? { ok: false };
+      }
+      // a fault in an object or a registry: no partial answer, no detail (V4, G9)
+      throw refusal("unavailable");
+    }
   }
 
   /** Steps 1–5 of `verifyDeviceRelease` (module comment): the shared checks, then the owner. Faults throw; the caller answers them `unavailable`. */
   async function verifyDevice(verifier: CheckedVerifier, raw: unknown, refs: DeviceLineRefs): Promise<DeviceAnswer> {
-    const c = await checkDevice(deps, verifier, raw, refs);
+    const c = await checkDevice(deps, verifier, raw, refs, [RELEASE_TARGET]);
     if (!("passed" in c)) return c;
     // 5. the owner's release (D26) with the tenant's current policy; the answer rebuilt (D28, D48)
     const answer: unknown = await deps.deviceUserDo(c.tenant, c.userId).deviceRelease({
@@ -721,19 +1051,11 @@ export function createGrantVerifierApi(props: unknown, deps: VerifierDeps): Gran
     },
     verifyForRelease: async (raw: VerifyForReleaseArgs): Promise<VerifyForReleaseResult> => {
       const verifier = await identify();
-      try {
-        return await verify(verifier, raw);
-      } catch (e) {
-        if (e instanceof Refused) {
-          const line: AuditEntry = { event: "verifier.refused", verifier: verifier.deployment, code: e.code };
-          if (e.consumer !== undefined) line.consumer = e.consumer;
-          if (e.grantId !== undefined) line.grantId = e.grantId;
-          await auditLine(env, line, deps.now()).catch(() => undefined);
-          return { ok: false };
-        }
-        // a fault in an object or a registry: no partial answer, no detail (V4, G9)
-        throw refusal("unavailable");
-      }
+      return refusedOrAnswer(verifier, () => verify(verifier, raw, validateArgs));
+    },
+    verifySiteRelease: async (raw: VerifySiteReleaseArgs): Promise<VerifyForReleaseResult> => {
+      const verifier = await identify();
+      return refusedOrAnswer(verifier, () => verify(verifier, raw, validateSiteArgs));
     },
   };
 }

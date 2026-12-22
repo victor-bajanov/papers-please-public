@@ -24,19 +24,53 @@
  * else, such as a damaged row passed straight from `JSON.parse`, throws
  * `unavailable` (SA1).
  *
+ * A sign spec (`callerKind: "sign"`, SB17, SB17a, SB18) is all exact
+ * values, never a pattern: device, entry ref and key fingerprint, then for
+ * a login the SSH user, a set of destination host-key fingerprints (strictly
+ * ascending, 1..16; a timed spec exactly one) and the hop chain in order
+ * (`[]`: direct only); for git signing the namespace `git` and the repo
+ * (`root`, `origin` when there is one). Its stored column is `device` with
+ * `matcherKind = 'sign'` (the user layer's concern).
+ *
+ * A provider spec may name a site release set (`releases`, SR1, SR2): then,
+ * and only then, its target kind is `site`; its target value is the site as
+ * an `eq`; the entries keep the given order and must already be in strictly
+ * ascending host byte order (never re-sorted). A spec without `releases` has
+ * the canonical form and digest it had before sets existed (SR9).
+ *
+ * A device spec may carry `masking: "off"` (NM7), timed or configured: it
+ * then matches only an unmasked run (`pp run --no-masking`). The member is
+ * exactly `"off"` when present; `"on"` and every other value are refused.
+ * Absent means masked and adds no key, so a spec without it has the
+ * canonical form and digest it had before the member existed.
+ *
+ * A device spec may carry `review: "always"` (script review SR-D14, spec
+ * §4.4), timed or configured: every match is then reviewed whatever the
+ * trigger says. The member is exactly `"always"` when present; every other
+ * value is refused, and it is an unknown key on a provider or sign spec.
+ * Absent means automatic (the trigger decides) and adds no key, so a spec
+ * without it keeps its canonical form and digest.
+ *
  * Every function here is pure: the clock is passed in.
  */
 import {
+  SIGN_LIMITS,
+  checkSiteReleaseSet,
   isAllowListedEnvName,
   isDeviceId,
   isEnvName,
   isRefusedEnvName,
+  isReleaseRef,
   isReleaseVersion,
   LIMITS,
   PP_DEPLOYMENT,
+  RELEASE_SET_LIMITS,
   RESERVED_PROVIDER_NAMES,
+  SITE_TARGET_KIND,
+  type SiteReleaseEntry,
 } from "@papers-please/contract";
 import { isDeploymentName } from "../naming";
+import { registrableDomain } from "../psl";
 import { canonicalJson } from "../util/canonical-json";
 import { refusal } from "../util/errors";
 import { concatBytes } from "../util/bytes";
@@ -78,9 +112,33 @@ export interface DeviceMatcher {
   readonly passEnv: readonly string[];
   /** Sorted by label, labels unique. */
   readonly conditions: readonly StandingCondition[];
+  /**
+   * NM7: `"off"` matches only an unmasked run (`pp run --no-masking`). Absent
+   * means masked and adds no key, so a spec without it keeps the canonical
+   * form and digest it had before the member existed.
+   */
+  readonly masking?: "off";
+  /**
+   * SR-D14, spec §4.4: `"always"` reviews every match, whatever the trigger
+   * says. Absent means automatic and adds no key, so a spec without it keeps
+   * the canonical form and digest it had before the member existed.
+   */
+  readonly review?: "always";
 }
 
-/** §3.3: a Worker caller's request. `release` absent: the request must have none. */
+/** One entry of a site release set spec (SR1): `host` exact, `ref` by its matcher, `version` exact when pinned, else any. */
+export interface StandingReleaseEntry {
+  readonly host: string;
+  readonly ref: FieldMatcher;
+  readonly version?: string;
+}
+
+/**
+ * §3.3: a Worker caller's request. `release` absent: the request must have
+ * none. `releases` (a site release set, SR1): never with `release`; the
+ * target kind is then `site`, the target value `{ eq: <site> }`, and the
+ * entries are in the request's order (hosts in strictly ascending byte order).
+ */
 export interface ProviderMatcher {
   readonly callerKind: "provider";
   readonly deployment: string;
@@ -90,9 +148,39 @@ export interface ProviderMatcher {
   readonly targetKind: string;
   readonly targetValue: FieldMatcher;
   readonly release?: { readonly ref: FieldMatcher; readonly version?: string };
+  readonly releases?: readonly StandingReleaseEntry[];
 }
 
-export type StandingMatcher = DeviceMatcher | ProviderMatcher;
+/** SB17, SB17a: a login row: the SSH user exactly, a destination in the set, and exactly this hop chain. */
+export interface SignLoginMatcher {
+  readonly user: string;
+  /** Host-key fingerprints, strictly ascending, 1..`SIGN_DESTINATIONS_MAX`; a timed spec has exactly one. */
+  readonly destinations: readonly string[];
+  /** The forwarding hops' host-key fingerprints, in order, 0..`SIGN_HOPS_MAX`; `[]` is "direct only". */
+  readonly hops: readonly string[];
+}
+
+/** SB18: git signing in one repo; `origin` exact when given, else the request must have none. */
+export interface SignSshsigMatcher {
+  readonly namespace: "git";
+  readonly repo: { readonly root: string; readonly origin?: string };
+}
+
+interface SignMatcherBase {
+  readonly callerKind: "sign";
+  readonly deviceId: string;
+  /** The `vault://` ref grammar of the sign request (PROTOCOL.md §4.2). */
+  readonly entryRef: string;
+  /** OpenSSH's form: `SHA256:` and 43 characters of unpadded base64. */
+  readonly keyFingerprint: string;
+}
+
+/** SB17: a `pp` signing request; every member exact, no pattern. */
+export type SignMatcher =
+  | (SignMatcherBase & { readonly purpose: "login"; readonly login: SignLoginMatcher })
+  | (SignMatcherBase & { readonly purpose: "sshsig"; readonly sshsig: SignSshsigMatcher });
+
+export type StandingMatcher = DeviceMatcher | ProviderMatcher | SignMatcher;
 
 export const NOTIFY_LEVELS = Object.freeze(["history", "digest", "push"] as const);
 /** `history` < `digest` < `push` (S7). */
@@ -160,6 +248,8 @@ export interface EffectiveLimits {
 /** A field value (`eq`), in UTF-16 code units (§3.4). Patterns: `PATTERN_MAX_UNITS` (engine.ts). */
 export const FIELD_MAX_UNITS = INPUT_MAX_UNITS;
 export const CONDITIONS_MAX = 8;
+/** SR14: at most this many `re` refs in one site release set spec (each is compiled on every re-read and tried on every match). */
+export const SET_RE_REFS_MAX = 8;
 export const ENV_MAX = 25;
 /** As the binding (`BINDING_LIMITS.passEnv`). */
 export const PASS_ENV_MAX = 16;
@@ -168,6 +258,10 @@ export const MAX_DAYS_MAX = 90;
 /** The absolute ceiling of `usesPerHour` (Card C's range). */
 export const USES_PER_HOUR_MAX = 3600;
 export const MIN_INTERVAL_MAX_SECONDS = 86_400;
+/** SB17: the most destination host keys one configured login row names. */
+export const SIGN_DESTINATIONS_MAX = 16;
+/** The most forwarding hops: every bind but the last (SB11). */
+export const SIGN_HOPS_MAX = SIGN_LIMITS.binds - 1;
 export const TIMED_PRESET_MINUTES: readonly number[] = Object.freeze([15, 60, 240, 720, 1440]);
 /**
  * How far before `now` a `notBefore` may lie: the picker has minute
@@ -194,6 +288,12 @@ const FACT_LABEL_MAX = 40;
 /** A wall-clock time `HH:MM` (24-hour). */
 export const HHMM = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
 const LONE_SURROGATE = /\p{Cs}/u;
+/** OpenSSH's SHA-256 fingerprint of 32 bytes: the last of 43 characters carries 4 bits, so its two low bits are zero. */
+const SSH_FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]$/;
+/** The SSH user name as `parseUserauthRequest` accepts it: no control or format character, no line or paragraph separator. */
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+/** C0 and C1 controls and DEL, refused in a repo path or origin (as the sign request's reader). */
+const C0_C1 = /[\u0000-\u001f\u007f-\u009f]/;
 
 /** The timed checkbox of S9: "only while the git tree is clean". */
 const GIT_CLEAN = Object.freeze({ label: "git tree", re: "clean" });
@@ -310,8 +410,9 @@ function condition(v: unknown): StandingCondition {
   return { label, re: o.re as string };
 }
 
-const DEVICE_KEYS = ["callerKind", "deviceId", "cwd", "program", "requestLine", "env", "passEnv", "conditions"] as const;
-const PROVIDER_KEYS = ["callerKind", "deployment", "principal", "capability", "category", "targetKind", "targetValue", "release"] as const;
+const DEVICE_KEYS = ["callerKind", "deviceId", "cwd", "program", "requestLine", "env", "passEnv", "conditions", "masking", "review"] as const;
+const DEVICE_REQUIRED = ["callerKind", "deviceId", "cwd", "program", "requestLine", "env", "passEnv", "conditions"] as const;
+const PROVIDER_KEYS = ["callerKind", "deployment", "principal", "capability", "category", "targetKind", "targetValue", "release", "releases"] as const;
 const PROVIDER_REQUIRED = ["callerKind", "deployment", "principal", "capability", "targetKind", "targetValue"] as const;
 
 function deviceMatcher(o: Obj, timed: boolean): DeviceMatcher {
@@ -338,7 +439,29 @@ function deviceMatcher(o: Obj, timed: boolean): DeviceMatcher {
   conditions.sort((a, b) => byUnits(a.label, b.label));
   if (timed && !conditions.every((c) => c.label === GIT_CLEAN.label && c.re === GIT_CLEAN.re)) bad();
 
-  return { callerKind: "device", deviceId, cwd, program, requestLine, env, passEnv, conditions };
+  const out: {
+    callerKind: "device";
+    deviceId: string;
+    cwd: FieldMatcher;
+    program: FieldMatcher;
+    requestLine: FieldMatcher;
+    env: StandingEnvEntry[];
+    passEnv: string[];
+    conditions: StandingCondition[];
+    masking?: "off";
+    review?: "always";
+  } = { callerKind: "device", deviceId, cwd, program, requestLine, env, passEnv, conditions };
+  // NM7: present only as exactly "off"; "on" and every other value are refused
+  if (Object.hasOwn(o, "masking")) {
+    if (o.masking !== "off") bad();
+    out.masking = "off";
+  }
+  // SR-D14: present only as exactly "always"; every other value is refused; absent adds no key
+  if (Object.hasOwn(o, "review")) {
+    if (o.review !== "always") bad();
+    out.review = "always";
+  }
+  return out;
 }
 
 function providerMatcher(o: Obj, timed: boolean): ProviderMatcher {
@@ -353,6 +476,7 @@ function providerMatcher(o: Obj, timed: boolean): ProviderMatcher {
     targetKind: string;
     targetValue: FieldMatcher;
     release?: { ref: FieldMatcher; version?: string };
+    releases?: StandingReleaseEntry[];
   } = {
     callerKind: "provider",
     deployment,
@@ -361,6 +485,11 @@ function providerMatcher(o: Obj, timed: boolean): ProviderMatcher {
     targetKind: text(targetKind, LIMITS.targetKind),
     targetValue: fieldMatcher(o.targetValue, timed),
   };
+  // SR1, SR2: the site kind exactly when there is a set, and never a set with a single release
+  const hasSet = Object.hasOwn(o, "releases");
+  if (hasSet !== (out.targetKind === SITE_TARGET_KIND)) bad();
+  if (hasSet && Object.hasOwn(o, "release")) bad();
+  if (hasSet) out.releases = siteReleases(o.releases, out.targetValue, timed);
   if (Object.hasOwn(o, "category")) out.category = text(o.category, CATEGORY_MAX);
   if (Object.hasOwn(o, "release")) {
     const r = members(o.release, ["ref", "version"], ["ref"]);
@@ -375,11 +504,107 @@ function providerMatcher(o: Obj, timed: boolean): ProviderMatcher {
   return out;
 }
 
+/** Stands in for an `re` ref when the set rules are checked: they are about hosts, order, count and versions, and an `re` ref is not held to the ref grammar. */
+const PROBE_REF = "standing-probe";
+
+/**
+ * SR2, SR2a: a site release set spec's entries, in the given order (never
+ * re-sorted: an out-of-order list is refused). The site is the `eq` target
+ * value; the set rules are the contract's (`checkSiteReleaseSet`) and each
+ * host's registrable domain must be the site, as a request's is at arrival.
+ */
+function siteReleases(v: unknown, targetValue: FieldMatcher, timed: boolean): StandingReleaseEntry[] {
+  if (!Object.hasOwn(targetValue, "eq")) bad();
+  const site = (targetValue as { readonly eq: string }).eq;
+  const entries = list(v, RELEASE_SET_LIMITS.minEntries, RELEASE_SET_LIMITS.maxEntries).map((e): StandingReleaseEntry => {
+    const r = members(e, ["host", "ref", "version"], ["host", "ref"]);
+    const host = r.host;
+    if (typeof host !== "string") bad();
+    const ref = fieldMatcher(r.ref, timed);
+    if (Object.hasOwn(ref, "eq") && !isReleaseRef((ref as { readonly eq: string }).eq)) bad();
+    if (!Object.hasOwn(r, "version")) return { host, ref };
+    const version = r.version;
+    if (typeof version !== "string" || !isReleaseVersion(version)) bad();
+    return { host, ref, version };
+  });
+  // SR14: a bounded number of pattern refs, so a set row costs about what a row with its own patterns does
+  if (entries.filter((e) => Object.hasOwn(e.ref, "re")).length > SET_RE_REFS_MAX) bad();
+  const probe: SiteReleaseEntry[] = entries.map((e) => {
+    const ref = Object.hasOwn(e.ref, "eq") ? (e.ref as { readonly eq: string }).eq : PROBE_REF;
+    return e.version === undefined ? { host: e.host, ref } : { host: e.host, ref, version: e.version };
+  });
+  if (!checkSiteReleaseSet(site, probe).ok) bad();
+  for (const e of entries) if (registrableDomain(e.host) !== site) bad();
+  return entries;
+}
+
+const SIGN_KEYS = ["callerKind", "deviceId", "entryRef", "keyFingerprint", "purpose", "login", "sshsig"] as const;
+const SIGN_REQUIRED = ["callerKind", "deviceId", "entryRef", "keyFingerprint", "purpose"] as const;
+
+function fingerprint(v: unknown): string {
+  if (typeof v !== "string" || !SSH_FINGERPRINT.test(v)) bad();
+  return v;
+}
+
+/** 1..`max` UTF-8 bytes of well-formed text. */
+function utf8Text(v: unknown, max: number): string {
+  if (typeof v !== "string" || v.length === 0 || v.length > max || LONE_SURROGATE.test(v)) bad();
+  const n = encoder.encode(v).length;
+  if (n < 1 || n > max) bad();
+  return v;
+}
+
+function repoText(v: unknown): string {
+  const t = utf8Text(v, SIGN_LIMITS.repoText);
+  if (C0_C1.test(t)) bad();
+  return t;
+}
+
+function signLogin(v: unknown, timed: boolean): SignLoginMatcher {
+  const o = members(v, ["user", "destinations", "hops"]);
+  const user = utf8Text(o.user, SIGN_LIMITS.user);
+  if (UNPRINTABLE.test(user)) bad();
+  // strictly ascending (code-unit order, which is byte order for these ASCII names): sorted and unique, never re-sorted
+  const destinations = list(o.destinations, 1, timed ? 1 : SIGN_DESTINATIONS_MAX).map(fingerprint);
+  for (let i = 1; i < destinations.length; i++) if (!(destinations[i - 1]! < destinations[i]!)) bad();
+  // a chain, in order; the same host may appear twice in it
+  const hops = list(o.hops, 0, SIGN_HOPS_MAX).map(fingerprint);
+  return { user, destinations, hops };
+}
+
+function signSshsig(v: unknown): SignSshsigMatcher {
+  const o = members(v, ["namespace", "repo"]);
+  if (o.namespace !== "git") bad(); // SB18: git with a repo only
+  const r = members(o.repo, ["root", "origin"], ["root"]);
+  const root = repoText(r.root);
+  if (!root.startsWith("/")) bad();
+  if (!Object.hasOwn(r, "origin")) return { namespace: "git", repo: { root } };
+  return { namespace: "git", repo: { root, origin: repoText(r.origin) } };
+}
+
+function signMatcher(o: Obj, timed: boolean): SignMatcher {
+  const { deviceId, entryRef, purpose } = o;
+  if (typeof deviceId !== "string" || !isDeviceId(deviceId)) bad();
+  if (typeof entryRef !== "string" || !BINDING_REF.test(entryRef) || entryRef === "." || entryRef === "..") bad();
+  const keyFingerprint = fingerprint(o.keyFingerprint);
+  const hasLogin = Object.hasOwn(o, "login");
+  const hasSshsig = Object.hasOwn(o, "sshsig");
+  // exactly the section of the purpose
+  if (purpose === "login" && hasLogin && !hasSshsig) {
+    return { callerKind: "sign", deviceId, entryRef, keyFingerprint, purpose, login: signLogin(o.login, timed) };
+  }
+  if (purpose === "sshsig" && hasSshsig && !hasLogin) {
+    return { callerKind: "sign", deviceId, entryRef, keyFingerprint, purpose, sshsig: signSshsig(o.sshsig) };
+  }
+  return bad();
+}
+
 function matcher(v: unknown, timed: boolean): StandingMatcher {
   if (!isPlainRecord(v)) bad();
   const kind: unknown = Object.hasOwn(v, "callerKind") ? v.callerKind : undefined;
-  if (kind === "device") return deviceMatcher(members(v, DEVICE_KEYS), timed);
+  if (kind === "device") return deviceMatcher(members(v, DEVICE_KEYS, DEVICE_REQUIRED), timed);
   if (kind === "provider") return providerMatcher(members(v, PROVIDER_KEYS, PROVIDER_REQUIRED), timed);
+  if (kind === "sign") return signMatcher(members(v, SIGN_KEYS, SIGN_REQUIRED), timed);
   return bad();
 }
 

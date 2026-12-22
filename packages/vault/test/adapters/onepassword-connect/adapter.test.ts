@@ -8,6 +8,10 @@ import { CONNECT_CAPABILITIES, CONNECT_KIND, createConnectAdapter } from "../../
 import { createFakeConnect, tokenDigest, type FakeConnect } from "../../../src/adapters/onepassword-connect/fake";
 import { CONNECT_TIMEOUT_MS, connectGet, connectStatus } from "../../../src/adapters/onepassword-connect/transport";
 import { freshVaultError } from "../../../src/util/vault-error";
+import { d9KeyItem, sshKeyItem } from "../../../src/adapters/onepassword-connect/fake/seed";
+import { parseSigningKey, SignKeyError } from "../../../src/sign/key-material";
+import * as V from "../../fixtures/openssh/vectors";
+import { ADAPTERS } from "../../../src/adapters/registry";
 
 const ENDPOINT = "https://connect.internal";
 const VAULT_A = "pptestvaultalice0000000000";
@@ -527,5 +531,110 @@ describe("adapters/onepassword-connect/adapter prime", () => {
       Object.assign(console, orig);
     }
     expect(logged).toEqual([]);
+  });
+});
+
+// D19: the signing-only fetch. The same request as fetchEntry, read by the signing reader.
+describe("adapters/onepassword-connect/adapter fetchSigningKey (D19, SB14)", () => {
+  const SSH_ITEM = "ppadaptersshkey00000000001";
+  const D9_ITEM = "ppadapterd9key000000000001";
+  const ed = V.opensshParts(V.VECTORS.ed25519.key);
+  const pkcs8Pem = V.pkcs8Pem(V.pkcs8v2(ed.seeds.slice(0, 32), ed.publicKey));
+  const edPubLine = V.VECTORS.ed25519.pub.trim().split(" ").slice(0, 2).join(" ");
+  const d9Line = V.d9Line(V.VECTORS.mldsa44.key);
+  const mlPubLine = V.VECTORS.mldsa44.pub.trimEnd();
+
+  async function sshWorld() {
+    const w = await world();
+    w.fake.control.seedItems([
+      sshKeyItem({ id: SSH_ITEM, vaultId: VAULT_A, title: "Deploy key", version: 2, privateKeyPem: pkcs8Pem, publicKey: edPubLine }),
+      d9KeyItem({ id: D9_ITEM, vaultId: VAULT_A, title: "Hybrid key", version: 5, opensshBase64: d9Line, publicLine: mlPubLine, password: VALUE_A }),
+    ]);
+    return w;
+  }
+
+  async function signRefusal(p: Promise<unknown>): Promise<string> {
+    try {
+      await p;
+    } catch (e) {
+      if (e instanceof VaultError || e instanceof SignKeyError) return e.code;
+      throw e;
+    }
+    throw new Error("expected a refusal");
+  }
+
+  it("reads an SSH Key item's PKCS#8 and a D9 item's OpenSSH line with one GET of the item each, and the keys parse to the items' public keys", async () => {
+    const { fake, adapter } = await sshWorld();
+    const a = await adapter.fetchSigningKey(scopeA, SSH_ITEM, {});
+    // the item title rides along, display-only (key title plan, card C)
+    expect(a).toEqual({ kind: "pkcs8-pem", value: pkcs8Pem, publicLine: edPubLine, label: "Deploy key" });
+    const b = await adapter.fetchSigningKey(scopeA, D9_ITEM, { version: "5" });
+    expect(b).toEqual({ kind: "openssh-base64", value: d9Line, publicLine: mlPubLine, label: "Hybrid key" });
+    expect(fake.control.requests().map((r) => [r.url, r.authorization, r.op])).toEqual([
+      [`${ENDPOINT}/v1/vaults/${VAULT_A}/items/${SSH_ITEM}`, `Bearer ${TOKEN_A}`, "read"],
+      [`${ENDPOINT}/v1/vaults/${VAULT_A}/items/${D9_ITEM}`, `Bearer ${TOKEN_A}`, "read"],
+    ]);
+    expect(V.equalBytes((await parseSigningKey(a)).publicBlob, V.pubLineBlob(edPubLine))).toBe(true);
+    expect(V.equalBytes((await parseSigningKey(b)).publicBlob, V.pubLineBlob(mlPubLine))).toBe(true);
+  });
+
+  it("fetchEntry of the same items never returns the key (the release half, pinned at the adapter)", async () => {
+    const { adapter } = await sshWorld();
+    expect((await thrown(adapter.fetchEntry(scopeA, SSH_ITEM, {}))).code).toBe("malformed_entry");
+    const released = await adapter.fetchEntry(scopeA, D9_ITEM, {});
+    expect(released.fields).toEqual([{ name: "password", value: VALUE_A, kind: "password" }]);
+    expect(JSON.stringify(released)).not.toContain(d9Line.slice(0, 40));
+  });
+
+  it("the registry's Connect adapter serves it (the adapter port builds adapters through the registry)", async () => {
+    const { fake } = await sshWorld();
+    const adapter = ADAPTERS["onepassword-connect"]!.create({ transport: fake, secret: fixedSecret });
+    expect(typeof adapter.fetchSigningKey).toBe("function");
+    expect((await adapter.fetchSigningKey!(scopeA, SSH_ITEM, {})).kind).toBe("pkcs8-pem");
+  });
+
+  it("an item with no key is not_signing_key, as a fresh SignKeyError", async () => {
+    const { adapter } = await sshWorld();
+    const e = await adapter.fetchSigningKey(scopeA, ITEM_A, {}).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(SignKeyError);
+    expect((e as SignKeyError).code).toBe("not_signing_key");
+    expect(Object.keys(e as object).sort()).toEqual(["code", "name"]);
+  });
+
+  it("refs and versions canServe refuses are not_found without a request; another version or another vault's ref is not_found; archived is expired", async () => {
+    const { fake, adapter } = await sshWorld();
+    for (const [ref, version] of [["item:abc", undefined], ["..", undefined], [SSH_ITEM.toUpperCase(), undefined], [SSH_ITEM, "v2"], [SSH_ITEM, "02"]] as const) {
+      expect(await signRefusal(adapter.fetchSigningKey(scopeA, ref, version === undefined ? {} : { version }))).toBe("not_found");
+    }
+    expect(fake.control.requests()).toEqual([]);
+    expect(await signRefusal(adapter.fetchSigningKey(scopeA, SSH_ITEM, { version: "3" }))).toBe("not_found");
+    expect(await signRefusal(adapter.fetchSigningKey(scopeB, SSH_ITEM, {}))).toBe("not_found");
+    fake.control.seedItems([sshKeyItem({ id: "ppadaptersshkey00000000002", vaultId: VAULT_A, title: "Old", version: 1, privateKeyPem: pkcs8Pem, state: "ARCHIVED" })]);
+    fake.control.serveInactive(true);
+    expect(await signRefusal(adapter.fetchSigningKey(scopeA, "ppadaptersshkey00000000002", {}))).toBe("expired");
+  });
+
+  it("Connect's statuses map as for fetchEntry; a transport error is unavailable without its text", async () => {
+    for (const [status, code] of [[401, "auth_failed"], [403, "forbidden"], [404, "not_found"], [429, "throttled"], [500, "unavailable"]] as const) {
+      const { fake, adapter } = await sshWorld();
+      fake.control.failNext(status, "pp-sign-canary");
+      expect(await signRefusal(adapter.fetchSigningKey(scopeA, SSH_ITEM, {}))).toBe(code);
+    }
+    const leaky = createConnectAdapter({
+      transport: {
+        fetch: async () => {
+          throw new SignKeyError("not_signing_key");
+        },
+      },
+      secret: fixedSecret,
+    });
+    expect(await signRefusal(leaky.fetchSigningKey(scopeA, SSH_ITEM, {}))).toBe("unavailable");
+  });
+
+  it("a scope it cannot serve, or a missing token, is refused and nothing is requested", async () => {
+    const { fake, adapter } = await sshWorld();
+    expect(await signRefusal(adapter.fetchSigningKey({ ...scopeA, container: { endpoint: "http://connect.internal", namespace: VAULT_A } }, SSH_ITEM, {}))).toBe("unavailable");
+    expect(await signRefusal(adapter.fetchSigningKey({ ...scopeA, credentialSlot: "zz" }, SSH_ITEM, {}))).toBe("auth_failed");
+    expect(fake.control.requests()).toEqual([]);
   });
 });

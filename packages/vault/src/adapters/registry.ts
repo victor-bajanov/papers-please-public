@@ -11,6 +11,7 @@ import type { SecretMaterial, VaultProvider, VaultScope } from "@papers-please/c
 import { CONNECT_CAPABILITIES, CONNECT_KIND, connectScopeReady, createConnectAdapter } from "./onepassword-connect/adapter";
 import { secretNameFor } from "./onepassword-connect/auth";
 import type { Transport } from "./onepassword-connect/transport";
+import type { SigningKeyMaterial } from "../sign/key-material";
 
 /** A fetched entry as the vault Worker holds it: the contract's material plus, when the adapter has one, the entry's title. */
 export type ServedMaterial = SecretMaterial & { label?: string };
@@ -35,6 +36,16 @@ export interface ServingAdapter extends VaultProvider {
    * release (approval redesign card B); nothing that decides reads it.
    */
   fetchEntry(scope: VaultScope, ref: string, opts: { version?: string }): Promise<ServedMaterial>;
+  /**
+   * The entry's one SSH private key, for the sign route only (D14, D19): the
+   * same checks and `canServe` rules as `fetchEntry`, read by the adapter's
+   * signing-only reader. Release never calls it, and `fetchEntry` never
+   * returns what it reads. Refuses with a `VaultError`, or a `SignKeyError`
+   * `not_signing_key` when the entry holds no key. Optional: an adapter
+   * without it cannot sign, and a caller answers its absence as
+   * `unavailable` (fail closed).
+   */
+  fetchSigningKey?(scope: VaultScope, ref: string, opts: { version?: string }): Promise<SigningKeyMaterial>;
   canServe(ref: string, version: string | undefined): boolean;
   /**
    * The priming request of the readiness step (R27): one token-bearing

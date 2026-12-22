@@ -19,7 +19,8 @@ import { devSeed } from "./seed";
 
 export { createFakeConnect, FAKE_VAULT_CANARY, tokenDigest } from "./server";
 export type { ConnectField, ConnectItem, ConnectUrl, FakeConnect, FakeConnectControl, FakeConnectOptions } from "./server";
-export { DEV_ITEM_ID, DEV_VAULT_ID, devSeed } from "./seed";
+export { DEV_ITEM_ID, DEV_VAULT_ID, d9KeyItem, devSeed, sshKeyItem } from "./seed";
+export type { D9KeyItemSpec, SshKeyItemSpec } from "./seed";
 
 const DIGEST = /^[0-9a-f]{64}$/;
 

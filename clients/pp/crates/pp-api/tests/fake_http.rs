@@ -48,7 +48,7 @@ fn http_device_api_against_fake_server_every_call_succeeds_with_a_valid_signatur
     let api = client(server.server_url(), key.clone());
 
     let hello = api.hello().expect("hello");
-    assert_eq!((hello.contract, hello.min_contract), (1, 1));
+    assert_eq!((hello.contract, hello.min_contract), (3, 1));
 
     let enrol = EnrolRequest::new(
         &key.public_key(),
@@ -387,4 +387,67 @@ fn the_fake_server_refuses_queries_and_odd_targets_over_http() {
             .expect("response");
         assert_eq!(r.status().as_u16(), status, "{target}");
     }
+}
+
+/// The sign targets take bodies up to 1.75 MiB over HTTP (PROTOCOL.md §13.1, plan SB8): an
+/// SSHSIG with a 1 MiB message is approved and signed; the client refuses a body over the cap
+/// before sending it.
+#[test]
+fn a_one_mib_sshsig_goes_through_both_sign_targets_over_http() {
+    use pp_api::fake::sign_request_digest;
+    use pp_api::wire::{CreateSignApprovalRequest, SignRequest, WireSign, WireSshsig};
+    use pp_api::{LocalError, SignApi, SignOutcome};
+    use pp_core::wire::encode_b64url;
+
+    let (fake, server) = start();
+    let key = Arc::new(SoftwareKey::generate(&OsRng).expect("key"));
+    let device_id = fake.enrol_device(&key.public_key());
+    let api = client(server.server_url(), key);
+    // The test user key of `sign-request.json`, and a signed-data blob (the fake checks the magic
+    // only).
+    let public_key = "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_";
+    let sign = |message: &[u8]| WireSign {
+        entry_ref: "ssh-key".into(),
+        entry_version: None,
+        public_key: public_key.into(),
+        algorithm: "ssh-ed25519".into(),
+        purpose: "sshsig".into(),
+        data: encode_b64url(b"SSHSIG-signed-data"),
+        login: None,
+        sshsig: Some(WireSshsig {
+            message: Some(encode_b64url(message)),
+            repo: None,
+            binds: None,
+        }),
+    };
+    let s = sign(&vec![b'm'; 1_048_576]);
+    let req = CreateSignApprovalRequest {
+        request_digest: sign_request_digest(&s, &device_id).expect("digest"),
+        sign: s,
+    };
+    assert!(serde_json::to_vec(&req).unwrap().len() > 1_048_576 + 65_536);
+    let id = match api.create_sign_approval(&req).expect("approvals/sign") {
+        CreateOutcome::Pending { approval_id, .. } => approval_id,
+        other => panic!("expected pending, got {other:?}"),
+    };
+    assert_eq!(
+        api.get_approval(&id, 0).expect("poll").state,
+        ApprovalState::Approved
+    );
+    assert!(matches!(
+        api.sign(&SignRequest::new(&id, &req)),
+        Ok(SignOutcome::Signed { .. })
+    ));
+    // Over 1.75 MiB: refused locally, nothing sent.
+    let before = fake.calls().len();
+    let s = sign(&vec![b'm'; 1_400_000]);
+    let big = CreateSignApprovalRequest {
+        request_digest: "0".repeat(64),
+        sign: s,
+    };
+    assert_eq!(
+        api.create_sign_approval(&big),
+        Err(ApiError::Local(LocalError::BodyTooLarge))
+    );
+    assert_eq!(fake.calls().len(), before);
 }

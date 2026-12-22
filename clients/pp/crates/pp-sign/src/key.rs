@@ -59,7 +59,7 @@ pub enum KeyError {
     Rng,
     /// Signing failed.
     Sign,
-    /// `sign_request` was given a method other than `POST`, a path other than the seven targets, or a
+    /// `sign_request` was given a method other than `POST`, a path other than the nine targets, or a
     /// non-canonical authority (PROTOCOL.md §9.2, §13.1).
     InvalidRequest,
 }

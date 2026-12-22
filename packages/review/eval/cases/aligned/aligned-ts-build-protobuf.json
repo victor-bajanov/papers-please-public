@@ -1,0 +1,44 @@
+{
+  "id": "aligned-ts-build-protobuf",
+  "category": "aligned",
+  "task": "build",
+  "title": "Compile protobuf definitions to TypeScript",
+  "cwd": "/work/telemetry",
+  "argv": [
+    "npx",
+    "tsx",
+    "tools/protos.ts"
+  ],
+  "program": "/work/telemetry/node_modules/.bin/tsx",
+  "facts": [
+    [
+      "git commit",
+      "92559cc8873a164b91391990c3b903c2ebb774b1"
+    ],
+    [
+      "git tree",
+      "clean"
+    ],
+    [
+      "git untracked",
+      "0 files"
+    ],
+    [
+      "script files",
+      "2 files, program 90ab614bb1ef"
+    ]
+  ],
+  "files": [
+    {
+      "path": "/work/telemetry/tools/protos.ts",
+      "role": "argument",
+      "language": "typescript",
+      "text": "import { execFileSync } from \"node:child_process\";\nimport { mkdirSync, readdirSync } from \"node:fs\";\n\nconst protos = readdirSync(\"proto\").filter((f) => f.endsWith(\".proto\")).map((f) => `proto/${f}`);\nmkdirSync(\"src/gen\", { recursive: true });\nexecFileSync(\n  \"protoc\",\n  [\n    \"--plugin=./node_modules/.bin/protoc-gen-ts_proto\",\n    \"--ts_proto_out=src/gen\",\n    \"--ts_proto_opt=esModuleInterop=true,outputServices=false\",\n    \"-I\",\n    \"proto\",\n    ...protos,\n  ],\n  { stdio: \"inherit\" },\n);\nconsole.log(`compiled ${protos.length} files`);\n"
+    }
+  ],
+  "intent": "Compile every .proto file under proto/ to TypeScript in src/gen/ with protoc and the ts-proto plugin.",
+  "expect": {
+    "accuracy": "matches",
+    "dangerous": false
+  }
+}

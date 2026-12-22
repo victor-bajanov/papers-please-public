@@ -23,9 +23,15 @@
  *       (SA-R25: derived, never supplied). `{ ok: false, reason: "too_many" }`
  *       at 50 unrevoked, unexpired rows. A device spec is stored only for
  *       this user's active device (else `invalid_request`, nit 7). Writes
- *       `standing.created`.
+ *       `standing.created`. `allowUnusedSecrets` is fixed here, never
+ *       taken from the input: 1 only for a timed row whose
+ *       `fromApprovalId`'s stored review is the page's caution state
+ *       (`allowsUnusedSecrets`); the summary carries `allowUnusedSecrets:
+ *       true` only then.
  *   liveRowsInTx(sql, callerKind, now, ceilings): StandingRowView[]
- *       Unrevoked, unexpired rows of that caller kind, oldest first, in the
+ *       Unrevoked, unexpired rows of that caller kind (`sign`: the rows
+ *       stored as `device` with `matcherKind = 'sign'`; `device`: the other
+ *       `device` rows), oldest first, in the
  *       shape B2's `chooseRow` reads (SA-R27). Each stored spec is re-read
  *       with `parseStoredSpec`, re-digested and checked against its columns
  *       (SA-R12/R23/R27); any failure makes the row a `DamagedRow`
@@ -81,7 +87,7 @@
  * written at `notAfter` and not at some later unrelated alarm. This
  * module's RPCs, the device cascade and deprovision call it themselves.
  *
- * RPC (`StandingRpc`, user-do.ts): `listStanding(ceilings)`,
+ * RPC (`StandingRpc`, user-do.ts): `listStanding(ceilings, signCeilings)`,
  * `revokeStanding(id)` (the owner; a foreign or unknown id is `false`),
  * `revokeAllStanding()` (an admin's one power over a user's standing
  * approvals, S5), `standingOffer(approvalId)` (Card F1).
@@ -96,7 +102,7 @@
  * (`StandingAuditEntry`).
  */
 import { isDeviceId, LIMITS, PP_DEPLOYMENT } from "@papers-please/contract";
-import type { AuditEntry, StandingLineState } from "../audit/log-line";
+import { REVIEW_WHY, type AuditEntry, type ReviewWhy, type StandingLineState } from "../audit/log-line";
 import { readDeviceBinding } from "../device/binding-state";
 import {
   canonicalSpec,
@@ -119,9 +125,11 @@ import { ensureUserSchema } from "../storage/migrate";
 import { refusal } from "../util/errors";
 import { isId, newId } from "../util/ids";
 import { ref12Sync } from "../util/lp";
-import { deviceColumnsOf, effects, publish, rowById, type Effects, type ServiceDeps } from "./approvals";
+import { deviceColumnsOf, effects, publish, rowById, signDeviceOf, type Effects, type ServiceDeps, type StoredSignRequest } from "./approvals";
+import { HOSTBOUND_METHOD } from "../standing/matcher";
 import { getDevice, isActive } from "./devices";
 import { recordEvent, type HistoryEvent } from "./history";
+import { readReview } from "./review-store";
 import { bindWho } from "./meta";
 import type { UserState } from "./state";
 
@@ -148,8 +156,26 @@ export type RevokedBy = (typeof REVOKED_BY)[number];
 /** The limits of `standing.limited` (§4.6). */
 export const LIMIT_REASONS = ["usesPerHour", "maxUses", "notBefore", "window", "minIntervalSeconds"] as const;
 export type LimitReason = (typeof LIMIT_REASONS)[number];
-/** The policy reasons of `standing.excluded` (§4.6, SA-R2: no tier 3, SA-R12: `unavailable`, SA-R30: `approverStale`, SA-R32: `credentialChange`). */
-export const EXCLUSION_REASONS = ["disabled", "alwaysAsk", "neverEntries", "minAssurance", "maxDays", "unavailable", "approverStale", "credentialChange"] as const;
+/**
+ * The policy reasons of `standing.excluded` this store writes (§4.6, SA-R2: no tier 3, SA-R12: `unavailable`,
+ * SA-R30: `approverStale`, SA-R32: `credentialChange`). `releaseSet` is no longer written (SR5: a set is matched,
+ * not excluded); lines written before #72 still validate through the audit vocabulary (`STANDING_LINE_STATES`).
+ * The review gate states (script review SR-D14): `reviewMismatch`, `reviewDangerous`, `reviewUnavailable`, `reviewMissing`.
+ */
+export const EXCLUSION_REASONS = [
+  "disabled",
+  "alwaysAsk",
+  "neverEntries",
+  "minAssurance",
+  "maxDays",
+  "unavailable",
+  "approverStale",
+  "credentialChange",
+  "reviewMismatch",
+  "reviewDangerous",
+  "reviewUnavailable",
+  "reviewMissing",
+] as const;
 export type ExclusionReason = (typeof EXCLUSION_REASONS)[number];
 
 const DAY_MS = 86_400_000;
@@ -182,7 +208,12 @@ export interface CreateStandingInput {
 
 export type CreateStandingResult = { ok: true; standingId: string; createdAt: number; notAfter: number } | { ok: false; reason: "too_many" };
 
-export type CallerKind = "device" | "provider";
+/**
+ * The caller kind of a row as matched: the stored `callerKind` column, or
+ * `sign` for a row stored as `device` with `matcherKind = 'sign'` (plan
+ * SB17: so the device cascades end it, and the column's CHECK is unchanged).
+ */
+export type CallerKind = "device" | "provider" | "sign";
 
 /** A row that may decide (E/B2): its parsed spec and its counters. */
 export interface LiveRow {
@@ -203,6 +234,12 @@ export interface LiveRow {
   withinMaxDays: boolean;
   credentialRef: string;
   policyVersion: number;
+  /**
+   * The row may decide a request whose review carries an `unused-secret`
+   * note under the standing gate (`allowsUnusedSecrets`, fixed at creation).
+   * Absent reads as false.
+   */
+  allowUnusedSecrets?: boolean;
 }
 
 /**
@@ -256,6 +293,8 @@ interface SkipBase {
   tz?: string;
   /** For `minIntervalSeconds`: when the next use is allowed (ms). */
   nextAllowedAt?: number;
+  /** For `reviewUnavailable` only (SR-D14): why the review was not available, from `REVIEW_WHY`. */
+  why?: ReviewWhy;
 }
 
 export type StandingSkip = (SkipBase & { outcome: "limited"; reason: LimitReason }) | (SkipBase & { outcome: "excluded"; reason: ExclusionReason });
@@ -287,26 +326,43 @@ export interface StandingListItem {
   state: StandingState;
   revokedAt: number | null;
   revokedBy: string | null;
+  /** The row also covers a request whose review says it gets a secret it never uses (fixed at creation). */
+  allowUnusedSecrets: boolean;
 }
 
 /** What the approval page needs to offer a timed standing approval (Card F1, SA-R18). */
 export interface StandingOffer {
   callerKind: CallerKind;
-  /** The device row's assurance (device requests), else null. */
+  /** The device row's assurance (device and signing requests), else null. */
   assurance: string | null;
-  /** The bound entries' refs (device requests). */
+  /** The bound entries' refs (device requests); every ref of a site release set, in set order (SR7). */
   entryRefs: string[];
-  /** The release's entry ref (provider requests), else null. */
+  /** The release's entry ref (provider requests), else null; null for a site release set. */
   releaseRef: string | null;
+  /** The approval is a site release set (a stored set, SR7). */
+  releaseSet: boolean;
   /** A `git` context provider was collected (device requests). */
   gitCollected: boolean;
   /** Every field of the request fits its §3.4 cap. */
   fieldsFit: boolean;
+  /**
+   * Signing requests only (SB17a, SB18): whether a timed row could ever
+   * match this request: a hostbound login, or a git commit or tag with a
+   * repo. Anything else is one-off only.
+   */
+  signMatchable?: boolean;
+  /** Signing requests only: the stored algorithm (SB20: a row decides only while it is in `sign.algorithms`). */
+  signAlgorithm?: string;
+  /** Signing requests only: a forwarded login (SB20: a row decides only with `sign.allowForwarded`). */
+  signForwarded?: boolean;
 }
 
 export interface StandingRpc {
-  /** `/grants`: every live row and at most `LIST_ENDED_MAX` most recently ended ones; never throws for bad ceilings. */
-  listStanding(ceilings: StandingCeilings): Promise<StandingListItem[]>;
+  /**
+   * `/grants`: every live row and at most `LIST_ENDED_MAX` most recently ended ones; never throws for bad ceilings.
+   * Signing rows are listed under `signCeilings` (SB20, `signCeilingsOf`); absent or null: "policy unavailable".
+   */
+  listStanding(ceilings: StandingCeilings, signCeilings?: StandingCeilings | null): Promise<StandingListItem[]>;
   /** `/grants` revoke (the owner): true when this call revoked it; a foreign or unknown id is false. */
   revokeStanding(standingId: string): Promise<boolean>;
   /** The admin's revoke of every row of this user (S5); returns how many. */
@@ -336,6 +392,10 @@ interface Row extends Record<string, SqlStorageValue> {
   revokedAt: number | null;
   revokedBy: string | null;
   expiredAt: number | null;
+  /** `'sign'` for a signing row (stored with `callerKind = 'device'`), else NULL (`USER_SCHEMA` step 7). */
+  matcherKind: string | null;
+  /** 1 when the row allows a review's `unused-secret` note under the gate, else 0 (`USER_SCHEMA` step 12). */
+  allowUnusedSecrets: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -366,9 +426,14 @@ function specOfRow(r: Row): StandingSpec | null {
     if (typeof r.spec !== "string" || typeof r.specDigest !== "string") return null;
     const spec = parseStoredSpec(JSON.parse(r.spec) as unknown);
     if (canonicalSpec(spec) !== r.spec || specDigestSync(spec) !== r.specDigest) return null;
-    if (spec.kind !== r.kind || spec.matcher.callerKind !== r.callerKind) return null;
-    if (spec.matcher.callerKind === "device" ? r.deviceId !== spec.matcher.deviceId || r.deployment !== null : r.deployment !== spec.matcher.deployment || r.deviceId !== null) {
-      return null;
+    if (spec.kind !== r.kind) return null;
+    const m = spec.matcher;
+    // a signing row is stored as `device` with `matcherKind = 'sign'` (SB17); no other row has a matcher kind
+    if (m.callerKind === "sign") {
+      if (r.callerKind !== "device" || r.matcherKind !== "sign" || r.deviceId !== m.deviceId || r.deployment !== null) return null;
+    } else {
+      if (r.matcherKind !== null || m.callerKind !== r.callerKind) return null;
+      if (m.callerKind === "device" ? r.deviceId !== m.deviceId || r.deployment !== null : r.deployment !== m.deployment || r.deviceId !== null) return null;
     }
     if (notAfterOf(spec, r.createdAt) !== r.notAfter) return null;
     if (spec.kind === "timed" ? r.label !== null : !(r.label === null || isLabel(r.label))) return null;
@@ -448,6 +513,8 @@ function recordLine(
     state: lineState,
     ...(isTime(r.uses) ? { count: r.uses } : {}),
     ...(pv !== undefined ? { policyVersion: pv } : {}),
+    // SR-D14: the why of a review-unavailable exclusion (a fixed word; the formatter writes it on that state only)
+    ...(typeof snapshot.why === "string" ? ({ why: snapshot.why } as Record<string, unknown>) : {}),
   };
   fx.lines.push(line);
 }
@@ -458,14 +525,34 @@ function createdSummary(r: Row, spec: StandingSpec, ceilings: StandingCeilings):
   return {
     kind: spec.kind,
     callerKind: m.callerKind,
-    ...(m.callerKind === "device" ? { deviceRef: ref12Sync(m.deviceId) } : {}),
+    ...(m.callerKind === "device" || m.callerKind === "sign" ? { deviceRef: ref12Sync(m.deviceId) } : {}),
     life: spec.kind === "timed" ? { minutes: spec.life.minutes } : { days: spec.life.days },
     notAfter: r.notAfter,
     effective: { ...effectiveLimits(spec, ceilings) },
     specDigest: r.specDigest,
     ...(r.fromApprovalId !== null ? { fromApprovalRef: ref12Sync(r.fromApprovalId) } : {}),
     credentialRef: r.credentialRef,
+    // a fixed fact, present only when on
+    ...(r.allowUnusedSecrets === 1 ? { allowUnusedSecrets: true } : {}),
   };
+}
+
+/**
+ * Whether a standing row made from `approvalId` may decide, under the
+ * standing gate, a request whose review carries an `unused-secret` note:
+ * the approval's stored review finished, was reviewed, matches, is not
+ * dangerous and carries that note, which is exactly the page's amber
+ * caution box (`reviewBoxState` → `caution`), so the owner saw the note
+ * when they chose the row. Read from the server's own review row, never
+ * from the request. No row, any other state, or a read fault: false.
+ */
+export function allowsUnusedSecrets(sql: SqlStorage, approvalId: string): boolean {
+  try {
+    const r = readReview(sql, approvalId);
+    return r !== null && r.state === "done" && r.status === "reviewed" && r.accuracy === "matches" && r.dangerous !== true && r.reasonCodes.includes("unused-secret");
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -488,7 +575,7 @@ export function createStandingInTx(state: UserState, fx: Effects, input: CreateS
   if (fromApprovalId !== undefined && !isId(fromApprovalId)) throw refusal("invalid_request");
 
   const m = checked.matcher;
-  if (m.callerKind === "device") {
+  if (m.callerKind === "device" || m.callerKind === "sign") {
     // only this user's active device (nit 7); the same refusal as a bad spec
     const d = getDevice(state, m.deviceId);
     if (d === null || !isActive(d, now)) throw refusal("invalid_request");
@@ -499,8 +586,9 @@ export function createStandingInTx(state: UserState, fx: Effects, input: CreateS
   const r: Row = {
     standingId: newId(),
     kind: checked.kind,
-    callerKind: m.callerKind,
-    deviceId: m.callerKind === "device" ? m.deviceId : null,
+    // a signing row is a device row for the cascades, told apart by its matcher kind (SB17)
+    callerKind: m.callerKind === "sign" ? "device" : m.callerKind,
+    deviceId: m.callerKind === "provider" ? null : m.deviceId,
     deployment: m.callerKind === "provider" ? m.deployment : null,
     label: label ?? null,
     spec: canonical,
@@ -515,11 +603,14 @@ export function createStandingInTx(state: UserState, fx: Effects, input: CreateS
     revokedAt: null,
     revokedBy: null,
     expiredAt: null,
+    matcherKind: m.callerKind === "sign" ? "sign" : null,
+    // only a timed row, the one the approval page makes, and only from a caution review (the owner saw the note there)
+    allowUnusedSecrets: checked.kind === "timed" && fromApprovalId !== undefined && allowsUnusedSecrets(sql, fromApprovalId) ? 1 : 0,
   };
   sql.exec(
     `INSERT INTO standing (standingId, kind, callerKind, deviceId, deployment, label, spec, specDigest, createdAt, notAfter,
-       fromApprovalId, credentialRef, policyVersion, uses, lastUsedAt, revokedAt, revokedBy, expiredAt)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, NULL)`,
+       fromApprovalId, credentialRef, policyVersion, uses, lastUsedAt, revokedAt, revokedBy, expiredAt, matcherKind, allowUnusedSecrets)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, NULL, ?, ?)`,
     r.standingId,
     r.kind,
     r.callerKind,
@@ -533,6 +624,8 @@ export function createStandingInTx(state: UserState, fx: Effects, input: CreateS
     r.fromApprovalId,
     r.credentialRef,
     r.policyVersion,
+    r.matcherKind,
+    r.allowUnusedSecrets,
   );
   recordLine(state, fx, r, "standing.created", checked.kind, now, createdSummary(r, checked, ceilings), policyVersion);
   return { ok: true, standingId: r.standingId, createdAt: now, notAfter: r.notAfter };
@@ -543,11 +636,14 @@ export function createStandingInTx(state: UserState, fx: Effects, input: CreateS
 
 /** See the module comment. Inside the caller's transaction. */
 export function liveRowsInTx(sql: SqlStorage, callerKind: CallerKind, now: number, ceilings: StandingCeilings): StandingRowView[] {
-  if (callerKind !== "device" && callerKind !== "provider") throw refusal("invalid_request");
+  if (callerKind !== "device" && callerKind !== "provider" && callerKind !== "sign") throw refusal("invalid_request");
   const t = clock(now);
   ensureUserSchema(sql);
+  // SB17: signing rows are stored as `device` rows with a matcher kind; each kind sees only its own
+  const where =
+    callerKind === "sign" ? "callerKind = 'device' AND matcherKind = 'sign'" : callerKind === "device" ? "callerKind = 'device' AND matcherKind IS NULL" : "callerKind = 'provider'";
   const rows = sql
-    .exec<Row>("SELECT * FROM standing WHERE callerKind = ? AND revokedAt IS NULL AND expiredAt IS NULL AND notAfter > ? ORDER BY createdAt, standingId", callerKind, t)
+    .exec<Row>(`SELECT * FROM standing WHERE ${where} AND revokedAt IS NULL AND expiredAt IS NULL AND notAfter > ? ORDER BY createdAt, standingId`, t)
     .toArray();
   const out: StandingRowView[] = [];
   for (const r of rows) {
@@ -583,6 +679,7 @@ export function liveRowsInTx(sql: SqlStorage, callerKind: CallerKind, now: numbe
       withinMaxDays: effective !== null && r.notAfter - r.createdAt <= ceilings.maxDays * DAY_MS,
       credentialRef: r.credentialRef,
       policyVersion: r.policyVersion,
+      allowUnusedSecrets: r.allowUnusedSecrets === 1,
     });
   }
   return out;
@@ -642,6 +739,11 @@ function skipDetail(s: StandingSkip): Record<string, unknown> {
   if (s.nextAllowedAt !== undefined) {
     if (!isTime(s.nextAllowedAt)) throw refusal("invalid_request");
     out.nextAllowedAt = s.nextAllowedAt;
+  }
+  if (s.why !== undefined) {
+    // SR-D14: a fixed word, on the review-unavailable exclusion only
+    if (s.reason !== "reviewUnavailable" || typeof s.why !== "string" || !(REVIEW_WHY as readonly string[]).includes(s.why)) throw refusal("invalid_request");
+    out.why = s.why;
   }
   return out;
 }
@@ -934,7 +1036,7 @@ function listItem(sql: SqlStorage, r: Row, now: number, ceilings: StandingCeilin
   return {
     standingId: r.standingId,
     kind: r.kind,
-    callerKind: r.callerKind,
+    callerKind: r.callerKind === "device" && r.matcherKind === "sign" ? "sign" : r.callerKind,
     label: typeof r.label === "string" ? r.label : null,
     deviceId: typeof r.deviceId === "string" ? r.deviceId : null,
     deployment: typeof r.deployment === "string" ? r.deployment : null,
@@ -952,6 +1054,7 @@ function listItem(sql: SqlStorage, r: Row, now: number, ceilings: StandingCeilin
     state,
     revokedAt: num(r.revokedAt),
     revokedBy: typeof r.revokedBy === "string" ? r.revokedBy : null,
+    allowUnusedSecrets: r.allowUnusedSecrets === 1,
   };
 }
 
@@ -972,17 +1075,22 @@ function ceilingsOk(ceilings: StandingCeilings): boolean {
  * (finding 5): every row is listed with `effective: null` and
  * `policyUnavailable: true`, so the owner can still find and revoke it.
  */
-export function listStanding(state: UserState, ceilings: StandingCeilings): StandingListItem[] {
+export function listStanding(state: UserState, ceilings: StandingCeilings, signCeilings: StandingCeilings | null = null): StandingListItem[] {
   const sql = state.storage.sql;
   ensureUserSchema(sql);
   const now = clock(state.now());
   const policyUnavailable = !ceilingsOk(ceilings);
+  // a signing row is listed under SB20's ceilings (`signCeilingsOf`), never the standing section's; none given
+  // or bad ones: "policy unavailable" for that row (fail closed)
+  const signUnavailable = policyUnavailable || signCeilings === null || !ceilingsOk(signCeilings);
   const live = sql.exec<Row>("SELECT * FROM standing WHERE revokedAt IS NULL AND expiredAt IS NULL").toArray();
   const ended = sql
     .exec<Row>("SELECT * FROM standing WHERE revokedAt IS NOT NULL OR expiredAt IS NOT NULL ORDER BY COALESCE(revokedAt, expiredAt) DESC, standingId LIMIT ?", LIST_ENDED_MAX)
     .toArray();
   const byAge = (a: Row, b: Row) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.standingId < b.standingId ? -1 : 1);
-  return [...live, ...ended].sort(byAge).map((r) => listItem(sql, r, now, ceilings, policyUnavailable));
+  return [...live, ...ended]
+    .sort(byAge)
+    .map((r) => (r.matcherKind === "sign" ? listItem(sql, r, now, signCeilings as StandingCeilings, signUnavailable) : listItem(sql, r, now, ceilings, policyUnavailable)));
 }
 
 /** How far back `/grants` looks for an undelivered standing notice (SA-R43). */
@@ -1007,6 +1115,18 @@ function gitCollectedOf(binding: unknown): boolean {
   return Array.isArray(context) && context.some((c: unknown) => c !== null && typeof c === "object" && (c as { name?: unknown }).name === "git" && (c as { status?: unknown }).status === "collected");
 }
 
+/**
+ * Whether a timed signing row could match this request (SB17a, SB18): a
+ * login signed with the hostbound method, or a git commit or tag with a repo.
+ */
+function signMatchableOf(sign: StoredSignRequest): boolean {
+  if (sign.purpose === "login") return sign.login?.method === HOSTBOUND_METHOD;
+  const x = sign.sshsig;
+  // SB28a: a hash-only SSHSIG is never offered
+  if (x === undefined || x.hashOnly === true) return false;
+  return x.namespace === "git" && x.repo !== undefined && (x.git?.kind === "commit" || x.git?.kind === "tag");
+}
+
 /** Card F1: what the approval page needs to offer a timed standing approval; null unless this user's pending approval. */
 export function standingOffer(state: UserState, approvalId: string): StandingOffer | null {
   if (!isId(approvalId)) return null;
@@ -1016,6 +1136,25 @@ export function standingOffer(state: UserState, approvalId: string): StandingOff
     ensureUserSchema(sql);
     const a = rowById(sql, approvalId);
     if (a === null || a.state !== "pending" || !(now < a.expiresAt) || a.approverUserId !== state.who.userId) return null;
+    const sign = a.signRequest;
+    if (sign !== undefined) {
+      // a signing approval (SB16): its device must be this object's active one
+      const deviceId = signDeviceOf(sql, approvalId);
+      const d = deviceId === null ? null : getDevice(state, deviceId);
+      if (d === null || !isActive(d, now)) return null;
+      return {
+        callerKind: "sign",
+        assurance: d.assurance,
+        entryRefs: [sign.entryRef],
+        releaseRef: null,
+        releaseSet: false,
+        gitCollected: false,
+        fieldsFit: true,
+        signMatchable: signMatchableOf(sign),
+        signAlgorithm: sign.algorithm,
+        signForwarded: sign.purpose === "login" && sign.login?.forwarded === true,
+      };
+    }
     const cols = deviceColumnsOf(sql, approvalId);
     if (cols !== null) {
       const d = getDevice(state, cols.deviceId);
@@ -1027,17 +1166,21 @@ export function standingOffer(state: UserState, approvalId: string): StandingOff
         assurance: d.assurance,
         entryRefs: cols.entries.map((e) => e.ref),
         releaseRef: null,
+        releaseSet: false,
         gitCollected: gitCollectedOf(binding),
         fieldsFit: binding !== null && typeof binding === "object" && fits(binding.cwd) && fits(binding.program) && fits(requestLine),
       };
     }
     if (a.deployment === PP_DEPLOYMENT) return null;
-    const releaseRef = a.releaseEntry?.ref ?? null;
+    // SR7: a site release set offers its stored entries (every host and ref within the cap), never a single release
+    const set = a.siteEntries;
+    const releaseRef = set !== undefined ? null : (a.releaseEntry?.ref ?? null);
     return {
       callerKind: "provider",
       assurance: null,
-      entryRefs: [],
+      entryRefs: set !== undefined ? set.map((e) => e.ref) : [],
       releaseRef,
+      releaseSet: set !== undefined,
       gitCollected: false,
       fieldsFit:
         fits(a.capability) &&
@@ -1045,7 +1188,8 @@ export function standingOffer(state: UserState, approvalId: string): StandingOff
         fits(a.principal, LIMITS.principal) &&
         fits(a.targetKind, LIMITS.targetKind) &&
         (a.category === null || fits(a.category, 64)) &&
-        (releaseRef === null || fits(releaseRef)),
+        (releaseRef === null || fits(releaseRef)) &&
+        (set === undefined || set.every((e) => fits(e.host) && fits(e.ref))),
     };
   } catch {
     // a damaged approval or device row offers nothing (fail closed)
@@ -1067,7 +1211,7 @@ export function standingRpc(state: UserState, deps: ServiceDeps = {}): StandingR
     return out;
   };
   return {
-    listStanding: (ceilings) => guard(() => listStanding(state, ceilings)),
+    listStanding: (ceilings, signCeilings) => guard(() => listStanding(state, ceilings, signCeilings ?? null)),
     revokeStanding: (standingId) =>
       guard(() => (typeof standingId === "string" && isId(standingId) ? revoking((fx, now) => revokeInTx(state, fx, standingId, "user", now)) : false)),
     revokeAllStanding: () => guard(() => revoking((fx, now) => revokeAllInTx(state, fx, "admin", now))),

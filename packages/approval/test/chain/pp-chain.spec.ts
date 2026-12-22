@@ -41,7 +41,9 @@ import {
   type RunnerConsole,
 } from "./support";
 import {
+  APPROVALS_SIGN_VECTOR,
   APPROVALS_VECTOR,
+  APPROVALS_V3_VECTOR,
   CANCEL_VECTOR,
   chainDevice,
   ENROL_STATUS_VECTOR,
@@ -50,6 +52,7 @@ import {
   HELLO_VECTOR,
   MAIN_SCENARIO,
   RELEASE_VECTOR,
+  SIGN_VECTOR,
   SIGNATURE_VECTORS,
   TEST_RECIPIENT,
   TEST_SERVER_KEY,
@@ -197,7 +200,7 @@ describe("chain: a pp device → approvals Worker and vault Worker (P4B-15)", ()
   it("exit: enrol → /devices lookup and finish with a passkey → enrol/status enrolled with the server key → approvals → approve on the site → approvals/get approved → release through the vault Worker opens the seeded values and the signature verifies; a second release is no_grant", async () => {
     const alice = await owner("pp-exit-alice");
     const dev = await chainDevice();
-    expect(await dev.hello()).toEqual({ status: 200, body: { contract: 1, minContract: 1, features: ["pp-v1"] } });
+    expect(await dev.hello()).toEqual({ status: 200, body: { contract: 3, minContract: 1, features: ["pp-v1"] } });
     await enrolDevice(alice, dev);
 
     const { approvalId, requestDigest } = await ask(dev);
@@ -360,13 +363,18 @@ describe("chain: a pp device → approvals Worker and vault Worker (P4B-15)", ()
     expect(files.filter(([, j]) => j.request === undefined).map(([f]) => f)).toEqual(["errors.json"]);
     const examples = files.filter(([, j]) => j.request !== undefined).map(([, j]) => j.endpoint);
     // the signed targets: each built from its inputs, sent, and compared byte for byte (the signature verifies; ECDSA is randomised)
-    const cases: Array<[typeof ENROL_VECTOR, (d: DeviceClient) => Promise<unknown>]> = [
+    const cases: Array<[Pick<typeof ENROL_VECTOR, "endpoint" | "signedBy" | "now"> & { request: Omit<typeof ENROL_VECTOR.request, "body"> }, (d: DeviceClient) => Promise<unknown>]> = [
       [ENROL_VECTOR, (d) => d.enrol({ name: ENROL_VECTOR.request.body.name, assurance: ENROL_VECTOR.request.body.assurance, platform: ENROL_VECTOR.request.body.platform })],
       [ENROL_STATUS_VECTOR, (d) => d.enrolStatus()],
       [APPROVALS_VECTOR, (d) => d.approvals(d.mainScenario())],
+      [APPROVALS_V3_VECTOR, (d) => d.approvalsV3(structuredClone(APPROVALS_V3_VECTOR.request.body))],
       [GET_VECTOR, (d) => d.get(GET_VECTOR.request.body.approvalId, GET_VECTOR.request.body.waitMs)],
       [CANCEL_VECTOR, (d) => d.cancel(CANCEL_VECTOR.request.body.approvalId)],
       [RELEASE_VECTOR, (d) => d.release(RELEASE_VECTOR.request.body.approvalId, RELEASE_VECTOR.request.body.requestDigest)],
+      // pp ssh-agent (P9): the two signing examples, built from their `sign` member; the client computes the digest itself
+      // (SB10), which must be the example's. Recorded, not sent: the chain's vault cannot sign on this workerd (SB1a).
+      [APPROVALS_SIGN_VECTOR, (d) => d.approvalsSign(structuredClone(APPROVALS_SIGN_VECTOR.request.body.sign))],
+      [SIGN_VECTOR, async (d) => d.signRequest(SIGN_VECTOR.request.body.approvalId!, await d.signDigest(SIGN_VECTOR.request.body.sign), structuredClone(SIGN_VECTOR.request.body.sign))],
     ];
     expect([...examples].sort()).toEqual(["hello", ...cases.map(([v]) => v.endpoint)].sort());
     for (const [v, send] of cases) {
@@ -483,7 +491,7 @@ describe("chain: a pp device → approvals Worker and vault Worker (P4B-15)", ()
 
   it("a tenant that serves no pp (beta): hello lists no feature, signed targets are 404, and the vault Worker serves no release on its host", async () => {
     const dev = await chainDevice({ authority: HOSTS.beta });
-    expect(await dev.hello()).toEqual({ status: 200, body: { contract: 1, minContract: 1, features: [] } });
+    expect(await dev.hello()).toEqual({ status: 200, body: { contract: 3, minContract: 1, features: [] } });
     expect(await dev.enrol({ name: DEVICE_NAME, assurance: "tpm", platform: "linux" })).toEqual({ status: 404, body: { error: "not_found" } });
     expect(await dev.enrolStatus()).toEqual({ status: 404, body: { error: "not_found" } });
     expect(await dev.approvals(dev.mainScenario(MAPPING))).toEqual({ status: 404, body: { error: "not_found" } });

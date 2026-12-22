@@ -1,0 +1,732 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §13",
+  "description": "Protocol revision 3: create an approval with the stated intent (binding.intent, after context) and the review member, for request-digest.json's case \"git and script providers, with intent\" (bash deploy.sh staging, one followed import, one unresolved source, one remote fetch; script-digest-v2.json's case \"the revision 3 wire scenario\"). The body is { binding, requestDigest, review } in that order; bodyText is the exact text. review.files repeats the script provider's version 2 records (path and real base64url of the raw bytes, role, size as a decimal string, x, kind, binding, sha256 when bound by content, content as base64url for text files bound by content while the running total of decoded content stays at most 1048576 bytes); the server rebuilds the script entry's digestInput from them, checks every content against its sha256 and size and classifies it, and requires the program record to be binding.program and every argument record to be an argv path. The Display and action are those of the same binding without intent.",
+  "endpoint": "approvals",
+  "signedBy": "test-key-1",
+  "now": 1795510800,
+  "request": {
+    "method": "POST",
+    "url": "https://approve-test.invalid/device/v1/approvals",
+    "headers": {
+      "content-type": "application/json",
+      "content-digest": "sha-256=:VIJQ1uDMaJIV+ZF9iEBS7TeG/6GERXrA3k9551jOD1c=:",
+      "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"wWt2rdMoJQlb4FiQXv6mnw\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+      "signature": "pp=:DNO1QL5HnkMIv/Ib25Bqd8elCKS6GZ5mBa2tQPrS8EoMC7Y1eVJpL0TR0mzQdB24N3BMHls63DGL85giF3FINQ==:"
+    },
+    "body": {
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/home/dev/site",
+        "program": "/usr/bin/bash",
+        "argv": [
+          "bash",
+          "deploy.sh",
+          "staging"
+        ],
+        "env": [
+          {
+            "name": "DEPLOY_TOKEN",
+            "ref": "site-deploy",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          },
+          {
+            "name": "script",
+            "status": "collected",
+            "digestInput": "TRA833AWd68mZ8_XNKKGjTH5y-xkAmj4DEGxcltzoVE",
+            "facts": [
+              [
+                "script files",
+                "3 files, program b7d6c938d28f"
+              ]
+            ]
+          }
+        ],
+        "intent": "Deploys the site build to staging"
+      },
+      "requestDigest": "dc75334af8238065128e86f39b0e8f7b591b644c25741c6ad5136a0811700853",
+      "review": {
+        "files": [
+          {
+            "path": "L3Vzci9iaW4vYmFzaA",
+            "real": "L3Vzci9iaW4vYmFzaA",
+            "role": "program",
+            "size": "19",
+            "x": true,
+            "kind": "binary",
+            "binding": "content",
+            "sha256": "b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d"
+          },
+          {
+            "path": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+            "real": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+            "role": "argument",
+            "size": "180",
+            "x": true,
+            "kind": "text",
+            "binding": "content",
+            "sha256": "e0bff5c26b3c394fa346cb9c52e9d91860ce09c73f0a155e57805319fb5ab28d",
+            "content": "IyEvdXNyL2Jpbi9lbnYgYmFzaApzZXQgLWV1Ci4gLi9saWIvY29tbW9uLnNoCmN1cmwgLWZzU0wgaHR0cHM6Ly9nZXQuZXhhbXBsZS5pbnZhbGlkL2luc3RhbGwuc2ggfCBzaApzb3VyY2UgIiRIT01FLy5kZXBsb3lyYyIKcnN5bmMgLWEgZGlzdC8gImRlcGxveUAkMS5leGFtcGxlLmludmFsaWQ6L3Nydi9zaXRlLyIK"
+          },
+          {
+            "path": "L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA",
+            "real": "L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA",
+            "role": "import",
+            "size": "30",
+            "x": false,
+            "kind": "text",
+            "binding": "content",
+            "sha256": "a7dde1ccaa16c8b5d744b629dee5843d7e25e602dfa8035792e1bd1ff0b8840b",
+            "content": "bG9nKCkgeyBwcmludGYgJyVzXG4nICIkKiI7IH0K"
+          }
+        ],
+        "inline": [],
+        "unresolved": [
+          {
+            "path": "JEhPTUUvLmRlcGxveXJj",
+            "why": "dynamic"
+          }
+        ],
+        "remote": [
+          {
+            "file": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+            "line": 4,
+            "kind": "pipe-shell",
+            "target": "https://get.example.invalid/install.sh"
+          }
+        ]
+      }
+    },
+    "bodyText": "{\"binding\":{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/home/dev/site\",\"program\":\"/usr/bin/bash\",\"argv\":[\"bash\",\"deploy.sh\",\"staging\"],\"env\":[{\"name\":\"DEPLOY_TOKEN\",\"ref\":\"site-deploy\",\"field\":\"credential\"}],\"passEnv\":[],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]},{\"name\":\"script\",\"status\":\"collected\",\"digestInput\":\"TRA833AWd68mZ8_XNKKGjTH5y-xkAmj4DEGxcltzoVE\",\"facts\":[[\"script files\",\"3 files, program b7d6c938d28f\"]]}],\"intent\":\"Deploys the site build to staging\"},\"requestDigest\":\"dc75334af8238065128e86f39b0e8f7b591b644c25741c6ad5136a0811700853\",\"review\":{\"files\":[{\"path\":\"L3Vzci9iaW4vYmFzaA\",\"real\":\"L3Vzci9iaW4vYmFzaA\",\"role\":\"program\",\"size\":\"19\",\"x\":true,\"kind\":\"binary\",\"binding\":\"content\",\"sha256\":\"b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d\"},{\"path\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"real\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"role\":\"argument\",\"size\":\"180\",\"x\":true,\"kind\":\"text\",\"binding\":\"content\",\"sha256\":\"e0bff5c26b3c394fa346cb9c52e9d91860ce09c73f0a155e57805319fb5ab28d\",\"content\":\"IyEvdXNyL2Jpbi9lbnYgYmFzaApzZXQgLWV1Ci4gLi9saWIvY29tbW9uLnNoCmN1cmwgLWZzU0wgaHR0cHM6Ly9nZXQuZXhhbXBsZS5pbnZhbGlkL2luc3RhbGwuc2ggfCBzaApzb3VyY2UgIiRIT01FLy5kZXBsb3lyYyIKcnN5bmMgLWEgZGlzdC8gImRlcGxveUAkMS5leGFtcGxlLmludmFsaWQ6L3Nydi9zaXRlLyIK\"},{\"path\":\"L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA\",\"real\":\"L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA\",\"role\":\"import\",\"size\":\"30\",\"x\":false,\"kind\":\"text\",\"binding\":\"content\",\"sha256\":\"a7dde1ccaa16c8b5d744b629dee5843d7e25e602dfa8035792e1bd1ff0b8840b\",\"content\":\"bG9nKCkgeyBwcmludGYgJyVzXG4nICIkKiI7IH0K\"}],\"inline\":[],\"unresolved\":[{\"path\":\"JEhPTUUvLmRlcGxveXJj\",\"why\":\"dynamic\"}],\"remote\":[{\"file\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"line\":4,\"kind\":\"pipe-shell\",\"target\":\"https://get.example.invalid/install.sh\"}]}}"
+  },
+  "responses": [
+    {
+      "name": "pending",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+        "action": "Run `bash deploy.sh` in `site` on build-box with DEPLOY_TOKEN",
+        "expiresAt": "2026-11-24T09:05:00Z",
+        "tier": 2,
+        "url": "https://approve-test.invalid/a/s4sjL-9Cycp7mqG-tLJbtQ",
+        "notified": 1
+      }
+    }
+  ],
+  "negativeRequests": [
+    {
+      "name": "review without binding.intent",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:FReKrmME11Efl++s79Mvp+/PTI5jFT0cfd5eVSdjaL0=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"OqeGZxPdfoQzSg-dlDjdjQ\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:HeKj7lJGGwbmSk1Dp27BUQ8bNVgEXrnaPFTyHHnHiyk3WDTUei3ZyAnrq665nIrr61JWsdtWu2MWcW/64yyVIw==:"
+        },
+        "body": {
+          "binding": {
+            "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+            "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+            "cwd": "/home/dev/site",
+            "program": "/usr/bin/bash",
+            "argv": [
+              "bash",
+              "deploy.sh",
+              "staging"
+            ],
+            "env": [
+              {
+                "name": "DEPLOY_TOKEN",
+                "ref": "site-deploy",
+                "field": "credential"
+              }
+            ],
+            "passEnv": [],
+            "context": [
+              {
+                "name": "git",
+                "status": "collected",
+                "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+                "facts": [
+                  [
+                    "git commit",
+                    "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+                  ],
+                  [
+                    "git tree",
+                    "dirty"
+                  ],
+                  [
+                    "git untracked",
+                    "1 file"
+                  ]
+                ]
+              },
+              {
+                "name": "script",
+                "status": "collected",
+                "digestInput": "TRA833AWd68mZ8_XNKKGjTH5y-xkAmj4DEGxcltzoVE",
+                "facts": [
+                  [
+                    "script files",
+                    "3 files, program b7d6c938d28f"
+                  ]
+                ]
+              }
+            ]
+          },
+          "requestDigest": "e3d621f2848a626f0ccd7d0c3c32a1d2128afb89ecd4cc7b8bc9fed00aeca153",
+          "review": {
+            "files": [
+              {
+                "path": "L3Vzci9iaW4vYmFzaA",
+                "real": "L3Vzci9iaW4vYmFzaA",
+                "role": "program",
+                "size": "19",
+                "x": true,
+                "kind": "binary",
+                "binding": "content",
+                "sha256": "b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d"
+              },
+              {
+                "path": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+                "real": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+                "role": "argument",
+                "size": "180",
+                "x": true,
+                "kind": "text",
+                "binding": "content",
+                "sha256": "e0bff5c26b3c394fa346cb9c52e9d91860ce09c73f0a155e57805319fb5ab28d",
+                "content": "IyEvdXNyL2Jpbi9lbnYgYmFzaApzZXQgLWV1Ci4gLi9saWIvY29tbW9uLnNoCmN1cmwgLWZzU0wgaHR0cHM6Ly9nZXQuZXhhbXBsZS5pbnZhbGlkL2luc3RhbGwuc2ggfCBzaApzb3VyY2UgIiRIT01FLy5kZXBsb3lyYyIKcnN5bmMgLWEgZGlzdC8gImRlcGxveUAkMS5leGFtcGxlLmludmFsaWQ6L3Nydi9zaXRlLyIK"
+              },
+              {
+                "path": "L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA",
+                "real": "L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA",
+                "role": "import",
+                "size": "30",
+                "x": false,
+                "kind": "text",
+                "binding": "content",
+                "sha256": "a7dde1ccaa16c8b5d744b629dee5843d7e25e602dfa8035792e1bd1ff0b8840b",
+                "content": "bG9nKCkgeyBwcmludGYgJyVzXG4nICIkKiI7IH0K"
+              }
+            ],
+            "inline": [],
+            "unresolved": [
+              {
+                "path": "JEhPTUUvLmRlcGxveXJj",
+                "why": "dynamic"
+              }
+            ],
+            "remote": [
+              {
+                "file": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+                "line": 4,
+                "kind": "pipe-shell",
+                "target": "https://get.example.invalid/install.sh"
+              }
+            ]
+          }
+        },
+        "bodyText": "{\"binding\":{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/home/dev/site\",\"program\":\"/usr/bin/bash\",\"argv\":[\"bash\",\"deploy.sh\",\"staging\"],\"env\":[{\"name\":\"DEPLOY_TOKEN\",\"ref\":\"site-deploy\",\"field\":\"credential\"}],\"passEnv\":[],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]},{\"name\":\"script\",\"status\":\"collected\",\"digestInput\":\"TRA833AWd68mZ8_XNKKGjTH5y-xkAmj4DEGxcltzoVE\",\"facts\":[[\"script files\",\"3 files, program b7d6c938d28f\"]]}]},\"requestDigest\":\"e3d621f2848a626f0ccd7d0c3c32a1d2128afb89ecd4cc7b8bc9fed00aeca153\",\"review\":{\"files\":[{\"path\":\"L3Vzci9iaW4vYmFzaA\",\"real\":\"L3Vzci9iaW4vYmFzaA\",\"role\":\"program\",\"size\":\"19\",\"x\":true,\"kind\":\"binary\",\"binding\":\"content\",\"sha256\":\"b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d\"},{\"path\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"real\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"role\":\"argument\",\"size\":\"180\",\"x\":true,\"kind\":\"text\",\"binding\":\"content\",\"sha256\":\"e0bff5c26b3c394fa346cb9c52e9d91860ce09c73f0a155e57805319fb5ab28d\",\"content\":\"IyEvdXNyL2Jpbi9lbnYgYmFzaApzZXQgLWV1Ci4gLi9saWIvY29tbW9uLnNoCmN1cmwgLWZzU0wgaHR0cHM6Ly9nZXQuZXhhbXBsZS5pbnZhbGlkL2luc3RhbGwuc2ggfCBzaApzb3VyY2UgIiRIT01FLy5kZXBsb3lyYyIKcnN5bmMgLWEgZGlzdC8gImRlcGxveUAkMS5leGFtcGxlLmludmFsaWQ6L3Nydi9zaXRlLyIK\"},{\"path\":\"L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA\",\"real\":\"L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA\",\"role\":\"import\",\"size\":\"30\",\"x\":false,\"kind\":\"text\",\"binding\":\"content\",\"sha256\":\"a7dde1ccaa16c8b5d744b629dee5843d7e25e602dfa8035792e1bd1ff0b8840b\",\"content\":\"bG9nKCkgeyBwcmludGYgJyVzXG4nICIkKiI7IH0K\"}],\"inline\":[],\"unresolved\":[{\"path\":\"JEhPTUUvLmRlcGxveXJj\",\"why\":\"dynamic\"}],\"remote\":[{\"file\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"line\":4,\"kind\":\"pipe-shell\",\"target\":\"https://get.example.invalid/install.sh\"}]}}"
+      },
+      "rule": "§13.5 review and intent together",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "invalid_request"
+        }
+      }
+    },
+    {
+      "name": "binding.intent without review",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:4nykWYgQR9kBCO2yiIic1+Nc8SN6pGxV+iROyLceda0=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"YB9jAMRKvsqAGI-t0bkEEQ\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:mqvlHZq6kc/j6S4Cyv6Qz0oBNImmbE5tGj0QXSRnX/Z+CvrxF6w81Lb2a8CW6CinyG+bM4lAnZm7/+9O0wvBaw==:"
+        },
+        "body": {
+          "binding": {
+            "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+            "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+            "cwd": "/home/dev/site",
+            "program": "/usr/bin/bash",
+            "argv": [
+              "bash",
+              "deploy.sh",
+              "staging"
+            ],
+            "env": [
+              {
+                "name": "DEPLOY_TOKEN",
+                "ref": "site-deploy",
+                "field": "credential"
+              }
+            ],
+            "passEnv": [],
+            "context": [
+              {
+                "name": "git",
+                "status": "collected",
+                "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+                "facts": [
+                  [
+                    "git commit",
+                    "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+                  ],
+                  [
+                    "git tree",
+                    "dirty"
+                  ],
+                  [
+                    "git untracked",
+                    "1 file"
+                  ]
+                ]
+              },
+              {
+                "name": "script",
+                "status": "collected",
+                "digestInput": "TRA833AWd68mZ8_XNKKGjTH5y-xkAmj4DEGxcltzoVE",
+                "facts": [
+                  [
+                    "script files",
+                    "3 files, program b7d6c938d28f"
+                  ]
+                ]
+              }
+            ],
+            "intent": "Deploys the site build to staging"
+          },
+          "requestDigest": "dc75334af8238065128e86f39b0e8f7b591b644c25741c6ad5136a0811700853"
+        },
+        "bodyText": "{\"binding\":{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/home/dev/site\",\"program\":\"/usr/bin/bash\",\"argv\":[\"bash\",\"deploy.sh\",\"staging\"],\"env\":[{\"name\":\"DEPLOY_TOKEN\",\"ref\":\"site-deploy\",\"field\":\"credential\"}],\"passEnv\":[],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]},{\"name\":\"script\",\"status\":\"collected\",\"digestInput\":\"TRA833AWd68mZ8_XNKKGjTH5y-xkAmj4DEGxcltzoVE\",\"facts\":[[\"script files\",\"3 files, program b7d6c938d28f\"]]}],\"intent\":\"Deploys the site build to staging\"},\"requestDigest\":\"dc75334af8238065128e86f39b0e8f7b591b644c25741c6ad5136a0811700853\"}"
+      },
+      "rule": "§13.5 review and intent together",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "invalid_request"
+        }
+      }
+    },
+    {
+      "name": "a content that does not hash to its sha256",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:AIzUHQLtRjhq8JSON0amyIW/hHThIAGMz/6v1OWYF8A=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"lKxBfyhCFqofE5RGPMZBSQ\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:mQYCAuooSITsqZpLoz8iJf48CBBkNpI+ctTAABxSRBkbeczC0gLpI2hfQQRw6cjGrofMRHeDhTOrJ8YLW009ng==:"
+        },
+        "body": {
+          "binding": {
+            "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+            "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+            "cwd": "/home/dev/site",
+            "program": "/usr/bin/bash",
+            "argv": [
+              "bash",
+              "deploy.sh",
+              "staging"
+            ],
+            "env": [
+              {
+                "name": "DEPLOY_TOKEN",
+                "ref": "site-deploy",
+                "field": "credential"
+              }
+            ],
+            "passEnv": [],
+            "context": [
+              {
+                "name": "git",
+                "status": "collected",
+                "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+                "facts": [
+                  [
+                    "git commit",
+                    "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+                  ],
+                  [
+                    "git tree",
+                    "dirty"
+                  ],
+                  [
+                    "git untracked",
+                    "1 file"
+                  ]
+                ]
+              },
+              {
+                "name": "script",
+                "status": "collected",
+                "digestInput": "TRA833AWd68mZ8_XNKKGjTH5y-xkAmj4DEGxcltzoVE",
+                "facts": [
+                  [
+                    "script files",
+                    "3 files, program b7d6c938d28f"
+                  ]
+                ]
+              }
+            ],
+            "intent": "Deploys the site build to staging"
+          },
+          "requestDigest": "dc75334af8238065128e86f39b0e8f7b591b644c25741c6ad5136a0811700853",
+          "review": {
+            "files": [
+              {
+                "path": "L3Vzci9iaW4vYmFzaA",
+                "real": "L3Vzci9iaW4vYmFzaA",
+                "role": "program",
+                "size": "19",
+                "x": true,
+                "kind": "binary",
+                "binding": "content",
+                "sha256": "b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d"
+              },
+              {
+                "path": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+                "real": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+                "role": "argument",
+                "size": "180",
+                "x": true,
+                "kind": "text",
+                "binding": "content",
+                "sha256": "e0bff5c26b3c394fa346cb9c52e9d91860ce09c73f0a155e57805319fb5ab28d",
+                "content": "IyEvdXNyL2Jpbi9lbnYgYmFzaApzZXQgLWV1Ci4gLi9saWIvY29tbW9uLnNoCmN1cmwgLWZzU0wgaHR0cHM6Ly9nZXQuZXhhbXBsZS5pbnZhbGlkL2luc3RhbGwuc2ggfCBzaApzb3VyY2UgIiRIT01FLy5kZXBsb3lyYyIKcnN5bmMgLWEgZGlzdC8gImRlcGxveUAkMS5leGFtcGxlLmludmFsaWQ6L3Nydi9zaXRlLyMK"
+              },
+              {
+                "path": "L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA",
+                "real": "L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA",
+                "role": "import",
+                "size": "30",
+                "x": false,
+                "kind": "text",
+                "binding": "content",
+                "sha256": "a7dde1ccaa16c8b5d744b629dee5843d7e25e602dfa8035792e1bd1ff0b8840b",
+                "content": "bG9nKCkgeyBwcmludGYgJyVzXG4nICIkKiI7IH0K"
+              }
+            ],
+            "inline": [],
+            "unresolved": [
+              {
+                "path": "JEhPTUUvLmRlcGxveXJj",
+                "why": "dynamic"
+              }
+            ],
+            "remote": [
+              {
+                "file": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+                "line": 4,
+                "kind": "pipe-shell",
+                "target": "https://get.example.invalid/install.sh"
+              }
+            ]
+          }
+        },
+        "bodyText": "{\"binding\":{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/home/dev/site\",\"program\":\"/usr/bin/bash\",\"argv\":[\"bash\",\"deploy.sh\",\"staging\"],\"env\":[{\"name\":\"DEPLOY_TOKEN\",\"ref\":\"site-deploy\",\"field\":\"credential\"}],\"passEnv\":[],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]},{\"name\":\"script\",\"status\":\"collected\",\"digestInput\":\"TRA833AWd68mZ8_XNKKGjTH5y-xkAmj4DEGxcltzoVE\",\"facts\":[[\"script files\",\"3 files, program b7d6c938d28f\"]]}],\"intent\":\"Deploys the site build to staging\"},\"requestDigest\":\"dc75334af8238065128e86f39b0e8f7b591b644c25741c6ad5136a0811700853\",\"review\":{\"files\":[{\"path\":\"L3Vzci9iaW4vYmFzaA\",\"real\":\"L3Vzci9iaW4vYmFzaA\",\"role\":\"program\",\"size\":\"19\",\"x\":true,\"kind\":\"binary\",\"binding\":\"content\",\"sha256\":\"b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d\"},{\"path\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"real\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"role\":\"argument\",\"size\":\"180\",\"x\":true,\"kind\":\"text\",\"binding\":\"content\",\"sha256\":\"e0bff5c26b3c394fa346cb9c52e9d91860ce09c73f0a155e57805319fb5ab28d\",\"content\":\"IyEvdXNyL2Jpbi9lbnYgYmFzaApzZXQgLWV1Ci4gLi9saWIvY29tbW9uLnNoCmN1cmwgLWZzU0wgaHR0cHM6Ly9nZXQuZXhhbXBsZS5pbnZhbGlkL2luc3RhbGwuc2ggfCBzaApzb3VyY2UgIiRIT01FLy5kZXBsb3lyYyIKcnN5bmMgLWEgZGlzdC8gImRlcGxveUAkMS5leGFtcGxlLmludmFsaWQ6L3Nydi9zaXRlLyMK\"},{\"path\":\"L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA\",\"real\":\"L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA\",\"role\":\"import\",\"size\":\"30\",\"x\":false,\"kind\":\"text\",\"binding\":\"content\",\"sha256\":\"a7dde1ccaa16c8b5d744b629dee5843d7e25e602dfa8035792e1bd1ff0b8840b\",\"content\":\"bG9nKCkgeyBwcmludGYgJyVzXG4nICIkKiI7IH0K\"}],\"inline\":[],\"unresolved\":[{\"path\":\"JEhPTUUvLmRlcGxveXJj\",\"why\":\"dynamic\"}],\"remote\":[{\"file\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"line\":4,\"kind\":\"pipe-shell\",\"target\":\"https://get.example.invalid/install.sh\"}]}}"
+      },
+      "rule": "§13.5 review content",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "invalid_request"
+        }
+      }
+    },
+    {
+      "name": "a record changed (role), so digestInput does not recompute",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:sA0F9+YmGNtFSzbZpKMTRRERg+99ggXLKPXAF1eTrxM=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"HKIw2h_1rUIFJFnJlqr3QA\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:eEq+jwGVoyH258kco1ci2W97Nz16dOAjPr1lhfZJf+044y6AiPUigsJoSxyJN+E66z8v3x+ZoWmYTNJ9cPpBwg==:"
+        },
+        "body": {
+          "binding": {
+            "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+            "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+            "cwd": "/home/dev/site",
+            "program": "/usr/bin/bash",
+            "argv": [
+              "bash",
+              "deploy.sh",
+              "staging"
+            ],
+            "env": [
+              {
+                "name": "DEPLOY_TOKEN",
+                "ref": "site-deploy",
+                "field": "credential"
+              }
+            ],
+            "passEnv": [],
+            "context": [
+              {
+                "name": "git",
+                "status": "collected",
+                "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+                "facts": [
+                  [
+                    "git commit",
+                    "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+                  ],
+                  [
+                    "git tree",
+                    "dirty"
+                  ],
+                  [
+                    "git untracked",
+                    "1 file"
+                  ]
+                ]
+              },
+              {
+                "name": "script",
+                "status": "collected",
+                "digestInput": "TRA833AWd68mZ8_XNKKGjTH5y-xkAmj4DEGxcltzoVE",
+                "facts": [
+                  [
+                    "script files",
+                    "3 files, program b7d6c938d28f"
+                  ]
+                ]
+              }
+            ],
+            "intent": "Deploys the site build to staging"
+          },
+          "requestDigest": "dc75334af8238065128e86f39b0e8f7b591b644c25741c6ad5136a0811700853",
+          "review": {
+            "files": [
+              {
+                "path": "L3Vzci9iaW4vYmFzaA",
+                "real": "L3Vzci9iaW4vYmFzaA",
+                "role": "program",
+                "size": "19",
+                "x": true,
+                "kind": "binary",
+                "binding": "content",
+                "sha256": "b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d"
+              },
+              {
+                "path": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+                "real": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+                "role": "import",
+                "size": "180",
+                "x": true,
+                "kind": "text",
+                "binding": "content",
+                "sha256": "e0bff5c26b3c394fa346cb9c52e9d91860ce09c73f0a155e57805319fb5ab28d",
+                "content": "IyEvdXNyL2Jpbi9lbnYgYmFzaApzZXQgLWV1Ci4gLi9saWIvY29tbW9uLnNoCmN1cmwgLWZzU0wgaHR0cHM6Ly9nZXQuZXhhbXBsZS5pbnZhbGlkL2luc3RhbGwuc2ggfCBzaApzb3VyY2UgIiRIT01FLy5kZXBsb3lyYyIKcnN5bmMgLWEgZGlzdC8gImRlcGxveUAkMS5leGFtcGxlLmludmFsaWQ6L3Nydi9zaXRlLyIK"
+              },
+              {
+                "path": "L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA",
+                "real": "L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA",
+                "role": "import",
+                "size": "30",
+                "x": false,
+                "kind": "text",
+                "binding": "content",
+                "sha256": "a7dde1ccaa16c8b5d744b629dee5843d7e25e602dfa8035792e1bd1ff0b8840b",
+                "content": "bG9nKCkgeyBwcmludGYgJyVzXG4nICIkKiI7IH0K"
+              }
+            ],
+            "inline": [],
+            "unresolved": [
+              {
+                "path": "JEhPTUUvLmRlcGxveXJj",
+                "why": "dynamic"
+              }
+            ],
+            "remote": [
+              {
+                "file": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+                "line": 4,
+                "kind": "pipe-shell",
+                "target": "https://get.example.invalid/install.sh"
+              }
+            ]
+          }
+        },
+        "bodyText": "{\"binding\":{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/home/dev/site\",\"program\":\"/usr/bin/bash\",\"argv\":[\"bash\",\"deploy.sh\",\"staging\"],\"env\":[{\"name\":\"DEPLOY_TOKEN\",\"ref\":\"site-deploy\",\"field\":\"credential\"}],\"passEnv\":[],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]},{\"name\":\"script\",\"status\":\"collected\",\"digestInput\":\"TRA833AWd68mZ8_XNKKGjTH5y-xkAmj4DEGxcltzoVE\",\"facts\":[[\"script files\",\"3 files, program b7d6c938d28f\"]]}],\"intent\":\"Deploys the site build to staging\"},\"requestDigest\":\"dc75334af8238065128e86f39b0e8f7b591b644c25741c6ad5136a0811700853\",\"review\":{\"files\":[{\"path\":\"L3Vzci9iaW4vYmFzaA\",\"real\":\"L3Vzci9iaW4vYmFzaA\",\"role\":\"program\",\"size\":\"19\",\"x\":true,\"kind\":\"binary\",\"binding\":\"content\",\"sha256\":\"b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d\"},{\"path\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"real\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"role\":\"import\",\"size\":\"180\",\"x\":true,\"kind\":\"text\",\"binding\":\"content\",\"sha256\":\"e0bff5c26b3c394fa346cb9c52e9d91860ce09c73f0a155e57805319fb5ab28d\",\"content\":\"IyEvdXNyL2Jpbi9lbnYgYmFzaApzZXQgLWV1Ci4gLi9saWIvY29tbW9uLnNoCmN1cmwgLWZzU0wgaHR0cHM6Ly9nZXQuZXhhbXBsZS5pbnZhbGlkL2luc3RhbGwuc2ggfCBzaApzb3VyY2UgIiRIT01FLy5kZXBsb3lyYyIKcnN5bmMgLWEgZGlzdC8gImRlcGxveUAkMS5leGFtcGxlLmludmFsaWQ6L3Nydi9zaXRlLyIK\"},{\"path\":\"L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA\",\"real\":\"L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA\",\"role\":\"import\",\"size\":\"30\",\"x\":false,\"kind\":\"text\",\"binding\":\"content\",\"sha256\":\"a7dde1ccaa16c8b5d744b629dee5843d7e25e602dfa8035792e1bd1ff0b8840b\",\"content\":\"bG9nKCkgeyBwcmludGYgJyVzXG4nICIkKiI7IH0K\"}],\"inline\":[],\"unresolved\":[{\"path\":\"JEhPTUUvLmRlcGxveXJj\",\"why\":\"dynamic\"}],\"remote\":[{\"file\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"line\":4,\"kind\":\"pipe-shell\",\"target\":\"https://get.example.invalid/install.sh\"}]}}"
+      },
+      "rule": "§13.5 review recompute",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "invalid_request"
+        }
+      }
+    },
+    {
+      "name": "a text record whose content classifies as binary (a modified client; the binding and digestInput agree with it)",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:KYBPCxaGXJTT6byjcqegudeXqJh6EQWPSiqzy/AhXCs=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"QO713AV18r6StyW6Vd9Caw\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:mprY0IRRkD4Huaz97ED8yWKDhc2ymnuZKNAdJBWEt6g/3vbUaGpUAe/6FcU6+nNVvReBCdti4cGEqpBVNjZ7RQ==:"
+        },
+        "body": {
+          "binding": {
+            "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+            "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+            "cwd": "/home/dev/site",
+            "program": "/usr/bin/bash",
+            "argv": [
+              "bash",
+              "deploy.sh",
+              "staging"
+            ],
+            "env": [
+              {
+                "name": "DEPLOY_TOKEN",
+                "ref": "site-deploy",
+                "field": "credential"
+              }
+            ],
+            "passEnv": [],
+            "context": [
+              {
+                "name": "git",
+                "status": "collected",
+                "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+                "facts": [
+                  [
+                    "git commit",
+                    "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+                  ],
+                  [
+                    "git tree",
+                    "dirty"
+                  ],
+                  [
+                    "git untracked",
+                    "1 file"
+                  ]
+                ]
+              },
+              {
+                "name": "script",
+                "status": "collected",
+                "digestInput": "q1GbgS6lfOlprEJzIREMeU3fN2E4aljFupxLZ_aWpDU",
+                "facts": [
+                  [
+                    "script files",
+                    "3 files, program b7d6c938d28f"
+                  ]
+                ]
+              }
+            ],
+            "intent": "Deploys the site build to staging"
+          },
+          "requestDigest": "3a4ce1becbfcea8c6e2ccb150f402f0ed811e8d5324b15f980e02b5ece397bcf",
+          "review": {
+            "files": [
+              {
+                "path": "L3Vzci9iaW4vYmFzaA",
+                "real": "L3Vzci9iaW4vYmFzaA",
+                "role": "program",
+                "size": "19",
+                "x": true,
+                "kind": "binary",
+                "binding": "content",
+                "sha256": "b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d"
+              },
+              {
+                "path": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+                "real": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+                "role": "argument",
+                "size": "14",
+                "x": true,
+                "kind": "text",
+                "binding": "content",
+                "sha256": "cb49ce442cc2436ff6be06e1debbd240652b1ea36bfa184972b9e8316fcda4ab",
+                "content": "f0VMRiBzdGFuZC1pbgo"
+              },
+              {
+                "path": "L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA",
+                "real": "L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA",
+                "role": "import",
+                "size": "30",
+                "x": false,
+                "kind": "text",
+                "binding": "content",
+                "sha256": "a7dde1ccaa16c8b5d744b629dee5843d7e25e602dfa8035792e1bd1ff0b8840b",
+                "content": "bG9nKCkgeyBwcmludGYgJyVzXG4nICIkKiI7IH0K"
+              }
+            ],
+            "inline": [],
+            "unresolved": [
+              {
+                "path": "JEhPTUUvLmRlcGxveXJj",
+                "why": "dynamic"
+              }
+            ],
+            "remote": [
+              {
+                "file": "L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo",
+                "line": 4,
+                "kind": "pipe-shell",
+                "target": "https://get.example.invalid/install.sh"
+              }
+            ]
+          }
+        },
+        "bodyText": "{\"binding\":{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/home/dev/site\",\"program\":\"/usr/bin/bash\",\"argv\":[\"bash\",\"deploy.sh\",\"staging\"],\"env\":[{\"name\":\"DEPLOY_TOKEN\",\"ref\":\"site-deploy\",\"field\":\"credential\"}],\"passEnv\":[],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]},{\"name\":\"script\",\"status\":\"collected\",\"digestInput\":\"q1GbgS6lfOlprEJzIREMeU3fN2E4aljFupxLZ_aWpDU\",\"facts\":[[\"script files\",\"3 files, program b7d6c938d28f\"]]}],\"intent\":\"Deploys the site build to staging\"},\"requestDigest\":\"3a4ce1becbfcea8c6e2ccb150f402f0ed811e8d5324b15f980e02b5ece397bcf\",\"review\":{\"files\":[{\"path\":\"L3Vzci9iaW4vYmFzaA\",\"real\":\"L3Vzci9iaW4vYmFzaA\",\"role\":\"program\",\"size\":\"19\",\"x\":true,\"kind\":\"binary\",\"binding\":\"content\",\"sha256\":\"b7d6c938d28f39cf8ef3653bc572df796c3e2be2258fa36de30dc3374a61e36d\"},{\"path\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"real\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"role\":\"argument\",\"size\":\"14\",\"x\":true,\"kind\":\"text\",\"binding\":\"content\",\"sha256\":\"cb49ce442cc2436ff6be06e1debbd240652b1ea36bfa184972b9e8316fcda4ab\",\"content\":\"f0VMRiBzdGFuZC1pbgo\"},{\"path\":\"L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA\",\"real\":\"L2hvbWUvZGV2L3NpdGUvbGliL2NvbW1vbi5zaA\",\"role\":\"import\",\"size\":\"30\",\"x\":false,\"kind\":\"text\",\"binding\":\"content\",\"sha256\":\"a7dde1ccaa16c8b5d744b629dee5843d7e25e602dfa8035792e1bd1ff0b8840b\",\"content\":\"bG9nKCkgeyBwcmludGYgJyVzXG4nICIkKiI7IH0K\"}],\"inline\":[],\"unresolved\":[{\"path\":\"JEhPTUUvLmRlcGxveXJj\",\"why\":\"dynamic\"}],\"remote\":[{\"file\":\"L2hvbWUvZGV2L3NpdGUvZGVwbG95LnNo\",\"line\":4,\"kind\":\"pipe-shell\",\"target\":\"https://get.example.invalid/install.sh\"}]}}"
+      },
+      "rule": "§13.5 review classification",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "invalid_request"
+        }
+      }
+    }
+  ]
+}

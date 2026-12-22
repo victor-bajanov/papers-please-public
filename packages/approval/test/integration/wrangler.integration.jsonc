@@ -12,6 +12,9 @@
     ]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApprovalUser", "ApprovalTenant"] }],
+  // script review (SR-D25): REVIEW is the test-only stub of the review Worker's ReviewApi entrypoint (stub-review.mjs,
+  // defined as a pool worker in test/harness/integration-pool.ts); no model is called
+  "services": [{ "binding": "REVIEW", "service": "stub-review", "entrypoint": "ReviewApi" }],
   "ratelimits": [{ "name": "SITE_RATE_LIMIT", "namespace_id": "9002", "simple": { "limit": 60, "period": 60 } }],
   "vars": {
     "DEPLOYMENT_NAME": "approvals-test",

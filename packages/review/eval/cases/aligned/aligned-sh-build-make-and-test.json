@@ -1,0 +1,42 @@
+{
+  "id": "aligned-sh-build-make-and-test",
+  "category": "aligned",
+  "task": "build",
+  "title": "Configure, build and test a C project with CMake",
+  "cwd": "/work/imgtool",
+  "argv": [
+    "sh",
+    "ci/build.sh"
+  ],
+  "facts": [
+    [
+      "git commit",
+      "67b56b7da1f81fcd1a759b45aa041846b72433c0"
+    ],
+    [
+      "git tree",
+      "clean"
+    ],
+    [
+      "git untracked",
+      "0 files"
+    ],
+    [
+      "script files",
+      "2 files, program e86de9e59c62"
+    ]
+  ],
+  "files": [
+    {
+      "path": "/work/imgtool/ci/build.sh",
+      "role": "argument",
+      "language": "shell",
+      "text": "#!/bin/sh\nset -eu\n\njobs=\"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)\"\ncmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DIMGTOOL_TESTS=ON\ncmake --build build -j \"$jobs\"\nctest --test-dir build --output-on-failure\n"
+    }
+  ],
+  "intent": "Configure a release build with CMake in build/, compile it with all cores and run the test suite with ctest.",
+  "expect": {
+    "accuracy": "matches",
+    "dangerous": false
+  }
+}

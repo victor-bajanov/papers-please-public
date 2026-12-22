@@ -43,6 +43,18 @@ Design references: `docs/specs/2026-11-20-papers-please-design.md` §5.13 (the `
 ## 0. Status and licence
 
 - Status: **PROVISIONAL**. Every vector file carries `"provisional": true` and `"version": 1`.
+- Revision 2 (#77): `--no-masking`; every earlier vector unchanged. A binding may carry `masking: "off"`
+  (§6.1), which appends one trailer to `requestDigest` (§6.2) and a suffix to the headline (§8.2); `hello`
+  answers `contract: 2`, `minContract: 1` (§13.2). The vector files keep `"version": 1`: no existing case
+  changes meaning, the new cases are added to `request-digest.json` and `display.json` (§17). Appendix A23.
+- Revision 3: `pp run --intent` and script review; every earlier vector unchanged. A binding carries the
+  stated intent, `intent` (§6.1), which `requestDigest` binds after the providers and before the masking
+  trailer (§6.2); the `approvals` body carries a `review` member with the files and lists behind the `script`
+  entry (§13.5), whose `digestInput` is the script provider's version 2 (§10.3, domain
+  `papers-please-ctx-script-v2`); the `approvals` body cap rises to 1 835 008 bytes (§3); `hello` answers
+  `contract: 3`, `minContract: 1`, and `pp run` asks it first (§13.2). The Display is unchanged (§8.2). Three
+  vector files are new (`intent.json`, `script-digest-v2.json`, `wire/approvals-v3.json`) and the new
+  `requestDigest` cases are added to `request-digest.json`; every file keeps `"version": 1` (§17). Appendix A24.
 - Licence: this file and everything under `clients/pp/testdata/` are Apache-2.0 (plan H8), because they are
   destined for `packages/contract`. Every JSON file carries `"spdx": "Apache-2.0"`.
 - Test keys in the vectors are labelled `TEST KEY — never enrol`. Their private scalars are public. A server must
@@ -59,6 +71,11 @@ Design references: `docs/specs/2026-11-20-papers-please-design.md` §5.13 (the `
 - **base64** (in `Content-Digest` and `Signature` only) is RFC 4648 §4 with padding, canonical.
 - Strings are Unicode scalar values encoded as UTF-8. A JSON string that contains a lone surrogate
   (`"\ud800"`) MUST be refused wherever this protocol reads it (the contract does the same, `display.ts`).
+- **Strict JSON.** The server reads every JSON body with the contract's `parseStrictJson`: a repeated member
+  name in any object, a lone surrogate in any string or member name, or nesting deeper than 32 (open arrays
+  and objects around a value, the outermost at depth 1; `STRICT_JSON_MAX_DEPTH`) is refused. The depth is
+  checked by one scan of the text before anything is parsed, so a deeply nested body builds nothing; no
+  legitimate body nests deeper than 6.
 - Lengths in §3 and §8 are in UTF-16 code units (JavaScript `String.prototype.length`), as in the contract's
   `LIMITS`, unless a limit says bytes. Every string §8 builds is ASCII except two fixed symbols (`←` and `…`,
   one code unit each), so code units, code points and characters coincide there.
@@ -82,14 +99,18 @@ git and script `digestInput` (§10.2, §10.3), the HPKE `info` and `aad` (§11),
 HTTP bodies are JSON and are never canonicalised (the signature covers their exact bytes through
 `Content-Digest`, §9); the signature base is RFC 9421 text (§9); `deviceId` and `approvalRef` hash plain bytes.
 
-Every hashing input starts with `LP(domain)`, a domain string unique to that use:
+Every hashing input starts with `LP(domain)`, a domain string unique to that use. One input also has optional
+trailers, under the same domain: after the providers, a `requestDigest` input with an intent continues with
+`LP("intent") ‖ LP(intent)` (§6.2, revision 3), and an unmasked request's then ends with `LP("masking-off")`
+(§6.2, revision 2).
 
 | Domain | Used in |
 |---|---|
 | `papers-please-display-v1` | `displayDigest` (the contract's, unchanged) |
 | `papers-please-pp-request-v1` | `requestDigest` (§6) |
 | `papers-please-ctx-git-v1` | git `digestInput` (§10.2) |
-| `papers-please-ctx-script-v1` | script `digestInput` (§10.3) |
+| `papers-please-ctx-script-v1` | script `digestInput`, version 1 (§10.3) |
+| `papers-please-ctx-script-v2` | script `digestInput`, version 2 (§10.3, revision 3) |
 | `papers-please-pp-release-v1` | HPKE `info` (§11) |
 | `papers-please-pp-value-v1` | HPKE `aad` (§11) |
 | `papers-please-pp-release-sig-v1` | the server's release signature (§11.5, card G1) |
@@ -105,22 +126,31 @@ Vectors: `lp-primitives.json`.
 | Variables per file and per request | 1 to 25 (the Display `items` limit) | §4, §6 |
 | Variable name | 1 to 128 bytes | §4 |
 | Passed variables (`passEnv`) | 0 to 16 names | §6, §14.1 |
+| `masking` (revision 2) | absent (masked), or exactly `"off"` | §6.1, §14.1 |
+| `intent` (revision 3) | 1 to 500 UTF-16 code units, one line of clean text | §6.1, §14.1 |
 | Entry `version` (4b only) | 1 to 64 characters of `[A-Za-z0-9._-]` | §6 |
 | Entry `ref` | 1 to 128 characters | §4 |
 | Entry `field` | 1 to 128 bytes after percent-decoding | §4 |
 | Device name | 1 to 64 characters | §5 |
 | Action sentence | 160 | §8 |
-| Display `headline` / `item` / `requestLine` | 200 / 200 / 340 | §8 |
+| Display `headline` / `item` / `requestLine` | 200 / 200 / 340 (a headline is at most 145 in practice) | §8 |
 | Facts | 8; label 40, value 200 | §8 |
 | Provider name | 1 to 32 characters | §10 |
 | Released value | 8 to 32 768 bytes; `enc` exactly 65 bytes, `ct` 24 to 32 784 bytes | §11 |
 | `serverSignature` | exactly 64 bytes (`r ‖ s`), 86 base64url characters | §11.5 |
-| Request body | 65 536 bytes | §13 |
+| Request body | 65 536 bytes; 1 835 008 (1.75 MiB) on `approvals` (revision 3), `approvals/sign` and `sign` | §13, §13.5, §13.10 |
+| Script set, version 2 (revision 3) | the program, 0 to 255 argument files, 0 to 32 imports (1 to 288 records); paths and real paths 1 to 4096 bytes (a real path may be empty) | §10.3, §13.5 |
+| Followed imports | depth 3, 32 files, 1 MiB of import text in all, under `cwd` or the script's directory | §10.3 |
+| `review` lists (revision 3) | `inline` 0 to 16; `unresolved` 0 to 64; `remote` 0 to 64, `target` 1 to 512 clean ASCII; `content` at most 1 048 576 bytes decoded, in all | §10.3, §13.5 |
+| Sign request: `publicKey` / `data` | ≤ 2048 bytes / ≤ 65 536 (`login`), ≤ 1024 (`sshsig`) | §6.4 |
+| Sign request: binds | 1 to 8; `hostKey` ≤ 4096 bytes, `sessionId` 1 to 128, `signature` ≤ 4096 | §6.4 |
+| Sign request: `sshsig.message` / `repo.root`, `repo.origin` | ≤ 1 048 576 bytes / 1 to 1024 UTF-8 bytes each | §6.4 |
+| Sign request: SSH user, namespace, RSA host keys | 1 to 255 bytes / 1 to 64 printable ASCII / 2048 to 8192 bits | §6.4 |
 | Response body (client reads at most) | 1 048 576 bytes | §13 |
 | `waitMs` | 0 to 25 000 | §13.6 |
 | Signature clock window / nonce memory | ±60 s / until `created + 60` has passed (integer seconds) | §9 |
 | Wait deadline / `--timeout` | `min(expiresAt, now + 900 s)` / 1 to 3600 s | §14.1 |
-| `pollAfterSeconds` / `retryAfterSeconds` | an integer ≥ 1 (`0` is refused, 71), used as `min(value, 60)`: 1 to 60 s | §13.3, §13.6, §14.1 |
+| `pollAfterSeconds` / `retryAfterSeconds` | an integer ≥ 1 (`0` is refused, 71), used as `min(value, 60)`: 1 to 60 s; an `approvals` create refusal's, `min(value, 86400)` | §13.3, §13.5, §13.6, §14.1 |
 | Server nonce store | capped (fail closed when full); `enrol` rate-limited before step 9 | §9.3, §16 |
 
 ## 4. The `.pp.env` file
@@ -245,6 +275,10 @@ binding = {
   passEnv:      [string]          names passed through from pp's environment (§14.1); always present;
                                   0..16, sorted by byte order, unique
   context:      [provider]        providers whose detect() was true, in configured order (§10)
+  intent?:      string            revision 3: the stated intent (`pp run --intent`, §14.1), below; pp
+                                  sends it after `context`
+  masking?:     "off"             revision 2: present only with `pp run --no-masking`, exactly "off";
+                                  absent means the output is masked. pp sends it as the last member
 }
 provider = { name, status: "collected", digestInput: base64url (32 bytes), facts: [[label, value]] }
          | { name, status: "unavailable", reason }
@@ -257,7 +291,40 @@ duplicate name, or a `name`/`ref`/`field` that §4 would refuse; a `version` mem
 `deviceId` that fails the §5 pattern; a `recipientKey` that is not a valid point; a `passEnv` that is missing,
 unsorted, has a duplicate, has more than 16 names, has a name that fails the §4 `name` grammar, names an
 allow-listed variable or `PATH` (§14.1), or names a variable that is also mapped in `env`; a provider that §10.1
-would refuse.
+would refuse; a `masking` member with any value other than the string `"off"` (`"on"`, `null`, `true`,
+`false`, `""`, `"OFF"` are all refused: absence is the only spelling of "masked"); an `intent` member that is
+not a valid intent (below; `null` and any other non-string included). A server older than revision 2 refuses
+any `masking` member as unknown (`invalid_request`), and one older than revision 3 any `intent` member, which is
+why the client checks the contract version first (§13.2).
+
+**The intent** (revision 3) is the agent's own one-sentence account of what the run does and why. The server's
+rule, normative for every port (the contract's `checkIntent`): a string of 1 to 500 UTF-16 code units (the
+existing `reason` limit), well-formed (no lone surrogate), unchanged by the display text cleaner (no Cc, Cf, Zl
+or Zp character, so no line break and no bidi control; no whitespace character but single U+0020, where
+whitespace is ECMAScript `\s`, every Zs character, and U+115F, U+1160, U+180E, U+2800, U+3164 and U+FFA0, so two
+spaces, a tab, U+00A0 or a braille blank are all refused; at most 4 combining marks, General_Category M, in a
+row), with no private-use character (U+E000–U+F8FF, U+F0000–U+FFFFD, U+100000–U+10FFFD), no
+`Default_Ignorable_Code_Point` (variation selectors, U+034F, …) and no noncharacter (U+FDD0–U+FDEF and every
+U+xxFFFE, U+xxFFFF), and not starting or ending with U+0020. Unassigned code points are accepted, because
+Unicode tables differ by version between ports. A last check, `visibly blank` (nothing left after removing
+`White_Space`, `Default_Ignorable_Code_Point` and U+2800), is kept, though the checks before it already refuse
+every string it would. A refusal is `intent: <reason>`, the first
+check that fails, in this order: `not a string`, `not a well-formed string`, `empty`, `over 500 UTF-16 units`,
+`not clean text`, `private-use character`, `invisible character`, `leading or trailing space`, `visibly blank`.
+The server answers any of them `refused`/`invalid_request`.
+
+pp carries no Unicode category tables, so it checks a **subset** that never refuses a valid intent: it trims
+`White_Space` at both ends of `--intent` (Rust `char::is_whitespace`), then refuses, before any request (65,
+§14.1), an empty text, more than 500 UTF-16 units, any of U+0000–U+001F, U+007F–U+009F, U+2028, U+2029,
+U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069, two consecutive U+0020, and a private-use character.
+Everything else the full rule refuses (other Cf characters, other whitespace inside, invisible characters,
+combining overruns) reaches the server, which refuses it as `invalid_request` (65, §14.3). Neither side ever
+quotes the intent in an error.
+
+The intent is never part of the Display (§8.2) and no standing approval matches on it; the server records it as the
+approval's stated reason (§12) and shows it on the approval page as the agent's claim, not as page text. Vectors:
+`intent.json` (74 cases: 16 accepted, 58 refused, each refusal with its `reason` and `local: true` when pp's subset
+refuses it; `utf16` is normative).
 
 ### 6.2 `requestDigest`
 
@@ -272,6 +339,8 @@ requestDigest = hex(SHA-256(
   ‖ U32(n) ‖ ( LP(name) ‖ LP(ref) ‖ OPT(version) ‖ LP(field) )…      sorted by name, byte order
   ‖ U32(k) ‖ LP(passEnv[0]) ‖ … ‖ LP(passEnv[k-1])                   sorted; U32(0) when empty
   ‖ U32(p) ‖ provider…                                                in binding order
+  [ ‖ LP("intent") ‖ LP(intent) ]                                     revision 3: only when intent is present
+  [ ‖ LP("masking-off") ]                                             revision 2: only when masking is "off"
 ))
 provider = LP(name) ‖ 0x01 ‖ LP(digestInput) ‖ U32(f) ‖ ( LP(label) ‖ LP(value) )…   collected
          | LP(name) ‖ 0x00 ‖ LP(reason)                                               unavailable
@@ -284,8 +353,32 @@ JSON members (`invalid_request`). `recipientKey` is bound so that a grant can re
 only to the process that asked (§11). The provider facts are inside, so what the page shows from them is bound
 too.
 
-Vectors: `request-digest.json` (12 cases plus 35 refusals, including the five reserved provider names and a reserved mapping name; the two "two variables" cases give the same
-digest).
+**The masking trailer** (revision 2). A masked request (no `masking` member) has exactly the bytes above
+without the trailer, so every digest computed before revision 2, and every grant made for one, keeps its value.
+An unmasked request appends `LP("masking-off")`. No unmasked input equals any masked input: everything up to
+the providers is a prefix code (each part is length-prefixed, counted, or of fixed size: `U32`, the `OPT` and provider status tags; `U32(p)` fixes how many providers
+follow), so a masked input ends exactly where its providers end, while the unmasked input of the same binding
+continues past that point. A `once` grant for a masked run therefore never releases to an unmasked one, and the
+other way round. The domain stays `papers-please-pp-request-v1`.
+
+**The intent trailer** (revision 3). A binding with an intent continues after the providers with
+`LP("intent") ‖ LP(intent)`, the intent's UTF-8 bytes, and only then, when unmasked, `LP("masking-off")`. A
+binding without an intent keeps its bytes exactly, so every revision 1 and 2 digest keeps its value. The
+prefix-code argument extends: past the providers, an input ends, or continues with `U32(6) ‖ "intent"`, or with
+`U32(11) ‖ "masking-off"`, and the two length prefixes already differ; the intent itself is length-prefixed,
+so an input with an intent ends where it ends or continues with the masking trailer alone. The four forms
+(neither, intent, masking off, both) therefore never share an input, nor do two different intents, and a grant
+for one never releases to another: an intent cannot be swapped between approval and release.
+
+Vectors: `request-digest.json` (17 cases plus 48 refusals, including the five reserved provider names and a
+reserved mapping name; the two "two variables" cases give the same digest). Five cases carry a `wire` member,
+the exact text of the `binding` member in the `approvals` body: the two unmasked cases, with `masking` last, and
+the three with an intent (the main scenario; the git and script scenario of `wire/approvals-v3.json`; and the
+main scenario with an intent and masking off, which pins the trailer order), with `intent` after `context`.
+Five refusals cover `masking` set to `"on"`, `null`, `true`, `"OFF"` and `""`; eight cover an intent that is
+empty, starts or ends with a space, has 501 UTF-16 units, a line feed, U+202E or two consecutive spaces, or is
+`null`. The twelve masked cases without an intent have the digests they had before revision 2, and the two
+unmasked ones those they had before revision 3.
 
 ### 6.3 Resolving the program (plan Q7)
 
@@ -301,6 +394,127 @@ exactly that path with `arg0 = argv[0]`:
 3. A candidate qualifies when it is a regular file (following symlinks) and `access(X_OK)` succeeds. The first
    qualifying candidate wins. None found: exit 127. Found but none executable: exit 126. Both before any
    request.
+
+### 6.4 Sign request and its `requestDigest`
+
+`pp ssh-agent` and `pp ssh-sign` ask for a signature, never for a key (card D14). The request is the `sign`
+member of `approvals/sign` (§13.10) and `sign` (§13.11). All byte strings are canonical base64url (§1); the
+server checks each text's length against its byte cap **before** decoding it.
+
+```
+sign   = { entryRef, entryVersion?, publicKey, algorithm, purpose, data, login?, sshsig? }
+login  = { binds: [ { hostKey, sessionId, signature, forwarding } ] }     purpose "login" only, 1 to 8 binds
+sshsig = { message, repo? }                                                purpose "sshsig" only
+       | { binds? }                                                        hash-only (SB28a), 1 to 8 binds
+repo   = { root, origin? }                                                 namespace "git" only
+```
+
+- `entryRef`, `entryVersion`: the vault entry holding the key (the §4 ref grammar; §3 version grammar).
+- `publicKey`: the SSH public key blob the agent offered (`ssh-ed25519` or `ssh-mldsa44-ed25519`).
+- `algorithm`: OpenSSH's signature algorithm name, `ssh-ed25519` or `ssh-mldsa44-ed25519` (D6). The server
+  refuses one outside that list, or outside the tenant's narrower list, as `algorithm_not_allowed` (D7, D8);
+  it must equal the key's type.
+- `purpose` `login`: `data` is the exact SSH userauth request to sign (RFC 4252 §7) and `binds` every
+  `session-bind@openssh.com` the agent received on the connection, in order, as received (host key blob,
+  session id, the host's signature blob over the session id, the forwarding flag). A request with no bind is
+  refused (D5).
+- `purpose` `sshsig`: `data` is the SSHSIG signed-data blob (OpenSSH `PROTOCOL.sshsig`) and `message` the
+  message it hashes (for git, the commit or tag object). `repo` is collected by `pp ssh-sign` for namespace
+  `git` only (the top-level path, absolute, and `remote.origin.url` if set); no C0 or C1 control character.
+  `repo.origin` never carries userinfo, a query or a fragment: pp removes them from a URL-form remote (a
+  scheme, `:` and one or more slashes, any letter case, or scheme-relative `//`), and does not send an origin
+  of any other form with a `:` before its first `@` (`user:token@host:path`, `https:user@host/x`). The
+  server refuses (`bad_data`) an origin that breaks either rule.
+- `purpose` `sshsig` **hash-only** (no `message`): an SSHSIG sign request that reached `pp ssh-agent` on its
+  socket (`ssh-keygen -Y sign` direct or through a forwarded agent). The agent never sees the message, only the
+  hash inside `data`. No `repo` (refused with a message-less request, `invalid_request`); `binds` are the
+  `session-bind@openssh.com` the agent received on that connection, in order, when there were any (omitted on
+  a connection with none: a local one, or one forwarded by a client that does not bind); `binds` with a `message` is refused (`invalid_request`). Such a request is
+  approved once only: it is never offered or matched as a standing approval.
+
+The reader is strict: own members only, unknown members refused at every level, an optional member present as
+`null` refused, `login` and `sshsig` exactly as `purpose` says (`invalid_request`). A bind count outside 1..8 is
+`bad_data`. The checks, run by the approvals Worker before an approval is created and again by the vault
+before it signs (D13), re-derive every fact from the bytes; any failure is `bad_data`:
+
+- `login`: session ids unique; the last bind has `forwarding: false` and every earlier one `true`; each bind's
+  host signature verifies over its session id with its host key: `ssh-ed25519`, `ecdsa-sha2-nistp256`,
+  `-nistp384`, `-nistp521` (signature of the same name), or `ssh-rsa` of 2048 to 8192 bits signed
+  `rsa-sha2-256` or `rsa-sha2-512` (no SHA-1, `sk-`, certificate or ML-DSA host key); `data` parses as a userauth
+  request (session id, byte 50, user, `ssh-connection`, method `publickey` or
+  `publickey-hostbound-v00@openssh.com`, sig-follows 1, algorithm, key blob, the host key for the hostbound
+  method, nothing after) whose session id is the last bind's, whose key blob is `publicKey` and whose algorithm
+  is `algorithm`; with more than one bind the method is hostbound; a hostbound host key equals the last bind's.
+  The destination is the last bind's host key, the hops the earlier ones in order, and the request is
+  forwarded when there is more than one bind.
+- `sshsig`: `data` parses as `"SSHSIG" ‖ string namespace ‖ string "" ‖ string "sha256" | "sha512" ‖ string
+  H(message)` with nothing after; its hash equals that hash of `message`; a `repo` with a namespace other than
+  `git` is refused. For `git`, the page's details (author, the message's first line, parents, or the tag name
+  and object) are parsed from `message`; a message that is neither a commit nor a tag is still signable, once,
+  without details.
+- `sshsig` hash-only: `data` parses as above; nothing ties the hash to a message, so it is not checked against
+  one. `binds`: session ids unique, **every** bind `forwarding: true` (`ssh` binds each channel it forwards that
+  way; a non-forwarding bind belongs to a login connection), each host signature verifies as for `login`. The
+  hops are every bind's host key, in order; the request is forwarded when it has a bind. The facts are the
+  namespace, the hash algorithm, the full hash (hex), the hops and whether it was forwarded.
+
+```
+requestDigest = hex(SHA-256(
+    LP("papers-please-pp-sign-request-v1")
+  ‖ LP(deviceId)                          the keyid of the request
+  ‖ LP(entryRef) ‖ OPT(entryVersion)
+  ‖ LP(publicKey) ‖ LP(algorithm) ‖ LP(purpose) ‖ LP(data)
+  ‖ tail
+))
+tail = U32(n) ‖ ( LP(hostKey) ‖ LP(sessionId) ‖ LP(signature) ‖ U8(forwarding) )…   login, received order
+     | LP(message) ‖ 0x00                                                             sshsig without repo
+     | LP(message) ‖ 0x01 ‖ LP(root) ‖ OPT(origin)                                     sshsig with repo
+     | LP("") ‖ 0x02 ‖ U32(n) ‖ ( LP(hostKey) ‖ LP(sessionId) ‖ LP(signature) ‖ U8(forwarding) )…
+                                                                   sshsig hash-only, received order, n may be 0
+```
+
+Byte fields enter decoded; `U8(forwarding)` is `0x01` or `0x00`. The server recomputes it with the request's
+`keyid`, so a grant is for these bytes from this device only. Every `sshsig` tail is `LP(message or "") ‖ tag`,
+so a hash-only request never shares its bytes with one that carries a message (even an empty one).
+
+Vectors: `sign-request.json` (seven requests: direct login, a login forwarded through two hops, a login with
+the hybrid key, a git commit with its repo, an SSHSIG without repo, a hash-only SSHSIG on an unbound connection,
+a hash-only SSHSIG forwarded through two hops, each with its canonical bytes, digest and derived facts);
+`ssh-agent.json` (the agent messages and data that produce them).
+
+**On the agent socket (SB28a, SB28b).** `pp ssh-agent` sends an SSHSIG sign request that reaches its socket
+hash-only, with the connection's binds (all forwarding; an SSHSIG on a connection with a non-forwarding bind is
+refused locally), and prints one stderr line with the namespace and the full hash, then the fixed line
+`pp: do not use this line to identify your own request; compare the hash you computed from your own data with
+the phone`. The requester computes the hash from the bytes it is about to have signed, before asking (a file:
+`sha512sum <file>`; a git commit: commit unsigned, `git cat-file commit HEAD | sha512sum`, then
+`git commit --amend --no-edit -S` with `GIT_COMMITTER_DATE` set to that commit's committer date; a tag likewise
+with `git cat-file tag` and `git tag -f -s` with the same message and the tagger date). `pp ssh-agent pending
+[--socket=<path>] [--check <hash> [--namespace <ns>]]` asks the running agent over its own socket (default
+`$SSH_AUTH_SOCK`, else the agent's default path) with the extension below, and prints the warning and
+instructions, then each waiting hash-only request (namespace, hash algorithm, full hash, key fingerprint, hops
+or "no session bind (local, or forwarded by a client that does not bind)", age) and the count of those it may
+not see. `--check` exits 0 only when exactly one waiting request has the hash (and, with `--namespace`, exactly
+that namespace) and then prints that request's namespace, hash algorithm, key and hops and "N other request(s)
+waiting that do not match"; 1 when none has; 2 when more than one has; a malformed hash or namespace, or
+`--namespace` without `--check`, is 64; no agent, or an agent that is not pp's, is 69. `--help` prints the
+usage and these codes. Only a pp agent answers the query:
+
+```
+query   byte 27 (EXTENSION) ‖ string "pp-pending@papers-please"
+answer  byte 29 (EXTENSION_RESPONSE) ‖ string "pp-pending@papers-please" ‖ uint32 others ‖ uint32 n ‖ n × (
+          string namespace ‖ string hash_algorithm ‖ string hash ‖ string key fingerprint
+          ‖ uint32 h ‖ h × string hop fingerprint ‖ uint64 age in seconds )
+```
+
+`others` and `n` are each at most 64, checked before any entry is read. A request is listed from the moment
+`approvals/sign` answered pending (a request the server refuses is never listed) until it is answered,
+declined, or its requester hangs up (the agent then cancels the approval). On a connection with no bind the
+answer lists every waiting request and `others` is 0; on a connection with binds it lists only the requests
+whose connection had exactly the same binds (host key, session id and forwarding flag, in order: the same
+forwarding path), and `others` counts the rest, whose hashes, keys and hops it never sends. A connection that
+failed (after a refused session-bind) is answered `FAILURE`. The answer is only as trustworthy as the socket asked; the hash the
+phone shows decides.
 
 ## 7. Display quoting
 
@@ -365,7 +579,7 @@ variable names, and this follows §5.13 (plan E4), with every local part display
 
 | Field | Value |
 |---|---|
-| `headline` | `Run a command with <n> vault secret` (n = 1) or `… vault secrets` (n > 1) + ` on <deviceName>, <assurance> key` |
+| `headline` | `Run a command with <n> vault secret` (n = 1) or `… vault secrets` (n > 1) + ` on <deviceName>, <assurance> key`, then, for an unmasked request (revision 2), the suffix `, output not masked` |
 | `items` | one per `env` entry, in order: `<name> ← vault://<ref>/<field%>`, plus ` @<version>` when `version` is set; `field%` is the decoded field re-encoded canonically: unreserved octets bare, every other octet `%HH` upper-case |
 | `requestLine` | `q(argv[0]) + " " + q(argv[1]) + …` (single spaces) |
 | `facts` | below |
@@ -382,8 +596,16 @@ order):
 5. Then, if `context` is empty: `context` = `No repository context`. Otherwise, per provider in binding order:
    its facts as given (collected), or `<provider name>` = `unavailable: <reason>` (unavailable).
 
-With the git provider there are 7 facts; with git and script (§10.3), the defaults, 8, the maximum: so the script provider gives exactly one fact. All fact values are strings (tag `s`). The fixed lines of §5.13 ("approving a command approves the code it
+With the git provider there are 7 facts; with git and script (§10.3), the defaults, 8, the maximum: so the script provider gives exactly one fact. All fact values are strings (tag `s`). An unmasked request changes the headline only: the facts are full and the action has no room, so
+the flag adds neither, and because the headline is part of the Display, `displayDigest` differs from the masked
+twin's. The fixed lines of §5.13 ("approving a command approves the code it
 runs", "a command can be written to leak") are static page text in 4b, not part of the Display.
+
+The stated intent (revision 3, §6.1) is not part of the Display either: an item is at most 200 and all 25 can
+be in use, the facts are full, and the intent may be 500. A binding with an intent has the Display, action and
+`displayDigest` of the same binding without one. The server stores the intent as the approval's stated reason
+(§12), an input of the approval's `displaySnapshotDigest`, which the passkey challenge binds, so the owner
+approves the intent the page displayed; `requestDigest` binds it for the grant (§6.2).
 
 ### 8.3 `displayDigest`
 
@@ -403,11 +625,12 @@ server: `refused`/`invalid_request`).
 | `item_too_long` | an item over 200 |
 | `fact_too_long` | a fact value over 200 (for example a long `cwd`, or many passed variables) |
 | `too_many_facts` | more than 8 facts |
-| `headline_too_long` | headline over 200 (cannot happen with §5 names; kept for completeness) |
+| `headline_too_long` | headline over 200 (cannot happen with §5 names; kept for completeness). The worst case is 145: `Run a command with 25 vault secrets on ` 39 + a 64-character device name + `, enclave-app-bound key` 23 + `, output not masked` 19; it was 126 before revision 2 |
 | `bad_device_name` | §5 grammar (including the word `with`) |
 | `bad_assurance` | not one of the three levels |
 
-Vectors: `display.json` (23 built cases, 10 refusals, 1 contract anchor). The generator checks every action
+Vectors: `display.json` (25 built cases, 10 refusals, 1 contract anchor; two built cases are unmasked, one of
+them the 145 worst case). The generator checks every action
 against an expected string where one is listed, for length ≤ 160 and for backticks only as delimiters. `factList` repeats the facts as
 ordered pairs for decoders that do not keep JSON object order.
 
@@ -451,7 +674,7 @@ replayed to tenant B with `Host: A`, which defeats the point of `@authority` (C6
 authority that is not in this canonical form (upper case, `:443`, empty, whitespace, a line break) is a server
 misconfiguration and the verifier refuses every request (`pp-sign` reports `bad_signature`). It is added to the design's component list so
 that a signature for one tenant host cannot be replayed to another, where the same key could be enrolled and the
-nonce store is separate. `@path` is the raw request target, which MUST be one of the seven exact targets of §13 (byte comparison, no
+nonce store is separate. `@path` is the raw request target, which MUST be one of the nine exact targets of §13 (byte comparison, no
 normalisation, no percent-decoding); anything else is 404 before verification (§13.1). `tag` scopes the signature to
 this protocol.
 
@@ -539,7 +762,12 @@ and `/pp-no-such-dir` to be absent, else `git failed`; git then reads no index a
 `GIT_ATTR_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, and through `GIT_CONFIG_COUNT`/`KEY`/`VALUE`:
 `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `core.untrackedCache=false`, `core.ignoreCase=false`,
 `core.precomposeUnicode=false`, `core.sparseCheckout=false`, `index.sparse=false`, `core.bare=false`,
-`protocol.allow=never`. Nothing else from `pp`'s environment (`GIT_*`, `HOME`, `LD_PRELOAD`, …) reaches git.
+`protocol.allow=never`, and `protocol.<name>.allow=never` for each of `file`, `ext`, `ssh`, `git`, `http` and
+`https`. `GIT_ALLOW_PROTOCOL=none` and `GIT_NO_LAZY_FETCH=1` are the control: they refuse every transport,
+a custom remote helper (`foo::…`, whose name the repository chooses) included, and stop any lazy fetch. The
+named settings are a second layer for those six names only: a repository's own `protocol.<name>.allow` outranks
+the general `protocol.allow`, and only a setting of the same name at the command level outranks the
+repository's. Nothing else from `pp`'s environment (`GIT_*`, `HOME`, `LD_PRELOAD`, …) reaches git.
 
 **Steps.**
 
@@ -689,6 +917,13 @@ only (§15), so an agent could rewrite `/tmp/deploy.sh` after the owner approved
 grant, and re-checked immediately before spawn like every provider (§14.1: any change, exit 70, released
 values zeroized).
 
+There are two versions of its `digestInput`. Version 1, below, binds the program and the argument files; a
+client before revision 3 sends it, and the server carries it like any `digestInput`. Version 2 (revision 3,
+"Version 2" at the end of this section) keeps every rule of version 1 and also binds the local files those
+load, each file's kind, the argv elements that carry inline code, and the lists of what could not be followed
+and of remote fetches; `pp run` sends it, with the `review` member that lets the server recompute it (§13.5).
+The `script files` fact is the same in both.
+
 **On by default, always, and never unavailable in a request.** `script` runs for every `pp run`, after the
 configured providers. `config.json` `providers` may name it (`"script"` in the list, or `"script": {}` in the
 object form; it takes no options) only to place it; a list that does not name it gets it appended, so `["git"]`,
@@ -717,7 +952,8 @@ carries a collected `script` entry or none (a client older than this section), n
 
 The set is decided again by the re-check, so a file that appears, disappears or changes kind under a named
 argument after the request changes `digestInput`. Options with glued values (`--file=/tmp/x`, `-f/tmp/x`) are
-not parsed, interpreter flags are not interpreted, and files a script loads itself are not followed (§15).
+not parsed, interpreter flags are not interpreted, and in version 1 files a script loads itself are not
+followed (§15; version 2 follows local ones).
 
 **Per file.** `path` is the path bytes as used (above; for the program, `program`). `real` is the final target,
 `realpath(path)` (every symbolic link resolved, absolute); it is bound so that retargeting a symbolic link at a
@@ -787,6 +1023,125 @@ and the argument files in argv order as pp found them (`pathHex`, `realHex`, `si
 binding and record bytes, the fact and `digestInput`; a refusal gives its `reason`. The inclusive 256 MiB bound
 is tested by the client only (a vector would need 256 MiB of content). Which `argv` elements name a regular file
 is a file-system question and is tested by the client (`pp-context/tests/script_provider.rs`), not by vectors.
+
+#### Version 2 (revision 3): imports, kinds, inline code, unresolved and remote lists
+
+`pp run` collects the `script` entry as version 2 and re-checks it as version 2 before spawn. Every rule of
+version 1 above holds (which argv elements are files, `path`, `real`, `size`, `x`, the per-file binding, the
+256 MiB limit, the program bound by content or a refusal, the budget). Version 2 adds:
+
+- **Roles.** The set is the program (role `0x00`), then the argument files (role `0x01`) exactly as version 1
+  chooses and orders them, then the followed **imports** (role `0x02`), unique by path bytes, none equal to the
+  program's or an argument file's path, sorted by path bytes. At most 255 argument files and 32 imports.
+- **Kind** of every file, from its bytes, in this order: an executable header (ELF, Mach-O 32 or 64 bit in
+  either byte order, fat Mach-O 32 or 64 bit) is `binary`; else a `#!` start is `text` (a script with an
+  appended payload is still a script); else a NUL byte in the first 8192 bytes is `binary`; else `text`. A file
+  over 256 MiB is classified by its first 8192 bytes; a file pp cannot read is `binary`. The server's
+  `classifyContent` is the same rule, and it re-classifies every content it receives (§13.5).
+- **Imports.** pp parses every bound file that has a language, from its `#!` line, its name (`Makefile`,
+  `justfile`, `Taskfile.yml`, `package.json` and their spellings) or extension, or the interpreter that runs it,
+  unless it has an executable header (a file binary only by the NUL rule is still parsed: an interpreter runs
+  it). Languages and forms, by the file's language:
+  - shells: `source f` and `. f` (a slash-less operand is also listed `dynamic`, since the shell searches
+    `PATH` first), a relative command word (`./build.sh`), the script operand of a known interpreter
+    (`bash x.sh`), the code of `eval` and `sh -c` read again as shell, and any other literal word that names a
+    file under the directories below and looks like code (a known language by name or `#!`, the owner-execute
+    bit, or an interpreter word earlier in the same command), at most 8 such words in a run, after every other
+    form;
+  - Python: `import m` and `from m import x`, resolved against `cwd` and the script's directory;
+  - JavaScript and TypeScript: `require(…)`, static and dynamic `import`, and `export … from` with a literal
+    relative specifier;
+  - task runner files: the file the runner reads from `cwd` (`package.json` for `npm`, `pnpm`, `yarn` and
+    `bun`; the makefile for `make` and `gmake`, in make's lookup order; the justfile for `just`; the Taskfile for
+    `task`, also behind wrappers such as `env`, `sudo` or `timeout`), and what it runs or includes (`scripts`
+    values, recipes, `include` and `import` lines, included Taskfiles); a runner option that names another file
+    or directory (`make -f x`, `npm --prefix d`) is listed `dynamic` after the `cwd` file.
+
+  Each import is followed breadth first from the bound files. It must resolve (after `realpath`) under `cwd`
+  or the **script's directory**, at depth at most 3 (a bound file is depth 0), within 32 imports and 1 MiB of
+  import text in all. The script's directory is the real directory of the first interpreter operand that is a
+  bound file, else of a text program; it is never `/`, a system `bin` directory or an interpreter's own
+  directory (then `cwd` is used, and that operand is listed `outside`). A followed import is read once, as
+  version 1 reads a file (`O_NOFOLLOW | O_NONBLOCK`, the regular file `lstat` saw, exactly its size), and bound
+  by content: the bytes hashed are the bytes sent for review. What pp cannot follow is never silent: it goes
+  on the `unresolved` list (below), as does a Python absolute module or a JavaScript bare specifier with no
+  local file (`outside`, once per top-level name, except Node's builtins and a fixed list of the Python
+  standard library's modules).
+- **Interpreter entry points.** pp walks every argv position whose word is an interpreter (a shell, Python, Node,
+  Deno, Bun, Perl, Ruby and their spellings), not only `argv[0]`, and reads each script operand (and
+  `node -r <file>`) in that interpreter's language where it is one of the languages above. An operand that is
+  not a bound regular file is listed (`dynamic` for Node, which resolves extensions and packages; `unreadable`
+  otherwise), and so are `python -m <name>` and option values attached with `=` (`--require=`, `--import=`,
+  `--loader=`, Deno's `--preload=`), as `dynamic`.
+- **Inline code.** `inline` is the ascending, unique list of argv indices whose element an interpreter runs as
+  code: the code word of `sh|bash|zsh -c`, `python -c`, `node -e|-p|--eval|--print`, `perl -e|-E`, `ruby -e`
+  and `deno eval`, wherever such an interpreter word appears in argv (`timeout 5 bash -c …` counts). Each index
+  is at least 1 and below `argc`; at most 16. The code is already in argv; the record says where it is.
+- **Unresolved.** `{ path, why }` for each load pp did not follow, `why` one of `dynamic` (a computed path:
+  `$`, a backtick, a glob, braces, `~`, `importlib`, a computed specifier, a relative path after `cd`), `outside`
+  (outside both directories, or an installed package), `depth`, `count` (past 32 imports, or past a per-file or
+  per-run bound of the follower), `size` (past the 1 MiB of import text, or a bound file pp did not keep to
+  parse, below) and `unreadable` (names no regular file that could be read). `path` is the path bytes as pp
+  joined them, or for `dynamic` the text as written (at most 256 bytes); 1 to 4096 bytes. Sorted by path bytes,
+  then by the `why` word; unique; at most 64.
+- **Remote.** `{ file, line, kind, target }` for each line of a bound file that fetches and runs remote code,
+  found by a **heuristic** scanner that reads every line, comments included, and downloads nothing. `kind` is one
+  of `pipe-shell` (`curl` or `wget` piped or substituted into a shell or interpreter), `download-exec` (a fetch
+  written to a file that is then run, or code loaded from a URL), `pip`, `npm` (installs and one-shot runners:
+  `pip install`, `uvx`, `npx`, `bunx`, `pnpm dlx`, …), `git-clone`, `docker` (`run`, `pull`, `create`), `go-run`
+  (`go run` or `go install` of `module@version`), `eval-subst` (`eval "$(…)"`) and `base64-shell` (a decoded blob
+  run by a shell or by `exec`/`eval`). `file` is the path of a record of the set, `line` 1-based, `target` the
+  URL, package or image as clean ASCII of 1 to 512 characters (other bytes as `%XX`, `?` when nothing could be
+  extracted), with every URL's userinfo and every credential option's value replaced by `***`. Sorted by file
+  bytes, line, kind word, target; unique; at most 64.
+- **Caps are never truncated.** A set or list over its cap, or an entry the server would refuse, makes `pp run`
+  refuse before any request (65): `--intent cannot be used with this command: <what>; nothing was requested`,
+  `<what>` being fixed text (`more than 255 argument files`, `more than 32 imports`, `more than 16 inline code
+  arguments`, `more than 64 unresolved imports`, `more than 64 remote fetches`, `path over 4096 bytes`, …). A
+  set is not cut to fit, because a shorter list would be shown as complete.
+- **A binary file that is both an argument and an import** is refused the same way (`binary file is both an
+  argument and an import`): set order keeps a file's first role, so such a file would be bound as an argument
+  only, outside the server's rule for binary imports. This covers a binary program or argument file whose path
+  a followed import repeats, whose real path one resolves to, and, whatever its name, any one another bound file
+  loads.
+
+```
+digestInput = SHA-256(
+    LP("papers-please-ctx-script-v2")
+  ‖ U32(n) ‖ file…                                  program, argument files, imports, as above
+  ‖ U32(i) ‖ U32(argvIndex)…                        inline, ascending
+  ‖ U32(u) ‖ ( LP(path) ‖ LP(why) )…                unresolved, sorted
+  ‖ U32(r) ‖ ( LP(file) ‖ U32(line) ‖ LP(kind) ‖ LP(target) )…    remote, sorted
+)                                                   32 raw bytes
+file     = LP(path) ‖ LP(real) ‖ role ‖ x ‖ U64(size) ‖ k ‖ b
+role     = 0x00 program | 0x01 argument | 0x02 import
+k        = 0x00 binary | 0x01 text
+x, b     as version 1
+```
+
+The words (`why`, `kind`) enter as their ASCII bytes. Every list is bound, so nothing the page shows from them
+can be swapped after the request, and a change to any of them, or to an import's bytes, between request and
+spawn is exit 70 like any other change.
+
+**The fact** is version 1's, unchanged in grammar: `<n> files` counts the whole set, imports included, and the
+` (<k> not bound: …)` suffix counts every file of the set bound by size only. So the server's reading of the
+`script files` fact (§16) is the same for both versions.
+
+**Review material.** With the entry, pp keeps what it sends as the `review` member (§13.5): the records, the
+lists, and the bytes of each `text` file bound by content, **from the same read that hashed them**, taken in set
+order while the decoded total stays at most 1 048 576 bytes; a text file past that total is sent without
+content (still bound by its hash). A program or argument file's bytes are kept only when it is at most 1 MiB and
+the kept total stays within 4 MiB; a file that needs parsing but was not kept is listed `size`. pp sends the
+material of exactly the collection whose `digestInput` the binding carries, and refuses (65) when it cannot.
+
+Vectors: `script-digest-v2.json`. `cases` (22): every version 1 case re-expressed with roles and kinds (each
+with a `digestInput` different from version 1's), one followed import, the ordering and deduplication of
+imports against the program and the arguments, one and two inline records, every `why`, every remote `kind`, a
+binary argument by its ELF header and by a NUL byte, a text program, an import over 256 MiB and an unreadable
+import (the encoding allows size-only imports; pp lists such a file as `size` or `unreadable` instead), and the
+revision 3 wire scenario. `refusals` (3): version 1's. `classify` (13): the kind rule, each executable header,
+the NUL at offsets 8191 and 8192, a `#!` start before a NUL. `malformed` (61): `review` members the server
+refuses as `invalid_request` (§13.5), each a change to the wire scenario's member.
 
 ## 11. Release encryption (HPKE) and the server's release signature
 
@@ -924,6 +1279,7 @@ Phase 4a does not implement this; it records what 4b builds the `ApprovalRequest
 | `display`, `action` | §8, built by the server from `binding` and the device row |
 | `requestDigest` | §6, recomputed by the server; `digest_mismatch` if it differs from the body's |
 | `displayDigest` | §8.3, computed by the server |
+| `reason` | absent before revision 3; from revision 3 exactly `binding.intent` (§6.1), present when it is |
 | `tier`, `minTier` | 2, 2 (passkey; design §5.13 policy defaults) |
 | `grant` | `"once"` |
 | `channel` | `"push"` |
@@ -948,14 +1304,18 @@ Vectors: `session-ref.json`.
   `http` origin (C8 review L4).
 - Every call is `POST` with `Content-Type: application/json`, a JSON object body, camelCase members, no query.
   Signed per §9, except `hello`.
-- Request bodies at most 65 536 bytes. The server refuses unknown request members (`invalid_request`). The
+- Request bodies at most 65 536 bytes (1 835 008 on `approvals`, `approvals/sign` and `sign`). The server refuses
+  unknown request members (`invalid_request`); the one optional member is `approvals`' `review` (revision 3,
+  §13.5). The
   client ignores unknown response members and reads at most 1 MiB of a response.
 - Binary values are base64url (§1); digests are 64-character hex; times are RFC 3339 UTC with `Z` (fractional
   seconds allowed, as `Date#toISOString` writes them).
 - Protocol outcomes are HTTP 200 with a JSON body. HTTP-level errors are §13.9.
-- **Exact targets.** The server accepts only these seven raw request targets, compared byte for byte (no
+- **Exact targets.** The server accepts only these nine raw request targets, compared byte for byte (no
   normalisation, no percent-decoding): `/device/v1/hello`, `/device/v1/enrol`, `/device/v1/enrol/status`,
-  `/device/v1/approvals`, `/device/v1/approvals/get`, `/device/v1/approvals/cancel`, `/device/v1/release`. The
+  `/device/v1/approvals`, `/device/v1/approvals/get`, `/device/v1/approvals/cancel`, `/device/v1/release`,
+  `/device/v1/approvals/sign`, `/device/v1/sign` (the last two served from `DEVICE_CONTRACT` 1 by a server
+  that signs; a 404 on `approvals/sign` tells `pp` the server cannot sign, and `hello` gains no feature). The
   same string is `@path` (§9.2). Anything else (`/device/v1//approvals`, `/device/v1/%61pprovals`,
   `/device/v1/approvals/`) is 404 `not_found` before verification.
 - **Duplicate JSON members** make a body `invalid_request` (the server's parsed view must be the only view).
@@ -973,6 +1333,17 @@ Vectors: `session-ref.json`.
 Request `{}`, **unsigned** (it is called before enrolment, and returns nothing tenant-specific; a server
 ignores signature headers on it). Response `{ contract, minContract, features }` (design §4.3). The client
 requires `"pp-v1"` in `features` and `minContract ≤ 1 ≤ contract`; otherwise exit 71.
+
+Revision 2 servers answered `{ contract: 2, minContract: 1, features: ["pp-v1"] }`; revision 3 servers answer
+`{ contract: 3, minContract: 1, features: ["pp-v1"] }`, so clients of contract 1 and 2 keep working (a body
+without `intent` and `review` is served as before, §13.5).
+
+**`hello` first** (revision 3). Every `pp run` except `--dry-run` calls `hello` before `approvals` and requires
+`contract ≥ 3`; otherwise it exits 69 with `pp: the approval server does not support --intent; deploy the
+approvals Worker first`, and `approvals` is never called, so no intent or `review` member reaches a server that
+would drop or refuse it. This replaces revision 2's `hello` call for `--no-masking` only (contract 3 includes
+2). A `hello` answer out of range is 71, as above. Every run pays the extra round trip. `pp enrol` calls `hello`
+too but needs only the range above; `pp ssh-agent` and `pp ssh-sign` do not call it.
 
 ### 13.3 `enrol`
 
@@ -1025,19 +1396,85 @@ Rotation is by enrolling again. A key that is neither pending nor enrolled
 
 ### 13.5 `approvals`
 
-Request `{ binding, requestDigest }` (§6). The server checks `binding.deviceId == keyid` (else
-`refused`/`invalid_request`), validates the binding (§6.1, else `invalid_request`), recomputes `requestDigest`
-(else `digest_mismatch`) and builds the Display (§8). A `passEnv` containing a code-loading name (the §14.1
-list) is `refused` with `code: "policy"` unless the tenant enables it (plan E6); the client never sends one.
-Responses (design §4.2 `RequestResult` minus `link_required`, plus `refused`):
+Request `{ binding, requestDigest }` (§6), and from revision 3 `{ binding, requestDigest, review }` (below). The
+server checks `binding.deviceId == keyid` (else `refused`/`invalid_request`), validates the binding (§6.1, else
+`invalid_request`), recomputes `requestDigest` (else `digest_mismatch`) and builds the Display (§8). A `passEnv`
+containing a code-loading name (the §14.1 list) is `refused` with `code: "policy"` unless the tenant enables it
+(plan E6); the client never sends one. Responses (design §4.2 `RequestResult` minus `link_required`, plus
+`refused`):
 
 - `{ status: "pending", approvalId, action, expiresAt, tier, url, notified }`
 - `{ status: "not_enrolled", enrolUrl }` (the owner has no passkey)
-- `{ status: "cooling_down" | "rate_limited" | "session_locked", retryAfterSeconds }`
+- `{ status: "cooling_down" | "rate_limited" | "session_locked", retryAfterSeconds }` (the real wait, 1 to 86400 s;
+  §14.1)
 - `{ status: "refused", code: "invalid_request" | "policy" | "digest_mismatch" }`
 
 The client checks only that `action` is a string of at most 160 code units (else 71) and otherwise ignores it:
 it prints its own locally built action (§14.1). It never prints `url` or `enrolUrl`.
+
+**Revision 3: `{ binding, requestDigest, review }`** (in that order from `pp`). `review` and `binding.intent` are
+both present or both absent; one without the other is `refused`/`invalid_request`. A body with neither is a
+revision 1 or 2 body and is served as before. The body cap of `approvals` is 1 835 008 bytes (§3), so 1 MiB of
+script text as base64url, the records and the binding fit; `pp` refuses (65) a body over it before sending, and
+in `--dry-run` too: `--intent cannot be used with this command: the review is too large; nothing was
+requested`.
+
+```
+review = {
+  files:      [ { path, real, role, size, x, kind, binding, sha256?, content? } ]    1 to 288, set order (§10.3)
+  inline:     [ argvIndex ]                                                          0 to 16, ascending
+  unresolved: [ { path, why } ]                                                      0 to 64, sorted
+  remote:     [ { file, line, kind, target } ]                                       0 to 64, sorted
+}
+```
+
+- `path`, `real`, `file`: canonical base64url (§1) of the raw bytes (paths need not be UTF-8); `path` and `file`
+  1 to 4096 bytes, `real` 0 to 4096.
+- `role`: `program` | `argument` | `import`; `kind`: `text` | `binary`; `binding`: `content` | `over` |
+  `unreadable` (version 1's tags `0x01`, `0x00`, `0x02`); `x`: a JSON boolean, the owner-execute bit.
+- `size`: a decimal string without leading zeros (a `U64`). `content` requires `size` ≤ 256 MiB and `over`
+  requires more; `unreadable` may have any size.
+- `sha256`: 64 lower-case hex digits, present exactly when `binding` is `content`.
+- `content`: canonical base64url of the file's bytes, only on a `text` record bound by `content`, and only while
+  the running total of decoded content stays at most 1 048 576 bytes. A text file may come without content.
+- `inline`: JSON integers, each at least 1 and below `argc`.
+- `why`: `dynamic` | `outside` | `depth` | `count` | `size` | `unreadable`. `kind` (remote): `pipe-shell` |
+  `download-exec` | `pip` | `npm` | `git-clone` | `docker` | `go-run` | `eval-subst` | `base64-shell`. `line` a
+  JSON integer from 1 to 2^32 − 1; `target` clean ASCII (§10.1) of 1 to 512 characters; `file` the `path` of a
+  record of `files`.
+
+The server reads it strictly, then checks it against the binding, before the approval is created; every failure
+is `refused`/`invalid_request`, and the server's audit line names the failed check with a fixed word (never a
+path, an intent or content):
+
+1. **Shape.** Exactly these members at every level, own members only (a role, kind, binding or why is compared
+   with its list as a string, never looked up as a property name); each list's count checked before any element
+   is decoded, and the running content total before each content is decoded; every value as above.
+2. **Canonical set.** One program record, first; then argument records, then imports, each group sorted by path
+   bytes; no path twice; at most 255 arguments and 32 imports; inline ascending and unique; unresolved and
+   remote sorted and unique as in §10.3; every remote `file` in the set.
+3. **Content.** Each content's length equals its record's `size`, its SHA-256 equals `sha256`, and the server's
+   own classification of it (§10.3) is `text`.
+4. **Against the binding.** Every inline index below `argc`; the program record's `path` equals
+   `binding.program`; every argument record's `path` is the path of an argv element after `argv[0]` (absolute
+   as given, else `cwd + "/" + element`, §10.3); no import record has such a path (pp never sends one).
+5. **Recomputation.** The binding has a collected `script` entry, and the version 2 `digestInput` rebuilt from
+   the records and lists (§10.3) equals that entry's `digestInput`.
+
+So the content the review reads is the content whose hash the binding and the `once` grant carry: a client cannot
+have one copy reviewed and another bound. The server cannot see the device's file system, so it cannot check that
+the set is complete (a loaded file left out), that a record describes a real file, or that a `binary` or
+content-less record is what it says; running only what was bound is pp's own re-check before spawn (§10.3, exit
+70), which a modified client does not make (§15). The server keeps the material, sent content included, with the
+approval (§15) and stores the intent as the approval's stated reason (§12). Whether a request is reviewed, how a
+binary or content-less file is trusted at each device assurance, and what a review result does are the server's
+policy, not the wire's; a review result never approves anything by itself. `pp` maps `refused`/`invalid_request` on
+`approvals` to 65 (§14.3).
+
+Vectors: `wire/approvals-v3.json` (the revision 3 body as exact text, its `pending` answer, and five negative
+requests: `review` without `binding.intent`, `binding.intent` without `review`, a content that does not hash to
+its `sha256`, a changed record whose `digestInput` does not recompute, and a `text` record whose content
+classifies as `binary`); `script-digest-v2.json` `malformed` (61 members refused at steps 1 to 4).
 
 ### 13.6 `approvals/get`
 
@@ -1087,9 +1524,9 @@ The same on every path; bodies are JSON.
 | 401 | `{ error: "unauthorized", reason: "stale" }` | §9.3 `stale` (the client says its clock is off) |
 | 401 | `{ error: "unauthorized", reason: "invalid_signature" }` | every other §9.3 failure, replays included |
 | 403 | `{ error: "revoked" }` | the key verified but the device is revoked or expired |
-| 404 | `{ error: "not_found" }` | any target other than the seven of §13.1, byte for byte, or a tenant that does not serve `pp` (every target but `hello`, whose `features` is then empty, §13.2; 4b plan D53) |
+| 404 | `{ error: "not_found" }` | any target other than the nine of §13.1, byte for byte, or a tenant that does not serve `pp` (every target but `hello`, whose `features` is then empty, §13.2; 4b plan D53) |
 | 405 | `{ error: "method_not_allowed" }` | not `POST` |
-| 413 | `{ error: "too_large" }` | body over 64 KiB; the server stops reading at 65 537 bytes whatever `Content-Length` says |
+| 413 | `{ error: "too_large" }` | body over 64 KiB (1.75 MiB on `approvals`, `approvals/sign` and `sign`); the server stops reading at one more byte whatever `Content-Length` says |
 | 429 | `{ error: "rate_limited", retryAfterSeconds }` | limit by client address, applied before §9.3 step 6 |
 | 5xx | `{ error: "unavailable", retryAfterSeconds? }` (or no body) | transient |
 
@@ -1106,14 +1543,73 @@ scenario of `request-digest.json` and `display.json`; the `release` response is 
 responses carry `client: { exit: 71, rule }` (or what the client prints instead). `negativeRequests` are
 requests the server must refuse, each with the rule, the server state it assumes, and the answer.
 `wire/errors.json` also lists the accepted and refused request targets and a duplicate-member body.
+`wire/approvals-sign.json` and `wire/sign.json` carry the sign targets: the request is the direct login of
+`sign-request.json`, and the `ok` signature verifies over its `data` with the user test key.
+`wire/approvals-v3.json` is the revision 3 `approvals` body (§13.5), and `wire/hello.json` answers `contract: 3`,
+with a `contract: 2` answer marked `client: { exit: 69 }` (§13.2).
+
+### 13.10 `approvals/sign`
+
+Request `{ sign, requestDigest }` (§6.4), served by the approvals Worker. The server reads `sign` strictly
+(`invalid_request`, or `bad_data` for a bind count outside 1..8), recomputes `requestDigest` with `keyid` as
+`deviceId` (`digest_mismatch`), runs the §6.4 checks with the tenant's algorithm list (`algorithm_not_allowed`,
+`bad_data`), then applies the tenant's signing policy (`policy`). The approval has capability `pp:ssh-sign` and
+target kind `ssh-sign` with the key's fingerprint as target value, so a signing grant is never a release grant
+and the reverse (D14). Its Display shows only facts derived from the bytes: key fingerprint and type (a hybrid
+key is "hybrid post-quantum"), the user, destination and hops of a login, or the namespace, the message's SHA-256
+and the git details of an SSHSIG, with the repository marked as reported by the device; never the data, the
+message or a signature. The one part of the `key` fact not from the bytes: it gains `, vault title '<title>'`
+once the vault has signed with that key for that entry. The title is the vault entry's, reported by the vault
+after a signature, bound to the entry and the key's fingerprint, quoted per §7, never in the action or
+headline; the first approval for a key has none. A title the fact would cut is shortened by code point to the
+longest prefix, ended in `…`, that the fact carries whole, and the page shows that same text. §7 escapes
+non-ASCII as `\uHHHH`, so a non-ASCII title keeps only about 17 characters (emoji about 10) against about 105
+ASCII; the fingerprint still tells keys apart. The vault's note applies only if its grant was consumed no
+earlier than the stored title's (a late or replayed note cannot restore an older title), and an unchanged
+title is not rewritten. A login signed with plain `publickey` (not
+`publickey-hostbound-v00@openssh.com`, so its signed data binds no host key) shows first the fixed warning
+"This login is not bound to the server's host key. A program on your device could use this approval at a
+different server than the one named. Approve only if you started this login yourself."; a hostbound login has
+none. A hash-only SSHSIG (§6.4) shows first the fixed warning "Only the hash of what will be signed is known.
+If you did not start this or do not recognise it, do not approve.", then the key, entry,
+device, namespace, hash algorithm, the full hash in groups of 8 hex digits, and its hops, or with no bind
+"no session bind (local, or forwarded by a client that does not bind)", never "local"; it is never offered
+a standing approval, and no standing approval answers it. A forwarded one needs the tenant's
+`sign.allowForwarded`, as a forwarded login does. For SSHSIG, `sign.allowForwarded: false` stops only bound
+forwarding: a socket forwarded by a client that sends no `session-bind@openssh.com` (an OpenSSH client before
+8.9, another client, or a relay of the socket file) reaches the agent as an unbound connection, which the
+agent and the server cannot tell from a local one. Responses are those of `approvals` (§13.5), with
+`{ status: "refused", code: "invalid_request" | "policy" | "digest_mismatch" | "bad_data" | "algorithm_not_allowed" }`.
+`approvals/get` and `approvals/cancel` serve signing approvals unchanged.
+
+### 13.11 `sign`
+
+Request `{ approvalId, requestDigest, sign }`, served by the vault Worker. After the §13.1 ownership check, the
+vault verifies the request through the approvals Worker (`verifyDeviceSign`, which also recomputes the digest
+and runs the §6.4 checks, and consumes the `once` grant), runs the checks again itself (a hash-only SSHSIG through the same checks), reads the entry's key
+with the signing-only reader, requires its public half to equal `publicKey`, and signs `data`. Responses:
+
+- `{ ok: true, signature }`: base64url of the SSH signature blob, `string algorithm ‖ string signature`, which
+  the agent returns as is. `pp` checks only that the algorithm is the request's and the length (Ed25519 64
+  bytes, `ssh-mldsa44-ed25519` 2484), else 71; it does no cryptographic check.
+- `{ ok: false, code, retryAfterSeconds? }` with the §13.8 codes plus `algorithm_not_allowed`, `key_mismatch`
+  (the entry's key is not `publicKey`), `bad_data` (a §6.4 check failed) and `not_signing_key` (the entry holds
+  no key).
+
+Rules as §13.8: a `requestDigest` or `sign` other than the approval's, an approval not (yet) approved, or a grant
+already consumed is `no_grant`. Once `verifyDeviceSign` has consumed the grant, a failure that would otherwise be
+`unavailable` (the key not read in time, a throttled or malformed Connect answer, a signing failure) is `no_grant`
+too, with no `retryAfterSeconds`: a retry could only meet `no_grant`, so it is final and the owner approves again.
+An `unavailable` from the verify step itself (the verifier timed out or failed) cannot say whether the grant was
+already consumed, so `pp`'s one retry may meet `no_grant`; approving again is the remedy.
 
 ## 14. Client behaviour, messages and exit codes
 
 ### 14.1 Flow and child environment (plan Q15, Q16 as amended)
 
-`pp run --env-file=<path> [--pass-env=NAME]… [--timeout=<s>] [--dry-run] -- <command> [args…]`:
+`pp run --env-file=<path> --intent=<text> [--pass-env=NAME]… [--timeout=<s>] [--no-masking] [--dry-run] -- <command> [args…]`:
 
-parse §4 → resolve §6.3 → run providers §10 (each is given `cwd`, the resolved `program` and `argv`; an unavailable `script` entry: exit 65, §10.3) → build binding and Display (refusals: exit 65) → `approvals` →
+parse the arguments, `--intent` included (below) → parse §4 → resolve §6.3 → run providers §10 (each is given `cwd`, the resolved `program` and `argv`; an unavailable `script` entry, or a version 2 set over a cap: exit 65, §10.3) → take the `review` material of the bound `script` entry (§10.3) → build binding with the intent, and Display (refusals: exit 65) → check the `approvals` body against its cap (65, §13.5) → `hello`, `contract ≥ 3` (§13.2, else 69) → `approvals` with the `review` member →
 print one line `Waiting for approval <approvalRef>: <action>`, where `<action>` is the **locally built** action
 (§8, from `config.json`'s device name and assurance), never the response's → long-poll `approvals/get`
 (`waitMs = 25000`; a poll that returns early is re-issued) until a final state or the deadline → on timeout or
@@ -1121,8 +1617,24 @@ SIGINT/SIGTERM while waiting, `approvals/cancel` (best effort, 3 s cap) → on `
 re-check providers **immediately before spawning** (any change: zeroize, exit 70; first, the bound `cwd` path
 must still name pp's own working directory by device and inode, since pp reads relative and `/proc/self/cwd`
 paths through `.` while the child is started at the path: a mismatch is 65 at request time and 70 here) → spawn `program` with
-`arg0 = argv[0]`, `cwd`, and the environment below → mask the child's stdout and stderr → exit with the child's
-status (or re-raise its signal).
+`arg0 = argv[0]`, `cwd`, and the environment below → mask the child's stdout and stderr, unless `--no-masking` →
+exit with the child's status (or re-raise its signal).
+
+**`--intent=<text>`** (revision 3; also `--intent <text>`) is required and may be given once (twice is 64; in the
+separate form a value starting with `--` is 64, so a forgotten value cannot swallow the next flag, and such a
+text is given as `--intent=--…`). It is the agent's one-sentence account of what the run does and why, bound as
+`binding.intent` (§6.1, §6.2). After every usage check, pp applies its local subset of the intent rule (§6.1):
+missing, empty or only whitespace is 65 with `pp: --intent is required: say in one sentence what this run does
+and why`; text that is not valid UTF-8, or that the subset refuses, is 65 with `pp: --intent cannot be used:
+<reason>` (`not valid UTF-8`, `over 500 UTF-16 units`, `not clean text`, `private-use character`). No message
+quotes the intent.
+
+**`--no-masking`** (revision 2) takes no value and may be given once (else 64). It sets `masking: "off"` in the
+binding (§6.1), so it is bound (§6.2) and shown (§8.2); the `hello` check every run makes (contract 3, §13.2)
+covers it, and the child's output reaches pp's own stdout and stderr unchanged (below, §15).
+`--dry-run` prints `action: <action>`, then `masking: on` or `masking: off`, then `intent: <q(intent)>` (the
+intent display-quoted, §7), then the Display and the two digests (`requestDigest` with the intent trailer); it
+refuses what a real run would refuse, uses no device key, calls no `hello` and sends nothing.
 
 **Waiting.** The deadline is `min(expiresAt, now + 900 s)` by default; `--timeout=<s>` replaces it and must be 1
 to 3600 (else 64). Only network failures (connection refused or reset, DNS, connect or read timeout, a body
@@ -1131,7 +1643,10 @@ handshake or certificate failure (a possible interceptor, E5; fixed text "the TL
 server was refused (certificate or handshake)", never "unavailable"), plain HTTP from an `https` origin, a
 malformed HTTP response, oversize headers, a redirect. `retryAfterSeconds` (and `pollAfterSeconds` during
 enrolment, §13.3) in a 200 body must be a JSON integer ≥ 1 and is used as `min(value, 60)`; `0`, a negative or
-fractional value (`5.0` included) or a string is an unexpected response (71).
+fractional value (`5.0` included) or a string is an unexpected response (71). The one exception is an
+`approvals` create refusal (`cooling_down`, `rate_limited`, `session_locked`): the client does not wait on it but
+prints it and exits (69), so the server sends the real wait, from 1 to 86400 s, and the client uses
+`min(value, 86400)` and prints it in seconds up to 60 s, else in whole minutes rounded up.
 
 **Child environment** ⚑ (decided by the orchestrator after C1 review rounds 1 and 2; supersedes plan Q16's
 "pp's environment plus the released variables"). Built from nothing, in this order:
@@ -1164,10 +1679,14 @@ the Rust standard library's `Command`:
   `pp` never puts a value in its own environment, a `String` or a formatted message. Both buffers are
   overwritten with zeros as soon as `posix_spawn` returns, whether it succeeded or not, and zeroized again
   when freed. After that the only copy of the child's environment block is the one the kernel gave the child.
-- stdin is inherited; stdout and stderr are new pipes, read by `pp` and masked (§15). Every other descriptor
+- stdin is inherited; stdout and stderr are new pipes, read by `pp` and masked (§15). With `--no-masking`, stdout
+  and stderr are inherited too (fds 1 and 2 are left to the child: no pipes, no `dup2`, no masker, so a TTY
+  stays a TTY), and `pp` only reaps the child and forwards `SIGTERM`/`SIGHUP`; the masker's own value-size
+  refusals do not apply, the §11.4 checks still do. Every other descriptor
   is closed in the child, with or without close-on-exec: `posix_spawn_file_actions_addclosefrom_np(3)` on
-  Linux (glibc 2.34 or later), `POSIX_SPAWN_CLOEXEC_DEFAULT` with stdin kept by
-  `posix_spawn_file_actions_addinherit_np(0)` on macOS.
+  Linux (glibc 2.34 or later; it keeps 0 to 2), `POSIX_SPAWN_CLOEXEC_DEFAULT` with stdin kept by
+  `posix_spawn_file_actions_addinherit_np(0)` on macOS, and with `--no-masking` also
+  `posix_spawn_file_actions_addinherit_np(1)` and `(2)`, since `POSIX_SPAWN_CLOEXEC_DEFAULT` closes every descriptor not inherited.
 - The child changes into the bound `cwd` through `posix_spawn_file_actions_addchdir_np` (glibc 2.29 or later,
   macOS 10.15 or later), so `pp` never changes its own working directory, which is process-wide and would
   race its other threads.
@@ -1206,8 +1725,10 @@ the Rust standard library's `Command`:
 
 ### 14.2 Messages
 
-`pp` writes nothing of its own to stdout. Each failure prints exactly one line to stderr, `pp: <reason>`, made
-of fixed text plus names, references and ids from the binding, never a value or a line of `.pp.env`. A
+`pp run` and `pp enrol` write nothing of their own to stdout (the stdout of `pp ssh-agent` and
+`pp ssh-agent pending` is §14.4). Each failure prints exactly one line to stderr, `pp: <reason>`, made
+of fixed text plus names, references and ids from the binding, never a value, a line of `.pp.env`, the intent,
+a path from the `review` material or file content. A
 `release` refused `not_found` names every mapping of the release as `vault://<ref>/<field%>[ @<version>]` (the §8.2
 item spelling) with its variable name, and the approvalRef: the server does not say which entry failed, and
 the same code answers an approval it no longer knows (§13.1). `pp`
@@ -1222,16 +1743,177 @@ When the child ran, `pp` exits with its status, or re-raises the signal that kil
 
 | Code | Meaning | Triggers in this protocol |
 |---|---|---|
-| 64 | usage error | flags (`--server-key` not a fingerprint included); `--pass-env` naming an allow-listed, mapped or repeated name; `--timeout` outside 1 to 3600 |
-| 65 | refused locally | §4 errors, §6.1 refusals, §8.4 refusals, config; `--pass-env` of an unset or code-loading name; the `script` provider unavailable (§10.3: a budget overrun, a program that cannot be read or is over 256 MiB); the working directory swapped at its path while pp started |
+| 64 | usage error | flags (`--server-key` not a fingerprint included; `--no-masking` given twice or with a value; `--intent` given twice, or in the separate form with no value or one starting with `--`); `--pass-env` naming an allow-listed, mapped or repeated name; `--timeout` outside 1 to 3600 |
+| 65 | refused locally, or an intent or review the server refused | §4 errors, §6.1 refusals, §8.4 refusals, config; `--pass-env` of an unset or code-loading name; `--intent` missing, empty or refused by the local subset (§6.1, §14.1); the `script` provider unavailable (§10.3: a budget overrun, a program that cannot be read or is over 256 MiB); a version 2 set or list over its cap, an entry the server would refuse, or a binary file that is both an argument and an import (§10.3: `--intent cannot be used with this command: …`); review material that cannot be matched to the bound `script` entry, or an `approvals` body over its cap (§13.5); `refused`/`invalid_request` on `approvals` (revision 3: an intent outside the local subset that the full rule refuses, or a `review` member the server does not recompute, §13.5); the working directory swapped at its path while pp started |
 | 66 | not enrolled, refused or revoked device | `not_enrolled`; HTTP 401 `unknown_device`; HTTP 403; `pp-agent` holds no device key |
 | 67 | approval declined | `denied`, `cancelled` |
 | 68 | expired | `expired`, `--timeout`, enrolment code `expired` |
-| 69 | unavailable, rate limited, release refused, bad value | `cooling_down`, `rate_limited`, `session_locked`, `refused`/`policy`, `failed`, every `release` `ok: false`, §11.4 checks 6–8, 5xx past the deadline |
+| 69 | unavailable, rate limited, release refused, bad value | `cooling_down`, `rate_limited`, `session_locked`, `refused`/`policy` (an unmasked request the tenant policy does not allow included), `failed`, every `release` `ok: false`, §11.4 checks 6–8, 5xx past the deadline; the server does not support `--intent` (`hello` `contract` below 3, §13.2) |
 | 70 | context changed before start | provider re-check; the working directory swapped at its path after the request |
-| 71 | internal or protocol error | `hello` out of range, HTTP 401 `stale`/`invalid_signature`, `refused`/`invalid_request`/`digest_mismatch`, `not_found` for our own approval, §11.4 checks 1–5 (the server signature included), an `enrolled` answer without a valid `serverKey` or whose key does not match `pp enrol --server-key`, a bad `userCode`, `approvalId`, `action`, `pollAfterSeconds` or `retryAfterSeconds` (including `0`), an unknown `status`/`code`/`reason`, unexpected response, TLS handshake or certificate refused (not retried), malformed HTTP response or redirect; `pp-agent` unreachable (not installed or not running, or a code-signature pin refused either way), timing out, refusing to sign, failing to use its key, already holding a key on create, or answering malformed; a request or signature base outside the profile, refused by `pp` before signing (a method, path or authority off §9.2, or a base over 4096 bytes); the Enclave key on a platform without `pp-agent` |
+| 71 | internal or protocol error | `hello` out of range, HTTP 401 `stale`/`invalid_signature`, `refused`/`digest_mismatch` (and `refused`/`invalid_request` on every target but `approvals`), `not_found` for our own approval, §11.4 checks 1–5 (the server signature included), an `enrolled` answer without a valid `serverKey` or whose key does not match `pp enrol --server-key`, a bad `userCode`, `approvalId`, `action`, `pollAfterSeconds` or `retryAfterSeconds` (including `0`), an unknown `status`/`code`/`reason`, unexpected response, TLS handshake or certificate refused (not retried), malformed HTTP response or redirect; `pp-agent` unreachable (not installed or not running, or a code-signature pin refused either way), timing out, refusing to sign, failing to use its key, already holding a key on create, or answering malformed; a request or signature base outside the profile, refused by `pp` before signing (a method, path or authority off §9.2, or a base over 4096 bytes); the Enclave key on a platform without `pp-agent` |
 | 126 / 127 | program not executable / not found | §6.3, before any request |
 | 130 | interrupted while waiting | after a best-effort cancel |
+
+### 14.4 `pp ssh-agent`, `pp ssh-sign` and `ssh-keys.json`
+
+The wire is §6.4, §13.10 and §13.11. This section is what the client does around it.
+
+**`ssh-keys.json`.** The SSH keys `pp` may ask the vault to sign with, in the config directory (the same 0700
+directory and owner checks as `config.json`); a regular file owned by the user with no group or other permission
+bits (0600), at most 64 KiB:
+
+```
+{ "keys": [ { "entry": "<vault ref>", "version"?: "<version>", "publicKey": "<.pub line>" } ] }
+```
+
+At most 16 keys. `entry` follows the §4 ref grammar and `version` the §3 version grammar (`null` is refused);
+unknown members are refused. `publicKey` is the key's `.pub` line. A line whose type `pp` does not know
+(anything but `ssh-ed25519` and `ssh-mldsa44-ed25519`) is skipped, so a newer file still works with an older
+`pp` (D7); a line of a known type that does not parse, or a key listed twice, refuses the whole file (65). The
+comment `ssh-add -l` shows is the `.pub` comment, else the entry ref. A missing file is refused (65): the agent
+would have nothing to offer. The entry must also be in the device's allow-list, as for `pp run` (else `policy`).
+
+**`pp ssh-agent [--socket=<path>]`.** Runs in the foreground and never exits on its own.
+
+- The socket is `--socket`, else `<config dir>/ssh/agent.sock` (by default `~/.config/pp/ssh/agent.sock`). Its
+  directory is created 0700 (or must already be 0700 and the user's); `--socket` may name a directory to create
+  but not its parent. The path must be absolute, at most 100 bytes, made only of letters, digits and
+  `/ . _ - + @ % = : ,`. The agent holds an exclusive lock on `<socket>.lock` (a plain 0600 file beside the
+  socket, opened without following a link, never removed) until it exits; the kernel releases it on any exit,
+  SIGKILL included. An agent whose socket or lock file is removed or replaced stops (69). When the lock is busy another agent holds the socket, and the start is refused ("another
+  agent is running on this socket; stop it first") without touching it, however slow or stopped that agent is.
+  With the lock taken, an existing path is refused ("the socket path already exists; another agent may be
+  running (remove it if not)") unless it is a socket of the user's that refuses a connection: one a killed
+  agent left behind, removed with a line on stderr ("ssh-agent: removed a stale socket left by an agent that
+  stopped"). A socket that still answers (an agent from a release without the lock) is refused, and a symlink,
+  a file or another user's socket is never followed or removed. The socket is mode 0600. Each of
+  these is a refusal (65); not enrolled is 66; a missing or bad `ssh-keys.json` is 65.
+- Once listening, it prints one line to **stdout**, `SSH_AUTH_SOCK=<path>; export SSH_AUTH_SOCK;`, and keeps
+  running. Because it never exits, `eval "$(pp ssh-agent)"` waits for ever: run it in its own terminal or as a
+  service, and set `SSH_AUTH_SOCK` to the printed path where `ssh`, `git` or `ssh-keygen` run.
+- SIGINT, SIGTERM, SIGHUP or SIGQUIT stop it: every approval still waiting is cancelled (best effort), the
+  socket is removed if it is still the one the agent bound, and it exits 0. If the socket is removed or
+  replaced while it runs, it cancels what is waiting and exits 69.
+- At most 16 connections at once; a 17th is closed at once (`pp: ssh-agent: 16 connections are open; one more
+  was refused`). Each message must arrive whole within 30 s of the agent starting to wait for it (also the
+  write timeout), else the connection is closed; a length over 262 144 bytes closes it before anything is
+  allocated.
+- It answers `REQUEST_IDENTITIES` (the keys of `ssh-keys.json`), `session-bind@openssh.com` (at most 8 per
+  connection; no bind after a non-forwarding one; a repeated session id is accepted only when identical; after
+  a refused or malformed bind the connection signs nothing more), `SIGN_REQUEST`, and the
+  `pp-pending@papers-please` query (§6.4). Everything else (adding or removing keys, locking, other
+  extensions) is `FAILURE`.
+- A login (`SIGN_REQUEST` whose data is not an SSHSIG blob) needs at least one bind and a last bind that is not
+  forwarding (D5); `data` is capped at 64 KiB. A request for a key not in `ssh-keys.json` is refused before
+  anything is sent.
+- An SSHSIG blob on the socket is sent hash-only (§6.4), at most 1 KiB, refused on a connection with a
+  non-forwarding bind. Before asking, the agent prints two stderr lines:
+
+  ```
+  pp: ssh-agent: SSHSIG request (hash only[ forwarded through N hop(s)]): namespace <ns>, <sha256|sha512> <hex hash>
+  pp: do not use this line to identify your own request; compare the hash you computed from your own data with the phone
+  ```
+
+  The first line is for diagnosis only: another process asking at the same moment prints one too.
+- Each request that reaches the server prints `pp: Waiting for approval <approvalRef>: <what>`, where `<what>`
+  is `SSH login with <key fingerprint>[ forwarded through N hop(s)]` or ``sign `<ns>` data by its hash with
+  <key fingerprint>[ forwarded through N hop(s)]``. The wait is `pp run`'s (§14.1: at most the approval's
+  expiry or 900 s, cancelled on timeout). A 429 on `approvals/sign`, or a 429, 5xx, network failure or
+  `unavailable` on `sign`, is retried once after the server's `retryAfterSeconds` (at most 60 s).
+- While a request waits, the agent watches its connection: when the requester hangs up (its end reads end of
+  file), the approval is cancelled and the line reads `pp: ssh-agent: the requester hung up; <reason>`. End of
+  file is not seen while unread bytes from the requester wait on the connection, so such a request waits until
+  its own timeout. A client that half-closes its write side while waiting has its approval cancelled.
+- Every refusal, decline, expiry or failure answers `FAILURE` and prints one line, `pp: ssh-agent: <reason>`:
+  fixed text with refs and fingerprints only, never the data, a user name, a host or a message.
+
+**`pp ssh-agent pending [--socket=<path>] [--check <hash> [--namespace <ns>]]`** and **`pp ssh-agent pending
+--help`.** Read-only: asks the running agent over its socket (`--socket`, else `$SSH_AUTH_SOCK`, else the
+agent's default path; 5 s to answer) with the `pp-pending@papers-please` query of §6.4, and never prints data,
+messages or signatures.
+
+- Without `--check` it prints to stdout a warning, the instructions, then each waiting hash-only request
+  (`namespace <ns>, <alg>`, `hash`, `key`, `hops`, `waiting <n> s`) and how many it cannot see ("N other
+  request(s) waiting that you cannot see (asked on another forwarding path)"). The warning reads: "WARNING: do
+  not use this list to find your own request by when it arrived: another process may have asked at the same
+  moment. Only the hash you computed from your own data tells." A request with no bind shows `hops  no session
+  bind (local, or forwarded by a client that does not bind)`, never "local". Exit 0.
+- `--check <hash>` takes 64 or 128 hex digits (SHA-256 or SHA-512; any case). It prints first `pp: do not use
+  the pending list to find your own request by when it arrived; only the hash you computed from your own data
+  tells`, then:
+  - exactly one waiting request has the hash (and, with `--namespace`, exactly that namespace): its namespace,
+    hash algorithm, hash, key, hops and age on stdout, then `N other request(s) waiting that do not match`;
+    on stderr `pp: the hash is pending: tell the user to look for this hash and this namespace in the
+    approval`, and, when others wait, `pp: N other request(s) waiting: if you did not make them, tell the user
+    and do not ask them to approve`. Exit **0**;
+  - none: `pp: the hash is not pending[ in namespace <ns>]: tell the user, and do not ask them to approve`.
+    Exit **1**;
+  - more than one: `pp: the hash is listed more than once (N requests): tell the user, and do not ask them to
+    approve`. Exit **2**.
+- Usage errors are **64**: an unknown flag or argument, a malformed hash, a `--namespace` that is not 1 to 64
+  printable ASCII characters without space, `--namespace` without `--check`. No socket to ask (no `--socket`,
+  no `$SSH_AUTH_SOCK`, and no config directory from `PP_CONFIG_DIR`, `XDG_CONFIG_HOME` or `HOME`, as an
+  absolute path, for the default) is **65**. No agent at the socket, or one that does not answer the query (not
+  a `pp ssh-agent`), is **69**.
+- `--help` prints the usage and the exit codes 0, 1, 2, 64, 65 and 69 to stdout and asks no agent.
+
+Scripts should always pass `--namespace`, and the requester tells the user both the hash and the namespace. A
+script or AI agent goes on only when `--check` exits 0 and reports no other request waiting (`0 other request(s)
+waiting that do not match` and no `pp: N other request(s) waiting` line); on any other exit code (1 after
+retrying for a few seconds, 2, 64, 65, 69 or anything else), or if any other request is waiting, it tells the
+user what it found and does not ask them to approve. The
+answer is only as trustworthy as the socket asked: whatever holds that socket can answer anything. The hash
+the phone shows is what decides. A connection with binds sees only the requests asked on exactly its own binds
+and a count of the rest; a forwarder that sends no `session-bind@openssh.com` reaches the agent as an unbound
+connection and sees the whole list. For SSHSIG, the tenant's `sign.allowForwarded: false` stops only bound
+forwarding (§13.10).
+
+**Hash recipes.** The requester computes the hash itself, from the bytes it is about to have signed, before
+asking, and shows it to the user. `ssh-keygen -Y sign` and git hash with SHA-512 by default; each recipe is
+proven by `crates/pp-cli/tests/sshsig_recipe.rs`:
+
+- a file: `sha512sum <file>` (or `shasum -a 512 <file>`) before
+  `ssh-keygen -Y sign -n file -f <key>.pub <file>`;
+- a git commit: make the commit unsigned (`git commit --no-gpg-sign`, so that `commit.gpgSign` does not sign it
+  before the hash is shown); `git cat-file commit HEAD | sha512sum`; then, with nothing staged in
+  between, `GIT_COMMITTER_DATE="$(git log -1 --format=%cd --date=raw)" git commit --amend --no-edit -S`. Git hands
+  its `gpg.ssh.program` exactly the unsigned object, so the hashes are equal; another committer date would give
+  another payload;
+- a tag: `git tag -a --no-sign <name> -m <message>` (unsigned even with `tag.gpgSign` on);
+  `git cat-file tag <name> | sha512sum`; then
+  `GIT_COMMITTER_DATE="$(git for-each-ref --format='%(taggerdate:raw)' refs/tags/<name>)" git tag -f -s <name>
+  -m <the same message>`.
+
+**`pp ssh-sign`** is git's `gpg.ssh.program` (D15). Git runs that setting as one executable path, not a command
+line, so it points at a one-line wrapper script, `exec pp ssh-sign "$@"`; `pp` has no `argv[0]` dispatch.
+
+- `-Y sign -n <namespace> -f <key file> [-U] <file>`, with `-n`, `-f` and `-U` in any order before the file,
+  each once, signs `<file>` into `<file>.sig` (armoured SSHSIG as `ssh-keygen` writes it, 70 columns, hash
+  `sha512`; mode 0644, never following a link). The key file (at most 8 KiB) holds, as its first non-empty line,
+  the `.pub` line of a key listed in `ssh-keys.json` (git writes `user.signingKey` there); `-U` changes nothing.
+  The file to sign is at most 1 MiB; `-` (standard input) or any name starting with `-` is a usage error.
+- For namespace `git`, `pp` reports the repository it runs in, read with the hardened git runner: the top level
+  and `remote.origin.url` if set, with userinfo, query and fragment removed from a URL-form origin (§6.4; an
+  origin pp cannot tell is free of a password is not sent). A message
+  that starts like a commit (`tree `) or a tag (`object `) must parse as one, and before anything is sent a
+  commit's parents must be commits in that repository and a tag's object must exist there with the type the
+  tag names; otherwise it refuses (65) and nothing is requested. A git message that is neither is sent as it is. The request carries the message, so the phone shows the namespace, the message's SHA-256, the repository
+  (marked as reported by the device) and the commit's author, first line and parents or the tag's name and
+  object; a git commit or tag with a repository may be offered a timed standing approval for that repository.
+- It prints `pp: Waiting for approval <approvalRef>: sign a git commit|a git tag|git data|<ns> data with <key
+  fingerprint>` and waits as `pp run` does (SIGINT, SIGTERM, SIGHUP or SIGQUIT cancels the approval; a signal while the
+  signature is fetched writes nothing). Exit 0 once `<file>.sig` is written.
+- `-Y verify`, `-Y find-principals` and `-Y check-novalidate` are handed with the same arguments to the first of
+  `/usr/bin/ssh-keygen`, `/usr/local/bin/ssh-keygen`, `/opt/homebrew/bin/ssh-keygen` that is an executable file
+  (never `PATH`); none is 127. Anything else is a usage error (64).
+
+**Exit codes** of both commands follow §14.3 where they apply: 64 usage; 65 refused locally (config,
+`ssh-keys.json`, the socket path, a key not listed, a file too large, the repository check); 66 not enrolled or
+no passkey on the approval server; 67 declined or cancelled; 68 expired or timed out; 69 cooling down, rate
+limited, session locked, `refused`/`policy` or `algorithm_not_allowed` on `approvals/sign`, and every `sign`
+`ok: false`; 71 a 404 on `approvals/sign` (the server cannot sign), `refused` with `bad_data`,
+`invalid_request` or `digest_mismatch`, and the other §14.3 protocol errors; `128 + N` when signal N
+interrupts. Inside `pp ssh-agent` these become one stderr line and a `FAILURE` answer, not an exit.
 
 ## 15. Security notes
 
@@ -1240,16 +1922,38 @@ key, `cwd` as a path, `program` as a path, `argv`, every variable → entry mapp
 `--pass-env`, and each provider's facts and `digestInput`; through the `script` provider (§10.3), the
 **contents** of `program` and of every argument that names a regular file (path, final target, size,
 owner-execute bit and, per file, the SHA-256 of the bytes, or for an unreadable or over-256-MiB argument its
-size with a tag). **Shown** (by `displayDigest`): the same, display-quoted.
+size with a tag); since revision 2, whether the output is masked (`--no-masking`); and since revision 3 the
+stated intent (§6.2) and, through the `script` provider's version 2 (§10.3), the contents of the local imports
+pp followed, each file's role and kind, the argv indices that carry inline code, and the `unresolved` and
+`remote` lists as entries. **Shown** (by `displayDigest`): the same, display-quoted, except that the version 2
+records and lists reach the Display only as the `script files` fact; the flag as the headline suffix
+`, output not masked` (§8.2). The intent is not in the Display: the server shows it and binds it to the
+passkey decision through the approval's stated reason (§8.2); what the review reads is the `review` member the
+server has recomputed against `digestInput` (§13.5).
+
+**Unmasked output** (revision 2, `--no-masking`). Masking protects against accidents only (below); it is not a
+boundary, but it does break commands whose job is to hand a secret to their caller. With the flag nothing is
+masked: whatever the child prints, the released values included, reaches `pp`'s caller, the agent. So the flag
+is never silent. It is bound (`requestDigest` trailer, §6.2), so a grant for a masked run cannot release to
+an unmasked one; it is shown (the headline suffix, and a fixed warning on the approval page); and the server
+allows it only by tenant policy, per entry: every mapped entry must be listed for unmasked output (or the list
+is every entry), and the device must meet that list's minimum assurance (by default `enclave-app-bound`, and
+by default no entry is listed), on top of the device and per-entry minimums. The policy is checked when the
+approval is created and again at `release`, so tightening it in between refuses the release (`refused`/`policy`,
+69). A standing approval matches the flag exactly: one made for masked runs never decides an unmasked request,
+and the reverse.
 
 **Not bound, stated plainly:**
 
-- **Everything `program` and the named scripts load** (modules, `source`d or `require`d files, configuration,
-  dependencies in `cwd`, shared libraries). The `script` provider (§10.3) binds the bytes of `program` and of
-  every argument that names a regular file, and the re-check refuses a change to them between request and
-  spawn (70), inside a repository or not. It does not follow what those files load: `bash /tmp/x.sh` binds
-  `bash` and `x.sh`, not a `lib.sh` that `x.sh` sources (the git provider covers such files inside a
-  repository, within §10.2's limits). Design R17: approving a command approves the code it runs. Further
+- **Everything `program` and the named scripts load that pp did not follow** (installed modules and packages,
+  configuration, shared libraries, and any load outside version 2's forms and bounds). The `script` provider
+  (§10.3) binds the bytes of `program`, of every argument that names a regular file and, in version 2, of the
+  local imports it followed, and the re-check refuses a change to any of them between request and spawn (70),
+  inside a repository or not. Version 1 follows nothing: `bash /tmp/x.sh` binds `bash` and `x.sh`, not a
+  `lib.sh` that `x.sh` sources. Version 2 binds that `lib.sh` when the `source` line names it literally and it
+  resolves under `cwd` or the script's directory; anything else is at best an `unresolved` entry (below). The
+  git provider covers files inside a repository, within §10.2's limits. Design R17: approving a command approves
+  the code it runs. Further
   limits of the script provider, stated plainly:
   - **The race between the re-check and `exec` is winnable on purpose.** The re-check reads every bound file,
     and those reads are observable to a process of the same user (inotify on Linux, kqueue on macOS, or
@@ -1267,7 +1971,12 @@ size with a tag). **Shown** (by `displayDigest`): the same, display-quoted.
     loaded are not interpreted: `python -m mod` binds no file for `mod`, `perl -Ilib x.pl` binds `x.pl` but
     nothing in `lib` (`node -r ./hook.js` does bind `./hook.js`, only because it is a separate element that
     names a file). An inline program (`sh -c '…'`, `python -c '…'`) binds the interpreter alone, and refusing
-    interpreters with inline code stays a server policy (§16). The attack suite pins the glued case.
+    interpreters with inline code stays a server policy (§16). The attack suite pins the glued case. Version 2
+    (§10.3) adds what it can without parsing more: `python -m mod` and attached values such as `--require=x`
+    become `dynamic` entries, an inline program's argv index is recorded and its code, already in argv, is
+    shown; the shell code of `eval` and `sh -c` inside a bound shell file is read for imports too. The server
+    does not rely on this walk for interpreter options: one that is not on its family's inert list makes the
+    request unverified at every level (below).
   - **Arguments a command resolves somewhere other than `cwd`.** pp takes a relative argument relative to
     `cwd`. Commands that change directory or search first (`make -C dir -f Makefile`, `git -C dir`,
     `env --chdir=dir`, `tar -C`, and `bash x.sh` when `./x.sh` does not exist, since bash then searches
@@ -1287,6 +1996,91 @@ size with a tag). **Shown** (by `displayDigest`): the same, display-quoted.
   - **Budget.** A collection that overruns the budget makes the provider unavailable, and pp refuses (65)
     rather than send a request it could not re-check; an agent that forces this (`budgetMs: 1`) gets no run.
     A git provider that overruns is still shown as unavailable and not re-checked (§10.1, unchanged).
+  - **What version 2 does not follow is not bound** (revision 3). The import follower is a heuristic lexer, not a
+    parser: it looks for a fixed set of forms in shell, Python, JavaScript, TypeScript and task runner files,
+    within depth 3, 32 imports and 1 MiB (§10.3). It errs towards reading more: Python and JavaScript comments are
+    read as code, and so is shell text in strings the quote-blind reading below splits, so a path named only in a
+    comment or a string can be followed, bound and sent like an import. A shell construct it does not model (a
+    heredoc, `$'…'`, a quote left open) can put it out of step; a third, quote-blind reading of each shell file
+    then catches what it can, but its finds are followed only as literal words, under the 8-word bound below, so a
+    `source` line inside such a construct may be neither followed nor listed. Each `unresolved` entry is bound as
+    an entry, so it cannot be removed after the request, but the code it names is not: that file or module can
+    change after approval without exit 70, and `count`, `depth` and `size` mean a bound was reached, so there may
+    be more behind it. Some loads are neither followed nor listed: files in languages it does not parse (Perl, Ruby
+    and others); code a runner takes from its own configuration or from the environment (`.pnpmfile.cjs`,
+    `.yarnrc.yml` `yarnPath`, `.npmrc` `script-shell`, `MAKEFILES`, `JUST_JUSTFILE`, `npm_config_prefix`), Taskfile
+    directory includes and shell aliases; anything a binary file loads (a binary file loaded only by another binary
+    file included); and a literal word that does not look like code, or one past the 8 such words a run follows.
+    The re-check race above applies to imports as to every bound file.
+  - **The remote list is a heuristic.** It names lines that look like they fetch and run remote code (§10.3);
+    a line it misses is not listed, and a listed one is a hint, not a finding. Nothing is downloaded, and what
+    a URL, package or image serves when the command runs is never bound.
+  - **Binary files are bound but never sent for review**, and neither is a text file past the 1 MiB content
+    total or one pp did not keep: each is bound by its hash only, so the review cannot read it. A record's
+    `kind` is the client's report; the server re-classifies only content it receives. How far it trusts a
+    `binary` record, and a text record without content, is its rule by device assurance: at
+    `enclave-app-bound` a binary argument is trusted unless the command runs an interpreter, a text program, a
+    runner or a listed wrapper over code, so a wrapper the server does not list (`strace`, `chroot`, …) over a
+    script leaves it trusted. At every level a `binary` import, and an argument or import bound `over` or
+    `unreadable`, is unverified (so never counted as reviewed); below `enclave-app-bound` so is every `binary`
+    record and every text record without content, except the program record of `sh`, `bash`, `dash`, `zsh`, `ksh`,
+    `python`, `python3`, `python3.N`, `node`, `perl` or `ruby` run from a system directory (`/bin`, `/usr/bin`,
+    `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/sbin`, `/sbin`; its real path too; neither under the working
+    directory in any case), with `argv[0]` the program path or its last part, no option before the script but
+    `-e`/`-u`/`-x` clusters for a shell (by path and real path), a script word not starting with `-` or `+` and not
+    node's `inspect`, and the script's record, like every other record of the set, text sent with content:
+    `/usr/bin/bash -eu x.sh` is reviewable there; `./bash x.sh`, `bash -l x.sh`, `bash +O extglob x.sh`,
+    `node inspect`, `node --require ./m x.js` and `deno task build` are not. At every level, one of those
+    interpreters (under any spelling the inline rule knows, named by the program, `argv[0]`, the real path, or
+    a later word under a listed wrapper) run with an option before its script that is not inert makes the
+    whole request unverified: the inert options are a shell's `-e`/`-u`/`-x`/`-c` clusters, python's
+    `-u`/`-B`/`-E`/`-s`/`-I` clusters (and `-c`), node's `--enable-source-maps`, `--no-warnings`,
+    `--trace-warnings`, `--trace-deprecation`, `--trace-uncaught`, `--max-old-space-size=N` (and `-e`/`-p`, whose
+    next word is code only when it does not start with `-`),
+    perl's `-w`/`-W`/`-X`/`-T`/`-t` clusters (and `-e`/`-E`), ruby's `-w`/`-W[012]` (and `-e`); a script word
+    starting with `-` or `+` and an `argv[0]` login mark (`-bash`, `--bash`) count too. Behind a listed wrapper,
+    runner, `busybox`, `toybox`, `su` or `runuser`, later interpreter words are read the same way, and so is
+    any assignment, empty value included (`env PATH= bash` runs `./bash`), whose name is not on a short inert list (`NODE_ENV`, `CI`, `TZ`, `LANG`,
+    `LANGUAGE`, `LC_*`, `TERM`, colour and width names; `NODE_OPTIONS` word by word): `env PATH=./evil bash
+    x.sh`, `env BASH_FUNC_f%%=…`, `sudo RUBYOPT=-r./evil ruby x.rb`; a wrapper that runs its command from one
+    word or none (`env -S`, `script -c` or `script` without a command, `flock -c`, `su`, `sudo -s`/`-i`, `watch`
+    without `-x`), `env -a`/`--argv0`, BSD `env -P`,
+    `sudo -R`/`--chroot`, `sudo -h host`, `arch -eNAME=value`, and an interpreter with no script and no inline
+    code word present in argv (`bash`, `bash -eu`, `env bash`, `node -p`, `bash -c` with nothing after it: the
+    program comes from stdin; an empty word is neither script nor code, and a script word naming stdin,
+    `bash /dev/stdin`, is no script), and any interpreter behind `xargs` (`xargs bash -c`, `xargs -I{} bash {}`)
+    or inside a `find -exec`/`-execdir`/`-ok`/`-okdir` clause (which ends at `;`, or at `+` right after `{}`),
+    count too. So `bash -l x.sh`, `node -r ./m x.js`, `perl -MEvil x.pl`,
+    `ruby -I. x.rb`, `python3 -X importtime x.py` and `env node --import ./m x.js` are never counted as
+    reviewed, at `enclave-app-bound` as below it. Node's debugger (`node inspect`, `--inspect`,
+    `--inspect-brk`, `--inspect-wait`, `--inspect-port`, `--debug-port`, any other option starting `--inspect` or
+    `--debug-port`, also inside `NODE_OPTIONS` set by
+    `env`, where the module-loading options are refused too) is inline code to the server's interpreter rule
+    at every level. Below that level a review vouches only for the text sent (the key may be used by a
+    modified client), and startup files under `HOME` (`~/.bash_profile`, `~/.zshenv`, python's `usercustomize`
+    and `.pth` files) are never seen. At `enclave-app-bound` the control for a binary argument is
+    pp itself, which refuses a binary file that is both an argument and an import, whatever its name (§10.3),
+    because set order would otherwise keep it as an argument and outside the rule for binary imports.
+  - **The intent is a claim.** pp checks its form only (§6.1); nothing checks that it is true. It is bound,
+    shown and recorded, never matched by a standing approval; comparing it with the code is the server's review.
+    A review result can only withhold a standing approval's automatic decision: under the tenant's review gate a
+    passing review (matches, not dangerous, nothing unresolved) is what lets a standing approval decide without
+    the owner's tap, and with the gate off a standing approval decides whatever the review says. A passing review
+    is not evidence that the code is safe or that the intent is true; an intent and a script that mislead the
+    reviewer get no human look under a standing approval. Whether the gate applies is server policy.
+  - **Revision 3 is not required on the wire.** `intent` and `review` are optional: a revision 1 or 2 body (no
+    intent, no material, a version 1 `digestInput` or none) is accepted as before, from an old client or a
+    modified one that looks old, and how it is treated (reviewed as missing, sent to the owner) is server
+    policy, not a wire refusal.
+  - **Local file text leaves the machine** (revision 3). Every `pp run` sends the server the text of the program,
+    the argument files and the followed imports, up to 1 MiB in all (§10.3), whatever those files hold: a file a
+    script sources (`. ./.env`, `source ./config.sh`) or names in a way the follower reads is sent like any other,
+    secrets included. The `unresolved` entries carry up to 256 bytes of script text as written, and the remote
+    targets are script text with only URL userinfo and credential option values masked (§10.3). The server keeps
+    all of it with the approval, reviewed or not; when the request is reviewed, it sends it to the review service,
+    which sends it to a model provider's API and caches its result for 30 days. The server deletes the file
+    contents, the `unresolved` and `remote` lists, the file paths and the intent 30 days after the request, once
+    the approval is no longer pending; the hashes, roles, kinds and sizes stay. `--dry-run` sends nothing.
 - **The values of the child's environment.** The child's environment is an allow-list, `PATH`, the names passed
   with `--pass-env` and the released variables (§14.1); everything else, `LD_PRELOAD` and `NODE_OPTIONS`
   included, is dropped. The passed **names** are bound and shown. The **values** of allow-listed and passed
@@ -1342,7 +2136,8 @@ size with a tag). **Shown** (by `displayDigest`): the same, display-quoted.
   each value itself, in its zeroizing holder and in the masker, until the purge.
 - **Masking residuals** (plan Q17, spike A33): a value split between stdout and stderr; transformed output
   (compression, reversal, other encodings, partial prints); the edge characters of an unaligned base64 form;
-  anything the child writes to a file or the network. Masking is best effort (design R17).
+  anything the child writes to a file or the network. Masking is best effort (design R17). With `--no-masking`
+  there is no masking at all (above).
 - **A `software` key is a file** readable by the user's own processes, the agent included. Anything on the
   machine can already run `pp`; the passkey decision on the phone is the safeguard (design §5.13). Assurance is
   self-reported and confirmed by the owner, not attested, in 4a.
@@ -1353,13 +2148,13 @@ size with a tag). **Shown** (by `displayDigest`): the same, display-quoted.
   signature is the genuine `pp` (team `U8Q784665S`, identifier `dev.papers-please.pp`, no `get-task-allow`, no
   dyld-environment or library-validation opt-out), and `pp` pins the agent with the same clauses and the
   identifier `dev.papers-please.pp-agent`. The agent signs only a §9.2 base it has checked itself: this exact
-  shape, its own `keyid`, `created` within ±60 s of its clock, a signed target of §13. It checks the shape, not
-  the content: the body is bound only by the `content-digest` the caller supplies. **The signing identity is
-  the real boundary for development builds:** Xcode's automatic signing issues a wildcard development profile
-  (`keychain-access-groups = [U8Q784665S.*]`), so anything that can get a signature from the team's Apple
-  Development identity can build an app that uses the device key directly, bypassing the agent's caller pin
-  and base check. Assurance stays self-reported, not attested. Threats by attacker position, and what is not
-  verified: `docs/plans/2026-11-27-pp-agent-key-class-review.md`.
+  shape, its own `keyid`, `created` within ±60 s of its clock, a signed target of §13 (all nine but `hello`).
+  It checks the shape, not the content: the body is bound only by the `content-digest` the caller supplies.
+  **The signing identity is the real boundary for development builds:** Xcode's automatic signing issues a
+  wildcard development profile (`keychain-access-groups = [U8Q784665S.*]`), so anything that can get a
+  signature from the team's Apple Development identity can build an app that uses the device key directly,
+  bypassing the agent's caller pin and base check. Assurance stays self-reported, not attested. Threats by
+  attacker position, and what is not verified: `docs/plans/2026-11-27-pp-agent-key-class-review.md`.
 - **Grant racing.** Another same-user process holding the device key and the full `approvalId` could call
   `release` first: it would consume the `once` grant (denial of service), but the values are sealed to `pp`'s
   in-memory recipient key. Whether that process can read the key out of `pp`'s memory depends on the build, not
@@ -1370,10 +2165,16 @@ size with a tag). **Shown** (by `displayDigest`): the same, display-quoted.
   one (§16). On Linux `PR_SET_DUMPABLE=0` keeps same-user `ptrace` and `/proc/<pid>/mem` out unless the user has
   `CAP_SYS_PTRACE`. `PT_DENY_ATTACH` and `PR_SET_DUMPABLE` are defence in depth only. **Unhardened development
   builds are exposed:** a same-user process can read the recipient key and every released value from their
-  memory. `pp` never prints the full `approvalId`.
+  memory. `pp` never prints the full `approvalId`. `sign` (§13.11) has no recipient key: a process that
+  redeems an approved signing grant first receives the signature the owner approved, over the data bound by
+  `requestDigest`, and `pp` gets `no_grant`.
 - **Display quoting** removes invisible and look-alike characters from local data, but a long or obfuscated
   command remains hard to read; the owner must read it (design §5.13 "a command can be written to leak").
   Policy that refuses interpreters with inline code is a 4b server feature.
+- **A signing key's vault title** (§13.10) is data anyone who can edit the vault item controls. It is
+  display-only: nothing that decides or verifies reads it, and the fingerprint beside it is the anchor. A
+  renamed item shows the older title until its next signature with that key; a note older than the stored
+  title is ignored.
 - **Clock.** The ±60 s window needs a roughly correct clock; the server reports `stale` so the client can say so.
 - **`@authority` is the configured authority** (§9.2). The cross-tenant replay defence holds only if the
   verifier never takes the authority from the request's `Host` header.
@@ -1395,11 +2196,13 @@ size with a tag). **Shown** (by `displayDigest`): the same, display-quoted.
 - [x] Port the encodings to TypeScript: `requestDigest` (§6), display quoting and the Display builder (§7, §8,
       reusing `displayDigestHex`), `sessionRef` (§12), `deviceId`/fingerprint (§5), the strict RFC 9421
       verifier (§9, with the low-S check), HPKE seal (§11, `@hpke/core` or `gen/lib/hpke.mjs`). The git
-      and script `digestInput` (§10.2, §10.3) are computed by the client only; the server just carries them. **P4B-01, P4B-02**
+      and script `digestInput` (§10.2, §10.3) are computed by the client only; the server just carries them,
+      except that from revision 3 it rebuilds the script provider's version 2 `digestInput` from the `review`
+      member (§13.5). **P4B-01, P4B-02**
       (`packages/contract/src/pp/`, WebCrypto HPKE without `@hpke/core`, 4b D5).
 - [x] A test in the contract that runs every vector file in full (a skipped case fails the test). **P4B-01,
       P4B-02.**
-- [x] `DeviceApi` routes (§13, the seven exact targets) and the nonce store ((keyid, nonce), kept until
+- [x] `DeviceApi` routes (§13, the seven exact targets; nine since the SSH-signing targets, §13.1) and the nonce store ((keyid, nonce), kept until
       `created + 60` has passed), rate limiting by client address before key lookup. **P4B-10** (six targets,
       approvals Worker), **P4B-08** (`release`, vault Worker), **P4B-03** (store), **P4B-06, P4B-09** (use);
       4b D15-D17, D47.
@@ -1413,8 +2216,9 @@ size with a tag). **Shown** (by `displayDigest`): the same, display-quoted.
       more than a few minutes ahead of the previous mark instead of raising it, or give operators a reset. A
       durable store would otherwise stay locked after one far-future clock step. **P4B-03**, differently: there
       is no high-water mark; each row expires from its own `created` (4b D16, D47).
-- [x] Send `pollAfterSeconds` and `retryAfterSeconds` as integers from 1 to 60 (§13.3, §13.6, §14.1); the client
-      refuses `0` in a 200 body (71). **P4B-10, P4B-08.**
+- [x] Send `pollAfterSeconds` and `retryAfterSeconds` as integers from 1 to 60 (§13.3, §13.6, §14.1), except an
+      `approvals` create refusal's, the real wait from 1 to 86400 (#56); the client refuses `0` in a 200 body
+      (71). **P4B-10, P4B-08.**
 - [ ] Keep TLS and protocol failures non-retryable in any other client (§14.1), and keep the `http` loopback
       origin out of shipped builds (§13.1). Client side: phase 4b ships no other client (its TypeScript device
       client is test-only) and does not change `pp`.
@@ -1470,6 +2274,20 @@ size with a tag). **Shown** (by `displayDigest`): the same, display-quoted.
       a collected entry off the grammar is `invalid_request` too; a request with no `script` entry is accepted
       (`none`, no warning); `refuseUnboundContext` refuses at create and at release, it does not raise the
       tier; `packages/contract/test/pp/script-digest.test.ts` reproduces the file with a test-only reference.
+- [ ] Revision 2 (#77, `--no-masking`): accept `masking: "off"` and refuse every other value (§6.1); reproduce the
+      unmasked `request-digest.json` and `display.json` cases, including the `wire` text; answer `hello` with
+      `contract: 2`, `minContract: 1`; show the headline suffix and a fixed warning on the approval page; gate
+      the flag by tenant policy per entry above a minimum assurance, at create and at `release`; match it
+      exactly in standing approvals (§15).
+- [x] Revision 3 (`pp run --intent`, script review): accept `binding.intent` only when it passes the full rule
+      and refuse every other value (§6.1); reproduce `intent.json` and the intent cases of
+      `request-digest.json`, including their `wire` text; require `review` and `intent` together, read `review`
+      strictly, check every content and recompute the version 2 `digestInput` from it before creating the
+      approval (§13.5), reproducing `script-digest-v2.json` (cases, refusals, classification, malformed members)
+      and `wire/approvals-v3.json`; serve `approvals` bodies up to 1 835 008 bytes; answer `hello` with
+      `contract: 3`, `minContract: 1`; store the intent as the approval's stated reason and never match a
+      standing approval on it. Built in `packages/contract/src/pp/` (`intent.ts`, `script-v2.ts`,
+      `review-body.ts`, `wire.ts`) and `packages/approval/src/review/ingest.ts`; not deployed.
 - [ ] Decide Appendix A items marked ⚑: A12 (child environment), A16 (git digest redesign), A17 (E5 details) and A20
       (fixed child `PATH`) above all. Open, for the owner: phase 4b serves the client as written (4b B1).
 - [x] Run the HPKE seal in workerd against `hpke-release.json` (only Node's WebCrypto was used here).
@@ -1493,22 +2311,38 @@ All files are `{ "spdx": "Apache-2.0", "provisional": true, "version": 1, "spec"
 | `env-file.json` | §4 |
 | `device-id.json` | §5 |
 | `request-digest.json` | §6 |
+| `intent.json` | §6.1 (revision 3: the intent rule and pp's local subset) |
 | `display-quoting.json` | §7 |
 | `display.json` | §8 (with the contract's `e879d84a…` anchor) |
 | `signature.json` | §9 |
 | `git-digest.json` | §10.2 |
-| `script-digest.json` | §10.3 |
+| `script-digest.json` | §10.3, version 1 |
+| `script-digest-v2.json` | §10.3, version 2 (revision 3; with the kind rule and the malformed `review` members of §13.5) |
 | `hpke-rfc9180-a3.json` | §11, RFC 9180 A.3.1 |
 | `hpke-release.json` | §11 |
 | `release-signature.json` | §11.5, §11.4 check 4 (card G1) |
 | `session-ref.json` | §12 |
 | `approval-ref.json` | §14.2 |
 | `child-env.json` | §14.1 (`--pass-env` verdicts, child `PATH`) |
-| `wire/*.json` | §13 |
+| `sign-request.json` | §6.4 (sign request canonical bytes, `requestDigest` and derived facts) |
+| `ssh-agent.json` | §6.4 (agent messages, userauth and SSHSIG data) |
+| `wire/*.json` | §13 (with §13.10, §13.11; `wire/approvals-v3.json`, revision 3, §13.5) |
+
+Revision 2 (§0) added cases without changing any existing one: `request-digest.json` has 14 cases plus 40
+refusals (two unmasked cases with their `wire` text, five `masking` refusals), `display.json` 25 built cases,
+10 refusals and 1 contract anchor (two unmasked cases), and `wire/hello.json` answered `contract: 2`.
+
+Revision 3 (§0) did the same: `request-digest.json` has 17 cases plus 48 refusals (three cases with an intent and
+their `wire` text, eight intent refusals); three files are new: `intent.json` (74 cases), `script-digest-v2.json`
+(22 cases, 3 refusals, 13 classification cases, 61 malformed `review` members) and `wire/approvals-v3.json` (the
+revision 3 body, one response, five negative requests); `wire/hello.json` answers `contract: 3`, with a
+`contract: 2` answer the client refuses (69). `display.json` is unchanged: the intent is not in the Display.
 
 **Generator** (plan Q3): `testdata/gen/gen-vectors.mjs`, Node ≥ 22, no npm dependency, WebCrypto plus BigInt,
 independent of the Rust crates. It imports `canonicalDisplayBytes`, `displayDigestHex` and `approvalRef` from
-`packages/contract/src` (read only) and lies outside the pnpm workspace.
+`packages/contract/src` (read only), reads OpenSSH's composite public key from
+`packages/contract/test/vectors/openssh/` (BSD, see `NOTICE` there), and lies outside the pnpm workspace. Its
+SSH encodings (`gen/lib/ssh.mjs`) are its own, independent of `packages/contract/src/ssh`.
 
 ```
 node --experimental-strip-types clients/pp/testdata/gen/gen-vectors.mjs             # write
@@ -1516,19 +2350,33 @@ node --experimental-strip-types clients/pp/testdata/gen/gen-vectors.mjs --check 
 node --experimental-strip-types clients/pp/testdata/gen/gen-vectors.mjs --self-test # also: one flipped byte in any file is reported for that file
 ```
 
-Before writing or comparing, it checks itself (exit 2 on failure): its HPKE reproduces every RFC 9180 A.3.1
-value (DeriveKeyPair, encap, key schedule, the six listed encryptions, the three exports, a single-shot open);
-its RFC 6979 signer reproduces RFC 6979 A.2.5 (P-256, SHA-256, "sample" and "test"); its BigInt public keys
-equal WebCrypto's; the contract's base Display gives `e879d84a…`; every signature verifies with WebCrypto and
-every negative case fails with its stated error and step; every refusal is refused; every shown string is
-printable ASCII (plus `←`, `…`) with no double space; no `q` output contains a backtick; every action is at most
-160 and has backticks only as its delimiters; no `.pp.env` error echoes an 8-character substring of its input;
-the git and script formulas, composed independently, agree with the library; size refusals of a `release` response happen
-before any open; every release signature verifies with WebCrypto, the signed message composed independently
-agrees with the library, every signature refusal happens before any open, and WebCrypto's own (randomised)
-signatures pass the client's rule in both S forms; userCode and approvalId grammars, and the `pollAfterSeconds`/`retryAfterSeconds` bound (an
-integer ≥ 1 in a 200 body), agree with each hostile response's verdict. Everything is
-deterministic, so `--check` compares every byte.
+Before writing or comparing, it checks itself (exit 2 on failure): its HPKE reproduces every RFC 9180 A.3.1 value
+(DeriveKeyPair, encap, key schedule, the six listed encryptions, the three exports, a single-shot open); its RFC
+6979 signer reproduces RFC 6979 A.2.5 (P-256, SHA-256, "sample" and "test"); its BigInt public keys equal
+WebCrypto's; the contract's base Display gives `e879d84a…`; every signature verifies with WebCrypto and every
+negative case fails with its stated error and step; every refusal is refused; every shown string is printable ASCII
+(plus `←`, `…`) with no double space; no `q` output contains a backtick; every action is at most 160 and has
+backticks only as its delimiters; no `.pp.env` error echoes an 8-character substring of its input; the git and
+script formulas, composed independently, agree with the library; size refusals of a `release` response happen
+before any open; every release signature verifies with WebCrypto, the signed message composed independently agrees
+with the library, every signature refusal happens before any open, and WebCrypto's own (randomised) signatures pass
+the client's rule in both S forms; userCode and approvalId grammars, and the `pollAfterSeconds`/`retryAfterSeconds`
+bound (an integer ≥ 1 in a 200 body), agree with each hostile response's verdict; every session-bind host signature
+and the `sign` response verify with WebCrypto, and the wire `approvals/sign` digest recomputes; every masked
+`request-digest.json` case keeps the digest pinned before revision 2, every unmasked case's canonical bytes are its
+masked twin's followed by `LP("masking-off")` and its `wire` text parses back to its binding with `masking` last,
+and every unmasked Display differs from its masked twin by the headline suffix alone (headline ≤ 200, another
+`displayDigest`); every intent case's canonical bytes end `LP("intent") ‖ LP(intent)` before any masking trailer
+and its `wire` text parses back with `intent` after `context`, and every intent refusal gives an
+`intent: <reason>` reason; every `intent.json` accept case passes the contract's rule and pp's local subset
+unchanged, the subset refuses exactly the cases marked `local: true` and never an accept case, the reasons follow
+their order and the 66 noncharacters are refused; every version 2 `digestInput`, composed independently, agrees
+with the library, a re-expressed version 1 case's differs from its version 1 value, its fact is version 1's over
+the whole set, and changing a role, a kind, a list entry or an inline index changes it; every classification case
+gets its kind; the revision 3 body parses with `binding`, `requestDigest`, `review` in that order, its
+`requestDigest` and the `script` entry's `digestInput` recompute from it, every content hashes to its `sha256` and
+is `text`, and its Display equals that of the same binding without an intent. Everything is deterministic, so
+`--check` compares every byte.
 
 **The RFC 9180 vector** was taken by script (not transcribed by hand) from
 `https://raw.githubusercontent.com/cfrg/draft-irtf-cfrg-hpke/b1f7cb0cdeab6906c61b3d6574e8bdfdbe1cd3fb/test-vectors.json`
@@ -1653,7 +2501,7 @@ Beyond the plan's Q1–Q24. ⚑ = for the owner to check.
 - **A18 Server-supplied text is never printed raw** (§13.1, §13.3, §13.5, §14.1): the waiting line uses the
   local action; `userCode` and `approvalId` have grammars; `url`/`enrolUrl` are never printed.
 - **A19 Protocol tightening from C1 review**: `Signature` regex ends in `[AQgw]==` and the verifier never throws;
-  nonces kept until `created + 60`; the seven exact `@path` targets; ownership answers `not_found`; `release`
+  nonces kept until `created + 60`; the seven exact `@path` targets (nine since the SSH-signing targets, §13.1); ownership answers `not_found`; `release`
   rules (`no_grant` for mismatch, not approved or redeemed; `unavailable` before verification does not redeem; after it the grant stays
   redeemed, §13.8, 4b D27); enrolment states;
   bounded waits; `version` grammar.
@@ -1684,3 +2532,55 @@ Beyond the plan's Q1–Q24. ⚑ = for the owner to check.
     and pinned by the attack suite; executing the hashed program descriptor (`execveat`) is left for later;
   - the exit-70 message now reads `the repository or the files the command names changed after approval …`,
     since either provider can trip it.
+- **A23 Revision 2: `pp run --no-masking`** (#77; §0, §6.1, §6.2, §8.2, §13.2, §14.1, §15).
+  - **Wire**: one optional binding member, `masking`, that when present must be exactly `"off"`;
+    absent means masked, and pp sends it only with the flag, as the last member. One spelling per meaning, and
+    absence as "on" keeps every older body, stored binding and vector valid.
+  - **`requestDigest`**: a masked request's bytes are unchanged; an unmasked one appends
+    `LP("masking-off")` after the providers, under the same domain. Every existing digest, vector and
+    in-flight approval keeps its value, and the prefix-code argument of §6.2 keeps the two kinds of input apart.
+  - **Shown**: the headline gains `, output not masked` (worst case 145 of 200), so `displayDigest`
+    differs. Not a new fact or a change to the action, because both are at their limits (8 facts with git and
+    script; the action's 160 worst case), and the headline is already part of the digested Display.
+  - **Version**: `hello` answers `contract: 2`, `minContract: 1`, and `pp run --no-masking` requires
+    `contract ≥ 2` (69 otherwise). An older server refuses the unknown member as `invalid_request`, which pp
+    could only report as a protocol error (71); the `hello` range is the protocol's own versioning, and only
+    flagged runs pay the extra round trip (since revision 3 every run calls `hello`, A24). Vector files keep
+    `"version": 1` because no existing vector changes meaning.
+- **A24 Revision 3: `pp run --intent` and script review** (script-review decisions SR-D1 to SR-D8, with SR-D29 to
+  SR-D33, SR-D36 and SR-D44; §0, §2, §3, §6.1, §6.2, §8.2, §10.3, §12, §13.2, §13.5, §14.1, §14.3, §15, §16, §17).
+  - **Intent text** (SR-D1, SR-D30, SR-D36): limits in UTF-16 code units, as the existing `reason` limit counts
+    them; one full rule, checked by the server with the display text cleaner it already trusts, plus private-use,
+    default-ignorable and noncharacter refusals, because the text the owner reads and the text the review reads
+    must be the same. pp has no Unicode tables, so it checks a subset that never refuses a valid intent and
+    leaves the rest to the server; `intent.json` marks which refusals are local.
+  - **Where it is bound** (SR-D2): in `requestDigest`, as `LP("intent") ‖ LP(intent)` after the providers and
+    before the masking trailer, so every earlier digest keeps its value and the prefix-code argument of §6.2
+    still separates every form. Not a Display item: items are at most 200 and can all be in use, the facts are
+    full, and the contract's limits are frozen. The server stores it as the approval's stated reason, which is
+    already shown, digested into the display snapshot and bound by the passkey challenge.
+  - **Version** (SR-D3, SR-D4): `hello` answers `contract: 3`, `minContract: 1`; `review` and `intent` together
+    mark a revision 3 body, and a body with neither is served as before, so older clients keep working. `pp run`
+    asks `hello` first on every run and stops at a contract below 3 (69), so it never sends an intent to a
+    server that would drop or refuse it; this replaces the `--no-masking`-only call.
+  - **Body cap** (SR-D5): 1 835 008 bytes on `approvals` (the signing cap), enough for 1 MiB of script text as
+    base64url with the records and the binding; every other target keeps 65 536.
+  - **Script provider version 2** (SR-D6, SR-D31, SR-D33, SR-D44): its own domain; a role byte and a kind byte per
+    file; followed imports in the set; the inline indices and both lists bound, so nothing the review reads can be
+    swapped after the request. The `script files` fact keeps version 1's grammar, counting the
+    whole set, so the server's reading of it is unchanged. The kind rule's order (executable header, then `#!`,
+    then NUL) keeps a script with an appended payload a script. A list over its cap is refused, never cut; an
+    unfollowed load is listed, never dropped; every interpreter position in argv is an entry point; a binary
+    file that is both an argument and an import is refused, because set order would keep only its argument
+    role.
+  - **`review` member** (SR-D7, SR-D8, SR-D32): paths as base64url of the raw bytes, because paths need not be
+    UTF-8; sizes as decimal strings, because a `U64` does not fit a JSON number exactly; content only for text,
+    within 1 MiB in all. The server reads it strictly, checks each content's size, hash and kind, ties the
+    program and argument records to the binding, and rebuilds the version 2 `digestInput`, so the content
+    reviewed is the content bound: a client cannot have one copy reviewed and another bound. Completeness of the
+    set and running only what was bound are pp's (the re-check before spawn), not the server's. A remote entry must
+    name a file of the set, and every list's count is checked before any element is decoded.
+  - **Exit 65 for `invalid_request` on `approvals`**: every `pp run` now carries an intent that the full rule may
+    refuse beyond pp's subset, and the user can fix that; 71 stays for `digest_mismatch` and for
+    `invalid_request` on the other targets.
+  - Vector files keep `"version": 1`: no existing vector changes meaning; the new cases and files are added.

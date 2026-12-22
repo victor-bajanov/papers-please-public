@@ -5,8 +5,9 @@
 //! names, references and ids from the binding, never a value, a line of `.pp.env` or server text;
 //! as a last defence, any byte outside printable ASCII (except in the binding's display-quoted
 //! form, which is ASCII already) is replaced with `?`. The child's output reaches the terminal
-//! only through [`child_stdout`] and [`child_stderr`], after the masker. Write errors are
-//! ignored: there is nowhere left to report them.
+//! only through [`child_stdout`] and [`child_stderr`], after the masker, unless `pp run
+//! --no-masking`: then the child writes to pp's own stdout and stderr directly, unmasked
+//! (PROTOCOL.md §14.1). Write errors are ignored: there is nowhere left to report them.
 
 use std::io::Write as _;
 
@@ -46,7 +47,21 @@ pub fn line(msg: &str) {
     let _ = e.flush();
 }
 
-/// Text on stdout: `pp --version` and `pp run --dry-run` only, whose output is the answer.
+/// Several pp lines on stderr, written at once so no other thread's line falls between them.
+pub fn lines(msgs: &[&str]) {
+    #[cfg(test)]
+    LINES.with(|n| n.set(n.get() + msgs.len()));
+    let text: String = msgs
+        .iter()
+        .map(|m| format!("pp: {}\n", sanitise(m)))
+        .collect();
+    let mut e = std::io::stderr().lock();
+    let _ = e.write_all(text.as_bytes());
+    let _ = e.flush();
+}
+
+/// Text on stdout: `pp --version`, `pp run --dry-run` and `pp ssh-agent pending` only, whose
+/// output is the answer.
 pub fn stdout_text(text: &str) {
     let mut o = std::io::stdout().lock();
     let _ = o.write_all(sanitise_block(text).as_bytes());

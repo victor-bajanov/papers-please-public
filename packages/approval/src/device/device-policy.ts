@@ -4,10 +4,10 @@
  * to one request and answers `null` (allowed) or exactly one refusal of
  * the closed set `DEVICE_REFUSALS` (`audit/log-line.ts`).
  */
-import { isRefusedEnvName, isValidatedBinding, type Binding } from "@papers-please/contract";
+import { isRefusedEnvName, isUnmasked, isValidatedBinding, type Binding } from "@papers-please/contract";
 import type { DeviceRefusal } from "../audit/log-line";
-import { meetsAssurance, resolveDevicePolicy, type DevicePolicy, type TenantPolicy } from "../tenant/policy";
-import { activeAt, parseAllowedRefs, ALLOW_ALL, type DeviceRow } from "../user/devices";
+import { meetsAssurance, parseRefAllowList, refListAllows, resolveDevicePolicy, type DevicePolicy, type TenantPolicy } from "../tenant/policy";
+import { activeAt, type DeviceRow } from "../user/devices";
 import { refusal } from "../util/errors";
 import { inlineInterpreter } from "./interpreters";
 import { CONTEXT_STATES, isScriptState, scriptUnboundCount, type ContextState, type ScriptState } from "./states";
@@ -53,6 +53,11 @@ function devicePolicyOf(policy: TenantPolicy): DevicePolicy | null {
  *    allows every ref; a malformed list allows none);
  * 4. `assurance`: an entry's own minimum (`entryMinAssurance`, own keys
  *    only) is above the device's assurance, or is not a level;
+ * 4a. `masking` (#77 NM6), for an unmasked binding (`isUnmasked`) only: an
+ *    entry's ref is not on `noMasking.entries` (`["*"]` allows every ref),
+ *    or the device is below `noMasking.minAssurance`. Steps 2 and 4 have
+ *    already held it to `minAssurance` and `entryMinAssurance`, so an
+ *    unmasked request needs all three. A masked binding never reaches it;
  * 5. `interpreter`: `inlineInterpreter(program, argv)` refuses, unless
  *    `allowInlineInterpreters`;
  * 6. `pass_env`: a `passEnv` name is on the PROTOCOL §14.1 list
@@ -88,15 +93,19 @@ export function checkDevicePolicy(args: DevicePolicyCheckArgs): DeviceRefusal | 
 
   // a validated binding is deeply frozen: its members cannot change between reads
   const { program, argv, env, passEnv } = binding;
-  const allowed = parseAllowedRefs(allowedRefs);
+  const allowed = parseRefAllowList(allowedRefs);
   if (allowed === null) return "allow_list";
-  const all = allowed.length === 1 && allowed[0] === ALLOW_ALL;
-  const allowSet = new Set(allowed);
-  for (const e of env) if (!all && !allowSet.has(e.ref)) return "allow_list";
+  for (const e of env) if (!refListAllows(allowed, e.ref)) return "allow_list";
 
   const perEntry = rules.entryMinAssurance;
   for (const e of env) {
     if (Object.hasOwn(perEntry, e.ref) && !meetsAssurance(assurance, perEntry[e.ref])) return "assurance";
+  }
+
+  if (isUnmasked(binding)) {
+    const { entries, minAssurance } = rules.noMasking;
+    for (const e of env) if (!refListAllows(entries, e.ref)) return "masking";
+    if (!meetsAssurance(assurance, minAssurance)) return "masking";
   }
 
   if (!rules.allowInlineInterpreters && inlineInterpreter(program, argv) !== null) return "interpreter";

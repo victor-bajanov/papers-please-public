@@ -17,6 +17,21 @@
  * `<select>` of IANA zones), and the fixed lines (R-S1, "any request body",
  * once grants, what is never auto-approved, regex semantics).
  *
+ * Site release sets (#72, SR10): the provider fieldset holds a set editor
+ * of 16 server-rendered rows (host, vault entry exact or pattern, version,
+ * a Remove button) and an Add host button; the page script shows it only
+ * for target kind `site` and then hides the single release fields (without
+ * the script every row shows). A listed spec with `releases` shows one
+ * "Release set" row, every entry in stored order. Ended rows (SR13:
+ * revoked or expired) are listed after the live ones inside one closed
+ * native `details.ended`, its summary counting them; no script is needed.
+ *
+ * Signing (plan P10, SB19): while signing is on the New form offers a
+ * Signing kind (device, key entry and fingerprint, then a login's user,
+ * destination host keys and hop chain, or git signing's repository); a
+ * listed signing row shows its key, user, every destination and the path,
+ * or its repository and origin.
+ *
  * Display safety (B1 nit 9): spec values, labels and prefilled values can
  * hold NUL, newlines, bidi controls and HTML. Shown values go only through
  * the approval page's helpers (`quotedField`, `isolated`: cleaned, cut,
@@ -29,13 +44,14 @@ import type { StandingListItem } from "../../user/standing";
 import type { DeviceSummary } from "../../user/devices";
 import type { GrantRow } from "../../user/grants";
 import type { StandingPolicy } from "../../tenant/policy";
+import { RELEASE_SET_LIMITS, VAULT_LIMITS } from "@papers-please/contract";
 import { FIELD_MAX_UNITS, NOTIFY_LEVELS, MAX_USES_MAX, MIN_INTERVAL_MAX_SECONDS, WEEKDAYS } from "../../standing/spec";
 import { PATTERN_MAX_UNITS } from "../../standing/engine";
 import { pickerBounds } from "../../standing/time";
 import { cleanDialogText } from "../../util/clean-text";
 import { escapeHtml, htmlResponse } from "../headers";
 import { isolated, literal } from "./approval-page";
-import { noSubscriptionPrompt, quotedField, runtimeZones, STANDING_RISK_LINE } from "./approval-blocks";
+import { HIDDEN_MARKER, NO_MASKING_LINE, noSubscriptionPrompt, runtimeZones, shownValue, STANDING_RISK_LINE } from "./approval-blocks";
 import { formatMinute } from "./devices-page";
 import { renderLayout } from "./layout";
 
@@ -56,6 +72,11 @@ export interface StandingSectionInput {
   noticeUndelivered?: boolean;
   /** S16: the owner has no stored push subscription (absent: no prompt, the page unchanged). */
   noSubscription?: true;
+  /**
+   * SB19: signing is on: the New form offers the Signing kind, under the
+   * sign section's rate ceiling (SB20). Absent or null: no Signing kind.
+   */
+  sign?: { usesPerHour: number } | null;
 }
 
 export interface GrantsPageInput {
@@ -79,6 +100,11 @@ export const NEVER_LINE =
   "Never approved automatically, whatever matches: tier 3 requests, always-ask rules, never-auto-approve entries, devices below the assurance minimum, credential changes, and anything while your sign-in is stale.";
 /** SA-R43: shown once when the owner's history holds an undelivered standing notice from the last day. */
 export const NOTICE_UNDELIVERED_LINE = "Notices about uses of your standing approvals could not be delivered in the last day. Check that notifications are on for this device.";
+/** SR10: the set editor's fixed line (target kind `site`). */
+export const SET_LINE =
+  "For target kind site, list every host of the set. Hosts must be listed in sorted (byte) order, as the request sends them. Later requests are approved only for exactly these hosts, each with the vault entry or pattern given.";
+/** A row made from an approval page whose review box was caution (`allowUnusedSecrets`): the gate lets it decide that note too. */
+export const UNUSED_SECRET_ROW_LINE = "Also covers runs that get a secret they never use";
 /** B1 nit 11, SA-R22. */
 export const REGEX_LINE =
   "Patterns are RE2 and must match the whole value. [^…] and \\s can match a newline. No flags and no lookarounds. A pattern that compiles too large is refused as too complex.";
@@ -156,13 +182,10 @@ export function standingState(r: Pick<StandingListItem, "state" | "revokedBy">):
 type M = { eq?: unknown; re?: unknown };
 
 /** The fixed marker for a value the page shows cleaned (review finding 10): what is matched is not byte for byte what is shown. */
-export const HIDDEN_MARKER = "(contains hidden characters)";
+export { HIDDEN_MARKER };
 
-/** `quotedField`, plus the fixed marker when cleaning changed the value. */
-function shown(v: unknown, name: string, limit: number): string {
-  const marker = typeof v === "string" && cleanDialogText(v) !== v ? ` <span class="note">${escapeHtml(HIDDEN_MARKER)}</span>` : "";
-  return quotedField(v, name, limit) + marker;
-}
+/** `quotedField`, plus the fixed marker when cleaning changed the value (the approval page's own helper). */
+const shown = shownValue;
 
 /** One string field: exact as a quoted literal, or a pattern. */
 function fieldText(m: unknown, name: string): string {
@@ -195,20 +218,43 @@ function matcherSummary(spec: unknown): string {
     out.push(row("Passed through", pass.length === 0 ? "none" : pass.map((n) => isolated(n)).join(", ")));
     const cond = Array.isArray(m.conditions) ? (m.conditions as Record<string, unknown>[]) : [];
     out.push(row("Conditions", cond.length === 0 ? "none" : cond.map((c) => `${isolated(c.label)} matches ${shown(c.re, "condition", PATTERN_SHOWN)}`).join("; ")));
+    // #77 NM9: absent is masked; anything else shows the fixed line (fail closed), never the stored value
+    out.push(row("Output", escapeHtml(Object.hasOwn(m, "masking") ? NO_MASKING_LINE : "masked")));
   } else if (m.callerKind === "provider") {
     out.push(row("Account", shown(m.principal, "principal", SHOWN)));
     out.push(row("Capability", fieldText(m.capability, "capability")));
     if (typeof m.category === "string") out.push(row("Category", isolated(m.category)));
     out.push(row("Target", `${isolated(m.targetKind)}: ${fieldText(m.targetValue, "targetValue")}`));
-    const rel = m.release as { ref?: unknown; version?: unknown } | undefined;
-    out.push(
-      row(
-        "Release",
-        rel === undefined
-          ? escapeHtml("none: any request body")
-          : `${fieldText(rel.ref, "releaseRef")}${typeof rel.version === "string" ? ` version ${shown(rel.version, "version", VERSION_SHOWN)}` : ", any version"}`,
-      ),
-    );
+    const versionText = (v: unknown) => (typeof v === "string" ? ` version ${shown(v, "version", VERSION_SHOWN)}` : ", any version");
+    if (Array.isArray(m.releases)) {
+      // SR10: a site release set, one row, every entry in stored order (never sorted here)
+      const entries = (m.releases as unknown[]).map((e) => {
+        const r = (e !== null && typeof e === "object" ? e : {}) as { host?: unknown; ref?: unknown; version?: unknown };
+        return `${isolated(r.host)}: ${fieldText(r.ref, "releaseRef")}${versionText(r.version)}`;
+      });
+      out.push(row("Release set", entries.length === 0 ? "-" : entries.join("; ")));
+    } else {
+      const rel = m.release as { ref?: unknown; version?: unknown } | undefined;
+      out.push(row("Release", rel === undefined ? escapeHtml("none: any request body") : `${fieldText(rel.ref, "releaseRef")}${versionText(rel.version)}`));
+    }
+  } else if (m.callerKind === "sign") {
+    out.push(row("Vault entry", shown(m.entryRef, "signEntryRef", SHOWN)));
+    out.push(row("Key", shown(m.keyFingerprint, "signKey", SHOWN)));
+    const login = m.login as { user?: unknown; destinations?: unknown; hops?: unknown } | undefined;
+    const sshsig = m.sshsig as { namespace?: unknown; repo?: { root?: unknown; origin?: unknown } } | undefined;
+    if (m.purpose === "login" && login !== undefined) {
+      out.push(row("Signs", escapeHtml("SSH logins")));
+      out.push(row("SSH user", shown(login.user, "signUser", SHOWN)));
+      const dests = Array.isArray(login.destinations) ? (login.destinations as unknown[]) : [];
+      out.push(row("Destination host keys", dests.length === 0 ? "-" : dests.map((d) => shown(d, "signDestination", SHOWN)).join(", ")));
+      const hops = Array.isArray(login.hops) ? (login.hops as unknown[]) : [];
+      out.push(row("Path", hops.length === 0 ? escapeHtml("direct only") : `forwarded through ${hops.map((h) => shown(h, "signHop", SHOWN)).join(", then ")}`));
+    } else if (m.purpose === "sshsig" && sshsig !== undefined) {
+      out.push(row("Signs", escapeHtml("git commits and tags")));
+      out.push(row("Namespace", shown(sshsig.namespace, "signNamespace", SHOWN)));
+      out.push(row("Repository", shown(sshsig.repo?.root, "signRepoRoot", SHOWN)));
+      out.push(row("Origin", sshsig.repo?.origin === undefined ? escapeHtml("none: only a repository without one") : shown(sshsig.repo.origin, "signRepoOrigin", SHOWN)));
+    }
   }
   return out.join("");
 }
@@ -240,6 +286,11 @@ function safeMinute(ms: number | null): string {
   }
 }
 
+/** SR13: a row that has ended (revoked or expired); every other state is live. */
+function isEnded(r: Pick<StandingListItem, "state">): boolean {
+  return r.state === "revoked" || r.state === "expired";
+}
+
 function standingItem(r: StandingListItem): string {
   const facts: string[] = [];
   facts.push(row("Kind", escapeHtml(r.kind === "timed" ? "Timed (from an approval)" : r.kind === "configured" ? "Configured" : cleanDialogText(String(r.kind)))));
@@ -255,11 +306,12 @@ function standingItem(r: StandingListItem): string {
   facts.push(row("Uses in the last hour", escapeHtml(String(r.usesInLastHour))));
   facts.push(row("Total uses", escapeHtml(r.uses === null ? "-" : String(r.uses))));
   facts.push(row("State", escapeHtml(standingState(r))));
-  const live = r.state !== "revoked" && r.state !== "expired";
+  const live = !isEnded(r);
   return (
     "<li>" +
     `<strong>${r.label === null ? escapeHtml("(no label)") : isolated(r.label)}</strong>` +
     `<dl class="facts">${facts.join("")}</dl>` +
+    (r.allowUnusedSecrets === true ? `<p class="fixed-line" data-fixed="unused-secret">${escapeHtml(UNUSED_SECRET_ROW_LINE)}</p>` : "") +
     (live ? `<div class="actions"><button class="danger" type="button" data-revoke-standing="${escapeHtml(r.standingId)}">Revoke</button></div>` : "") +
     "</li>"
   );
@@ -281,8 +333,9 @@ function pre(p: Record<string, string> | null, k: string): string {
   return (k === "standingEnv" ? v.split("\n").every(clean) : clean(v)) ? v : "";
 }
 
-function input(name: string, label: string, attrs: string, value = ""): string {
-  return `<label for="${name}">${escapeHtml(label)}</label><input id="${name}" name="${name}" ${attrs}${value !== "" ? ` value="${escapeHtml(value)}"` : ""}>`;
+/** A labelled input; `name` differs from `id` only for the set editor's repeated fields. */
+function input(id: string, label: string, attrs: string, value = "", name = id): string {
+  return `<label for="${id}">${escapeHtml(label)}</label><input id="${id}" name="${name}" ${attrs}${value !== "" ? ` value="${escapeHtml(value)}"` : ""}>`;
 }
 
 function modeSelect(name: string): string {
@@ -291,6 +344,44 @@ function modeSelect(name: string): string {
 
 function textField(name: string, label: string, p: Record<string, string> | null, withMode: boolean): string {
   return `<div class="field">${input(name, label, 'type="text" autocomplete="off" spellcheck="false" maxlength="1024"', pre(p, name))}${withMode ? modeSelect(name) : ""}</div>`;
+}
+
+/** SR10: the set editor's rows (`RELEASE_SET_LIMITS.maxEntries`), all rendered; the page script shows the first two and every filled one. */
+export const SET_ROWS = RELEASE_SET_LIMITS.maxEntries;
+
+/** A text input of the set editor: the `name` repeats per row, the id and the prefill key carry the row. */
+function setInput(name: string, i: number, label: string, maxlength: number, p: Record<string, string> | null): string {
+  return input(`${name}-${i}`, label, `type="text" autocomplete="off" spellcheck="false" maxlength="${maxlength}"`, pre(p, `${name}${i}`), name);
+}
+
+/**
+ * SR10: the site release set editor: 16 rows of host, vault entry (exact or
+ * pattern) and version, each with a Remove button, and one Add host button.
+ * Every row is server-rendered (no script creates one); without the script
+ * every row shows. Prefilled from `standingSetHost<i>`, `standingSetRef<i>`,
+ * `standingSetVersion<i>`, each through `pre`.
+ */
+function setEditor(p: Record<string, string> | null): string {
+  const rows: string[] = [];
+  for (let i = 0; i < SET_ROWS; i++) {
+    const n = i + 1;
+    rows.push(
+      `<div class="set-row" data-set-row="${i}">` +
+        `<div class="field">${setInput("standingSetHost", i, `Host ${n}`, VAULT_LIMITS.host, p)}</div>` +
+        `<div class="field">${setInput("standingSetRef", i, `Vault entry ${n}`, FIELD_MAX_UNITS, p)}` +
+        `<select id="standingSetRefMode-${i}" name="standingSetRefMode" aria-label="match mode"><option value="exact" selected>exact</option><option value="regex">pattern (regex)</option></select></div>` +
+        `<div class="field">${setInput("standingSetVersion", i, `Version ${n} (empty: any)`, VAULT_LIMITS.version, p)}</div>` +
+        `<div class="actions"><button type="button" data-set-remove="${i}" aria-label="Remove host ${n}">Remove</button></div>` +
+        "</div>",
+    );
+  }
+  return (
+    '<div class="set-rows" id="standingSet" data-set-editor>' +
+    `<p class="fixed-line" data-fixed="set">${escapeHtml(SET_LINE)}</p>` +
+    rows.join("") +
+    '<div class="actions"><button type="button" data-set-add>Add host</button></div>' +
+    "</div>"
+  );
 }
 
 function controls(s: StandingPolicy, now: number, zones: readonly string[]): string {
@@ -303,7 +394,7 @@ function controls(s: StandingPolicy, now: number, zones: readonly string[]): str
   return (
     '<fieldset class="limits"><legend>Limits</legend>' +
     `<div class="field">${input("standingLifeDays", `Life in days (1 to ${s.maxDays})`, `type="number" min="1" max="${s.maxDays}" step="1" required`, String(Math.min(7, s.maxDays)))}</div>` +
-    `<div class="field">${input("standingUsesPerHour", `At most this many per hour (1 to ${s.usesPerHour})`, `type="number" min="1" max="${s.usesPerHour}" step="1" required`, String(s.usesPerHour))}</div>` +
+    `<div class="field" data-rate="standing">${input("standingUsesPerHour", `At most this many per hour (1 to ${s.usesPerHour})`, `type="number" min="1" max="${s.usesPerHour}" step="1" required`, String(s.usesPerHour))}</div>` +
     `<div class="field">${input("standingMaxUses", "At most this many uses in all (empty: no total limit)", `type="number" min="1" max="${MAX_USES_MAX}" step="1"`)}</div>` +
     `<div class="field"><label for="standingNotify">Notify me</label><select id="standingNotify" name="standingNotify">${notify}</select></div>` +
     `<div class="field"><label for="standingTz">Time zone</label><select id="standingTz" name="standingTz">${zoneOptions}</select><p id="standingTzNote" class="note" role="status"></p></div>` +
@@ -315,6 +406,50 @@ function controls(s: StandingPolicy, now: number, zones: readonly string[]): str
     `<div class="field">${input("standingWindowStart", "Daily window from (empty: any time)", 'type="time" step="60"')}${input("standingWindowEnd", "to", 'type="time" step="60"')}</div>` +
     `<div class="field days" role="group" aria-label="Window days (none: every day)">${days}</div>` +
     `<div class="field">${input("standingMinInterval", "At least this many seconds apart (empty: no minimum)", `type="number" min="1" max="${MIN_INTERVAL_MAX_SECONDS}" step="1"`)}</div>` +
+    "</fieldset>"
+  );
+}
+
+/** SB17a, SB18: what a signing standing approval can and cannot cover, in fixed words. */
+export const SIGN_SCOPE_LINE =
+  "A login row matches only logins that bind the host key (OpenSSH 8.9 or later), as this user, to one of these host keys, by exactly this path. A git row matches only commits and tags signed in this repository.";
+/** SB20, D16: a signing row's rate ceiling is the tenant's signing limit. */
+export function signRateLine(usesPerHour: number): string {
+  return `Signing rows allow at most ${usesPerHour} signatures in any hour (the tenant's signing limit).`;
+}
+
+/**
+ * SB19: the Signing kind of the New form: device, key entry and
+ * fingerprint, and the purpose (a login with a set of destination host keys
+ * and a hop chain, or git signing in one repository). Every control is
+ * server-rendered; both purposes' fields show without the script, and the
+ * server reads only the chosen purpose's.
+ */
+function signFieldset(st: StandingSectionInput, usesPerHour: number): string {
+  const p = st.prefill;
+  const deviceOptions = st.devices.map((d) => `<option value="${escapeHtml(d.deviceId)}">${escapeHtml(cleanDialogText(d.name))} (${escapeHtml(d.fingerprint)})</option>`).join("");
+  const area = (name: string, label: string) =>
+    `<div class="field"><label for="${name}">${escapeHtml(label)}</label><textarea id="${name}" name="${name}" rows="3" spellcheck="false"></textarea></div>`;
+  const purpose = (v: string, label: string) => `<label><input type="radio" name="standingSignPurpose" value="${v}"> ${escapeHtml(label)}</label>`;
+  return (
+    '<fieldset class="matcher" data-kind="sign"><legend>Signing with an SSH key on one of your devices</legend>' +
+    `<div class="field"><label for="standingSignDeviceId">Device</label><select id="standingSignDeviceId" name="standingSignDeviceId">${deviceOptions}</select></div>` +
+    textField("standingSignEntryRef", "Vault entry of the key", p, false) +
+    textField("standingSignKeyFingerprint", "Key fingerprint (SHA256:…)", p, false) +
+    `<div class="field kinds" role="radiogroup" aria-label="What it signs">${purpose("login", "SSH logins")}${purpose("sshsig", "Git commits and tags")}</div>` +
+    '<div class="sign-purpose" data-sign-purpose="login">' +
+    textField("standingSignUser", "SSH user", p, false) +
+    area("standingSignDestinations", "Destination host keys, one fingerprint per line (1 to 16)") +
+    area("standingSignHops", "Forwarding hops, one fingerprint per line, first hop first (empty: direct only)") +
+    "</div>" +
+    '<div class="sign-purpose" data-sign-purpose="sshsig">' +
+    textField("standingSignRepoRoot", "Repository root, as your device reports it", p, false) +
+    textField("standingSignRepoOrigin", "Origin (empty: only a repository without one)", p, false) +
+    "</div>" +
+    // D16: a signing row's rate box, bounded by and pre-filled with sign.usesPerHour (the Limits box is the other kinds')
+    `<div class="field">${input("standingSignUsesPerHour", `At most this many signatures per hour (1 to ${usesPerHour})`, `type="number" min="1" max="${usesPerHour}" step="1" required`, String(usesPerHour))}</div>` +
+    `<p class="fixed-line" data-fixed="sign-scope">${escapeHtml(SIGN_SCOPE_LINE)}</p>` +
+    `<p class="fixed-line" data-fixed="sign-rate">${escapeHtml(signRateLine(usesPerHour))}</p>` +
     "</fieldset>"
   );
 }
@@ -335,6 +470,7 @@ function newForm(st: StandingSectionInput, s: StandingPolicy): string {
     textField("standingPassEnv", "Variables passed through (names, space separated)", p, false) +
     '<div class="field"><label for="standingConditions">Conditions, one per line, as fact label: pattern (for example git tree: clean)</label><textarea id="standingConditions" name="standingConditions" rows="2" spellcheck="false"></textarea></div>' +
     '<div class="field"><label><input type="checkbox" id="standingGitClean" name="standingGitClean" value="on"> Only while the git tree is clean</label></div>' +
+    `<div class="field"><label><input type="checkbox" id="standingNoMasking" name="standingNoMasking" value="on"${p?.standingNoMasking === "on" ? " checked" : ""}> ${escapeHtml(NO_MASKING_LINE)}</label></div>` +
     `<p class="fixed-line" data-fixed="r-s1">${escapeHtml(R_S1_LINE)}</p>` +
     "</fieldset>";
   const provider =
@@ -345,11 +481,15 @@ function newForm(st: StandingSectionInput, s: StandingPolicy): string {
     textField("standingCategory", "Category (empty: any)", p, false) +
     textField("standingTargetKind", "Target kind", p, false) +
     textField("standingTargetValue", "Target", p, true) +
+    '<div class="single-release" data-single-release>' +
     textField("standingReleaseRef", "Release entry (empty: no release)", p, true) +
     textField("standingReleaseVersion", "Release version (empty: any)", p, false) +
     `<p class="fixed-line" data-fixed="any-body">${escapeHtml(ANY_BODY_LINE)}</p>` +
+    "</div>" +
+    setEditor(p) +
     `<p class="fixed-line" data-fixed="once-grant">${escapeHtml(ONCE_GRANT_LINE)}</p>` +
     "</fieldset>";
+  const sign = st.sign !== undefined && st.sign !== null ? signFieldset(st, st.sign.usesPerHour) : "";
   const radio = (v: string, label: string) =>
     `<label><input type="radio" name="standingCallerKind" value="${v}"${kind === v ? " checked" : ""}> ${escapeHtml(label)}</label>`;
   return (
@@ -359,9 +499,10 @@ function newForm(st: StandingSectionInput, s: StandingPolicy): string {
       ? `<input type="hidden" name="standingFrom" id="standingFrom" value="${escapeHtml(st.fromApprovalId)}"><p>Prefilled from a past approval. Check every field.</p>`
       : "") +
     `<div class="field">${input("standingLabel", "Label (up to 60 characters)", 'type="text" maxlength="60" autocomplete="off"')}</div>` +
-    `<div class="field kinds" role="radiogroup" aria-label="What it approves">${radio("device", "pp command")}${radio("provider", "Service request")}</div>` +
+    `<div class="field kinds" role="radiogroup" aria-label="What it approves">${radio("device", "pp command")}${radio("provider", "Service request")}${sign !== "" ? radio("sign", "Signing with an SSH key") : ""}</div>` +
     device +
     provider +
+    sign +
     `<p class="fixed-line" data-fixed="regex">${escapeHtml(REGEX_LINE)}</p>` +
     `<p class="fixed-line" data-fixed="never">${escapeHtml(NEVER_LINE)}</p>` +
     controls(s, st.now, st.zones) +
@@ -374,7 +515,14 @@ function newForm(st: StandingSectionInput, s: StandingPolicy): string {
 
 function standingSection(st: StandingSectionInput): string {
   const s = st.section;
-  const list = st.rows.length === 0 ? "<p>No standing approvals.</p>" : `<ul class="list">${st.rows.map(standingItem).join("")}</ul>`;
+  // SR13: ended rows (revoked, expired) in one closed native details after the live list; the live rows as before
+  const live = st.rows.filter((r) => !isEnded(r));
+  const ended = st.rows.filter(isEnded);
+  const list =
+    (live.length > 0 ? `<ul class="list">${live.map(standingItem).join("")}</ul>` : `<p>${ended.length > 0 ? "No live standing approvals." : "No standing approvals."}</p>`) +
+    (ended.length > 0
+      ? `<details class="ended"><summary>${escapeHtml(`Ended standing approvals (${ended.length})`)}</summary><ul class="list">${ended.map(standingItem).join("")}</ul></details>`
+      : "");
   let form: string;
   if (s === null) form = "<p>The tenant policy cannot be read just now, so no standing approval can be created.</p>";
   else if (s.enabled !== true) form = "<p>Standing approvals are turned off for this tenant.</p>";

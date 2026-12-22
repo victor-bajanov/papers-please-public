@@ -16,6 +16,8 @@ import {
   releaseSetRefOf,
   hex,
   isDeviceName,
+  intentOf,
+  isUnmasked,
   requestDigestHex,
   validateBinding,
   type Binding,
@@ -54,7 +56,7 @@ describe("requestDigest (PROTOCOL.md §6.2)", () => {
       expect(createHash("sha256").update(Buffer.from(c.canonicalHex, "hex")).digest("hex"), c.name).toBe(c.requestDigest);
       ran++;
     }
-    expect(ran).toBe(12);
+    expect(ran).toBe(17);
   });
 
   it("every request-digest refusal is refused with its code", () => {
@@ -64,9 +66,9 @@ describe("requestDigest (PROTOCOL.md §6.2)", () => {
       expect(validateBinding(clone(c.binding)), `${c.name} (${c.reasonForHumans})`).toEqual({ ok: false, code: "invalid_request" });
       ran++;
     }
-    expect(ran).toBe(35);
+    expect(ran).toBe(48);
     // every case is either a digest or a refusal: nothing skipped
-    expect(ran + 12).toBe(RD.cases.length);
+    expect(ran + 17).toBe(RD.cases.length);
   });
 
   it("the two 'two variables' cases give the same digest", async () => {
@@ -318,5 +320,216 @@ describe("validateBinding (PROTOCOL.md §6.1, §10.1, plan D31)", () => {
     expect([...PLATFORMS]).toEqual(["macos", "linux", "other"]);
     expect(Object.isFrozen(ASSURANCES)).toBe(true);
     expect(Object.isFrozen(PLATFORMS)).toBe(true);
+  });
+});
+
+describe("masking (PROTOCOL.md §6.1, §6.2 revision 2; plan NM1, NM2)", () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const byName = (name: string): any => RD.cases.find((c: { name: string }) => c.name === name);
+  const TWINS: ReadonlyArray<readonly [string, string]> = [
+    ["core binding only, no provider", "core binding, masking off"],
+    ["one provider, collected (main scenario)", "one provider, collected (main scenario), masking off"],
+  ];
+
+  it("validateBinding keeps masking: \"off\" as an own member, absent otherwise; JSON.stringify of a validated binding re-validates to the same digest", async () => {
+    const masked = valid(clone(MAIN.binding));
+    expect(Object.hasOwn(masked, "masking")).toBe(false);
+    expect("masking" in masked).toBe(false);
+    const off = valid({ ...clone(MAIN.binding), masking: "off" });
+    expect(Object.hasOwn(off, "masking")).toBe(true);
+    expect(off.masking).toBe("off");
+    expect(Object.isFrozen(off)).toBe(true);
+    for (const b of [masked, off]) {
+      const again = valid(JSON.parse(JSON.stringify(b)));
+      expect(again).toEqual(b);
+      expect(await requestDigestHex(again)).toBe(await requestDigestHex(b));
+    }
+    // the stored form puts masking last, as pp sends it
+    expect(Object.keys(JSON.parse(JSON.stringify(off))).at(-1)).toBe("masking");
+  });
+
+  it("masking is refused for every value but \"off\"", () => {
+    for (const v of ["on", null, true, false, "", "OFF", " off", "off ", 0, 1, [], {}, ["off"]]) {
+      expect(validateBinding({ ...clone(MAIN.binding), masking: v }), JSON.stringify(v)).toEqual({ ok: false, code: "invalid_request" });
+    }
+    // an explicit undefined is a present member that is not "off"
+    expect(validateBinding({ ...clone(MAIN.binding), masking: undefined })).toEqual({ ok: false, code: "invalid_request" });
+  });
+
+  it("isUnmasked is true only for own masking off; an inherited masking on Object.prototype is ignored", async () => {
+    expect(isUnmasked(valid(clone(MAIN.binding)))).toBe(false);
+    expect(isUnmasked(valid({ ...clone(MAIN.binding), masking: "off" }))).toBe(true);
+    // own members only: a copy keeps the flag, an inherited one never counts, a non-object is masked
+    expect(isUnmasked({ ...valid({ ...clone(MAIN.binding), masking: "off" }) })).toBe(true);
+    expect(isUnmasked(Object.create({ masking: "off" }) as Binding)).toBe(false);
+    expect(isUnmasked({ masking: "on" } as unknown as Binding)).toBe(false);
+    expect(isUnmasked(null as unknown as Binding)).toBe(false);
+    const proto = Object.prototype as { masking?: unknown };
+    try {
+      proto.masking = "off";
+      const r = validateBinding(clone(MAIN.binding));
+      expect(r.ok).toBe(true);
+      if (r.ok) {
+        expect(Object.hasOwn(r.binding, "masking")).toBe(false);
+        expect(isUnmasked(r.binding)).toBe(false);
+        expect(await requestDigestHex(r.binding)).toBe(MAIN.requestDigest);
+        const d = await buildDeviceDisplay(r.binding, { name: "MacBook", assurance: "tpm" });
+        expect(d.ok && !d.display.headline.includes("not masked")).toBe(true);
+      }
+    } finally {
+      delete proto.masking;
+    }
+  });
+
+  it("reads masking once, so a getter cannot swap it after its check", () => {
+    for (let n = 1; n <= 3; n++) {
+      for (const [first, later] of [["off", "on"], ["on", "off"]] as const) {
+        const raw = clone(MAIN.binding);
+        let reads = 0;
+        Object.defineProperty(raw, "masking", { enumerable: true, configurable: true, get: () => (reads++ < n ? first : later) });
+        const r = validateBinding(raw);
+        if (first === "off") {
+          expect(r.ok, `off then on after ${n}`).toBe(true);
+          if (r.ok) expect(r.binding.masking, `off then on after ${n}`).toBe("off");
+        } else {
+          expect(r, `on then off after ${n}`).toEqual({ ok: false, code: "invalid_request" });
+        }
+      }
+    }
+  });
+
+  it("the same binding with and without masking off gives different requestDigest; masked digests equal the vector values", async () => {
+    for (const [maskedName, offName] of TWINS) {
+      const m = byName(maskedName);
+      const o = byName(offName);
+      expect(o.binding.masking, offName).toBe("off");
+      const { masking: _, ...stripped } = o.binding;
+      expect(stripped, offName).toEqual(m.binding);
+      const mb = valid(clone(m.binding));
+      const ob = valid(clone(o.binding));
+      expect(await requestDigestHex(mb), maskedName).toBe(m.requestDigest);
+      expect(await requestDigestHex(ob), offName).toBe(o.requestDigest);
+      expect(o.requestDigest).not.toBe(m.requestDigest);
+      // the unmasked canonical bytes are the masked bytes followed by LP("masking-off")
+      const trailer = "0000000b" + Buffer.from("masking-off").toString("hex");
+      expect(hex(canonicalRequestBytes(ob)), offName).toBe(hex(canonicalRequestBytes(mb)) + trailer);
+    }
+  });
+});
+
+describe("intent (PROTOCOL.md §6.1, §6.2 revision 3; plan SR-D1, SR-D2)", () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const byName = (name: string): any => RD.cases.find((c: { name: string }) => c.name === name);
+  const WITH = "one provider, collected (main scenario), with intent";
+  const WITH_OFF = "one provider, collected (main scenario), with intent, masking off (intent before the trailer)";
+  const trailer = (s: string) => {
+    const b = Buffer.from(s, "utf8");
+    return b.length.toString(16).padStart(8, "0") + b.toString("hex");
+  };
+
+  it("the intent's canonical bytes are the binding's without it, then LP(\"intent\") ‖ LP(intent), then the masking trailer", async () => {
+    const w = byName(WITH);
+    const { intent, ...plain } = w.binding;
+    expect(plain).toEqual(MAIN.binding);
+    const b = valid(clone(w.binding));
+    expect(intentOf(b)).toBe(intent);
+    expect(hex(canonicalRequestBytes(b))).toBe(hex(canonicalRequestBytes(valid(clone(MAIN.binding)))) + trailer("intent") + trailer(intent));
+    expect(await requestDigestHex(b)).toBe(w.requestDigest);
+    expect(w.requestDigest).not.toBe(MAIN.requestDigest);
+
+    const o = byName(WITH_OFF);
+    const ob = valid(clone(o.binding));
+    expect(hex(canonicalRequestBytes(ob))).toBe(hex(canonicalRequestBytes(b)) + trailer("masking-off"));
+    expect(await requestDigestHex(ob)).toBe(o.requestDigest);
+  });
+
+  it("every case without an intent keeps its revision 1/2 bytes (no intent trailer)", () => {
+    let ran = 0;
+    for (const c of RD.cases.filter((x: { refused?: boolean; binding: object }) => x.refused !== true && !Object.hasOwn(x.binding, "intent"))) {
+      expect(hex(canonicalRequestBytes(valid(clone(c.binding)))).includes(trailer("intent")), c.name).toBe(false);
+      ran++;
+    }
+    expect(ran).toBe(14);
+  });
+
+  it("a validated binding keeps intent as an own, frozen member before masking; JSON.stringify of it is the wire text", async () => {
+    let ran = 0;
+    for (const c of RD.cases.filter((x: { wire?: string; binding: object }) => x.wire !== undefined && Object.hasOwn(x.binding, "intent"))) {
+      const b = valid(JSON.parse(c.wire));
+      expect(Object.isFrozen(b), c.name).toBe(true);
+      expect(Object.hasOwn(b, "intent"), c.name).toBe(true);
+      const keys = Object.keys(b);
+      expect(keys.indexOf("intent"), c.name).toBe(keys.indexOf("context") + 1);
+      expect(JSON.stringify(b), c.name).toBe(c.wire);
+      expect(await requestDigestHex(valid(JSON.parse(JSON.stringify(b)))), c.name).toBe(c.requestDigest);
+      ran++;
+    }
+    expect(ran).toBe(3);
+  });
+
+  it("the Display and displayDigest of a binding with an intent are those without it (SR-D2)", async () => {
+    const w = byName(WITH);
+    const device = { name: "MacBook", assurance: "tpm" } as const;
+    const a = await buildDeviceDisplay(valid(clone(w.binding)), device);
+    const b = await buildDeviceDisplay(valid(clone(MAIN.binding)), device);
+    expect(a.ok).toBe(true);
+    expect(a).toEqual(b);
+  });
+
+  it("an absent intent stays absent; intentOf is undefined", () => {
+    const b = valid(clone(MAIN.binding));
+    expect(Object.hasOwn(b, "intent")).toBe(false);
+    expect("intent" in b).toBe(false);
+    expect(intentOf(b)).toBeUndefined();
+  });
+
+  it("an intent on a binding without review is still a valid binding (the body rule is the handler's)", () => {
+    expect(validateBinding({ ...clone(MAIN.binding), intent: "Deploys the site" }).ok).toBe(true);
+  });
+
+  it("the intent is checked with checkIntent: every intent.json refusal is invalid_request, every accept is kept", () => {
+    const iv = JSON.parse(readFileSync(join(TESTDATA, "intent.json"), "utf8"));
+    let ran = 0;
+    for (const c of iv.cases) {
+      const r = validateBinding({ ...clone(MAIN.binding), intent: String.fromCharCode(...c.utf16) });
+      if (c.accept) expect(r.ok && intentOf(r.binding) === String.fromCharCode(...c.utf16), c.name).toBe(true);
+      else expect(r, c.name).toEqual({ ok: false, code: "invalid_request" });
+      ran++;
+    }
+    expect(ran).toBe(iv.cases.length);
+    for (const v of [null, undefined, 1, true, [], {}, ["x"]]) {
+      expect(validateBinding({ ...clone(MAIN.binding), intent: v }), JSON.stringify(v)).toEqual({ ok: false, code: "invalid_request" });
+    }
+  });
+
+  it("an inherited intent on Object.prototype is ignored", async () => {
+    const proto = Object.prototype as { intent?: unknown };
+    try {
+      proto.intent = "Deploys the site";
+      const r = validateBinding(clone(MAIN.binding));
+      expect(r.ok).toBe(true);
+      if (r.ok) {
+        expect(Object.hasOwn(r.binding, "intent")).toBe(false);
+        expect(intentOf(r.binding)).toBeUndefined();
+        expect(await requestDigestHex(r.binding)).toBe(MAIN.requestDigest);
+      }
+      // an invalid inherited one does not refuse either
+      proto.intent = "a\nb";
+      expect(validateBinding(clone(MAIN.binding)).ok).toBe(true);
+    } finally {
+      delete proto.intent;
+    }
+    expect(intentOf(Object.create({ intent: "x" }) as Binding)).toBeUndefined();
+    expect(intentOf(null as unknown as Binding)).toBeUndefined();
+  });
+
+  it("reads intent once, so a getter cannot swap it after its check", () => {
+    for (let n = 1; n <= 3; n++) {
+      const raw = clone(MAIN.binding);
+      let reads = 0;
+      Object.defineProperty(raw, "intent", { enumerable: true, configurable: true, get: () => (reads++ < n ? "Deploys the site" : "a\u202eb") });
+      const r = validateBinding(raw);
+      expect(r.ok && intentOf(r.binding) === "Deploys the site", `after ${n}`).toBe(true);
+    }
   });
 });

@@ -91,8 +91,8 @@ export const CONNECT_ENDPOINT = "https://connect.internal";
 export const CONSUMER_PROPS = { contract: 1, deployment: "browser-test", provider: "browser", tenant: "acme" } as const;
 /** An unregistered consumer: the vault's CONSUMERS has no `ghost-consumer`. */
 export const GHOST_CONSUMER_PROPS = { contract: 1, deployment: "ghost-consumer", provider: "browser", tenant: "acme" } as const;
-/** The vault Worker's VERIFIER props: `vault-test` is in the approvals Worker's VERIFIERS for acme. */
-export const VERIFIER_PROPS = { contract: 2, deployment: "vault-test" } as const;
+/** The vault Worker's VERIFIER props: `vault-test` is in the approvals Worker's VERIFIERS for acme; contract 3, as the signing vault deploys (pp ssh-agent SB21). */
+export const VERIFIER_PROPS = { contract: 3, deployment: "vault-test" } as const;
 /** A vault Worker whose VERIFIER props name a deployment the approvals Worker does not know. */
 export const GHOST_VERIFIER_PROPS = { contract: 2, deployment: "vault-ghost" } as const;
 
@@ -151,6 +151,31 @@ export const VAULT_DEVICE_VARS = {
     acme: { [APPROVER_REFS.alice]: { slot: "u1", adapter: "onepassword-connect", user: "alice", container: { endpoint: CONNECT_ENDPOINT, namespace: SEED.vaultId } } },
   }),
   PP_RELEASE_KEY_ACME: JSON.stringify(PP_RELEASE_KEY.jwk),
+} as const;
+
+/**
+ * pp ssh-agent build P9: the signing keys the chain's fake Connect holds in
+ * alice's vault (`SEED.vaultId`, the namespace of her `DEVICE_SCOPES`
+ * entry), next to the dev seed, as Connect returns them
+ * (`test/chain/support/fake-connect-ssh.ts`). Public test keys only:
+ *
+ * - `ed25519`: a 1Password SSH Key item holding the Ed25519 key whose seed
+ *   is 32 bytes of `edSeedByte` (test/support/ssh-sign.ts `SIGNING_SEED`, the
+ *   key of every `loginWire`), as PKCS#8 v2 with its `.pub` line;
+ * - `hybrid`: a D9 item holding OpenSSH's published `ssh-mldsa44-ed25519`
+ *   test key (packages/vault/test/fixtures/openssh, see NOTICE there).
+ *
+ * The chain's vault runs without `webcrypto_modern_algorithms` (D20, SB1a),
+ * so only the Ed25519 item can sign here; the hybrid key is signed in the
+ * vault's own suites.
+ */
+export const CHAIN_SSH = {
+  ed25519: { itemId: "ppchainsshed25519item00001", version: 2, title: "Chain SSH key (test)" },
+  hybrid: { itemId: "ppchainsshhybriditem000001", version: 1, title: "Chain hybrid SSH key (test)" },
+  edSeedByte: 7,
+  /** The hybrid key's files, relative to the repository root. */
+  hybridKeyFile: "packages/vault/test/fixtures/openssh/mldsa44-ed25519",
+  hybridPubFile: "packages/vault/test/fixtures/openssh/mldsa44-ed25519.pub",
 } as const;
 
 /** The approvals Worker's `DEVICE_SERVER_KEYS`: acme serves pp, beta does not (D21, D53). */

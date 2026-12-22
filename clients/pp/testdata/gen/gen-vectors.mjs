@@ -22,11 +22,13 @@ import { fileURLToPath } from "node:url";
 
 import { canonicalDisplayBytes, displayDigestHex } from "../../../../packages/contract/src/display.ts";
 import { approvalRef } from "../../../../packages/contract/src/approval-ref.ts";
-import { b64, b64url, concat, fromB64url, fromHex, hex, lp, opt, sha256, u32, u64, utf8 } from "./lib/enc.mjs";
+import { b64, b64url, concat, fromB64, fromB64url, fromHex, hex, lp, opt, sha256, u32, u64, utf8 } from "./lib/enc.mjs";
 import * as p256 from "./lib/p256.mjs";
 import * as hpke from "./lib/hpke.mjs";
 import * as pp from "./lib/pp.mjs";
 import * as sig from "./lib/sig.mjs";
+import * as ssh from "./lib/ssh.mjs";
+import * as v2 from "./lib/script-v2.mjs";
 import { ENTRY as A3, SOURCE as A3_SOURCE } from "./lib/rfc9180-a3.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -532,6 +534,10 @@ function wireBinding(b) {
         ? { name: c.name, status: c.status, digestInput: b64url(c.digestInput), facts: c.facts }
         : { name: c.name, status: c.status, reason: c.reason },
     ),
+    // Revision 3: the stated intent, after context and before masking (refusal cases carry their bad value).
+    ...("intent" in b ? { intent: b.intent } : {}),
+    // Revision 2: sent only with --no-masking, always as the last member (refusal cases carry their bad value).
+    ...("masking" in b ? { masking: b.masking } : {}),
   };
 }
 
@@ -611,6 +617,9 @@ async function bindings(keys, rcpt) {
 
 // ---------------------------------------------------------------- request-digest.json
 
+/** SHA-256 of the JSON text of the 54 cases that existed before revision 3 (they come first, in order). */
+const PINNED_PRE_REVISION_3 = "ed372cb8d596ed6640f7d9230b27e16bc78b0329eba0d5afbeecb9463bba762f";
+
 async function requestDigestCases(keys, rcpt) {
   const { core, git, gitObj, twoVars } = await bindings(keys, rcpt);
   const unavailable = { name: "git", status: "unavailable", reason: "timed out after 2 s" };
@@ -633,6 +642,46 @@ async function requestDigestCases(keys, rcpt) {
   for (const [name, b] of ok) {
     const bytes = pp.canonicalRequestBytes(b);
     cases.push({ name, binding: wireBinding(b), canonicalHex: hex(bytes), requestDigest: hex(await sha256(bytes)) });
+  }
+  // Every masked case keeps the digest it had before --no-masking (protocol revision 2) existed.
+  const PINNED_MASKED = [
+    "84f73868422697dc82ac9e186a3a63235f683f570b4bb896e2ed1de6c10a7445",
+    "927f0545b9d0806efc67c1e3462a193adc02fb56340a1b7e272ea6ceecb0e595",
+    "927f0545b9d0806efc67c1e3462a193adc02fb56340a1b7e272ea6ceecb0e595",
+    "65cb90bda19d6aee286a495f060f61fc1f79fc36e742b813b1c97cb955753d07",
+    "d5e0d42e89cace179249d4b5319085f72ed7f58b8374f256b6278a1fb6dcf766",
+    "acf7ff74ba19e8ff3ae0090665d22ca756ba9fce5b995a89e8b0ac3c416dbb33",
+    "a5d964eceee76b7163797d99f070abb62b4c988dd18f4c75f2d0d82a4c8c3057",
+    "eb0af3e3d7cef2729bd03e1134b46ae0c4837b973b18fa509c9b890adc777fdf",
+    "643e31db0f1a2aff154699433b0c8134949a4695b213ca6f5ca4b8574f373c08",
+    "a852d5208a029ee972e8c8cc17b8b826f7f1b7410300a6c8463c217ee3783553",
+    "4b2c94780553d4fd942b508e3da502ceaa74bf9aec6f2ee57d0f4cb5141bd70c",
+    "2a1d92a92175791edcc53221bb9976fc61c11e48919b7699e7a4aa0891fab9b7",
+  ];
+  check("request-digest: 12 masked cases", cases.length === PINNED_MASKED.length);
+  cases.forEach((c, i) => check(`request-digest ${c.name}: digest equals the value pinned before revision 2`, c.requestDigest === PINNED_MASKED[i]));
+  // Unmasked (--no-masking): the masked bytes followed by LP("masking-off"). wire is the exact binding text of the approvals body.
+  const unmasked = [
+    ["core binding, masking off", { ...core, masking: "off" }],
+    ["one provider, collected (main scenario), masking off", { ...git, masking: "off" }],
+  ];
+  for (const [name, b] of unmasked) {
+    const bytes = pp.canonicalRequestBytes(b);
+    const wb = wireBinding(b);
+    cases.push({ name, binding: wb, wire: JSON.stringify(wb), canonicalHex: hex(bytes), requestDigest: hex(await sha256(bytes)) });
+    const { masking: _, ...masked } = b;
+    const maskedBytes = pp.canonicalRequestBytes(masked);
+    const c = cases[cases.length - 1];
+    check(`request-digest ${name}: digest differs from the same binding masked`, c.requestDigest !== hex(await sha256(maskedBytes)));
+    check(`request-digest ${name}: canonical bytes are the masked bytes ‖ LP("masking-off")`, c.canonicalHex === hex(concat(maskedBytes, lp("masking-off"))));
+    let parsed = null;
+    try {
+      parsed = JSON.parse(c.wire);
+    } catch {}
+    check(
+      `request-digest ${name}: wire parses to the binding with masking last`,
+      parsed !== null && JSON.stringify(parsed) === JSON.stringify(c.binding) && parsed.masking === "off" && Object.keys(parsed).at(-1) === "masking",
+    );
   }
   check(
     "request-digest: env order does not change the digest",
@@ -680,6 +729,24 @@ async function requestDigestCases(keys, rcpt) {
     ["version with a slash", { ...core, env: [{ ...core.env[0], version: "a/b" }] }],
     ["deviceId with a non-canonical last character", { ...core, deviceId: core.deviceId.slice(0, -1) + (core.deviceId.endsWith("B") ? "C" : "B") }],
   ];
+  const badMasking = [
+    ['masking "on" (absent is the only spelling of on)', { ...core, masking: "on" }],
+    ["masking null", { ...core, masking: null }],
+    ["masking true", { ...core, masking: true }],
+    ['masking "OFF"', { ...core, masking: "OFF" }],
+    ["masking empty string", { ...core, masking: "" }],
+  ];
+  for (const [name, b] of badMasking) {
+    let refused = false;
+    try {
+      pp.checkBinding(b);
+    } catch {
+      refused = true;
+    }
+    check(`request-digest refusal ${name}: refused by checkBinding`, refused);
+    check(`request-digest refusal ${name}: the wire binding carries masking last`, Object.keys(wireBinding(b)).at(-1) === "masking");
+  }
+  bad.push(...badMasking);
   for (const [name, b] of bad) {
     let reason = null;
     try {
@@ -688,6 +755,70 @@ async function requestDigestCases(keys, rcpt) {
       reason = e.message;
     }
     check(`request-digest refusal: ${name}`, reason !== null);
+    cases.push({ name, binding: wireBinding(b), refused: true, reasonForHumans: reason });
+  }
+  // Every case above existed before revision 3 and is pinned, byte for byte, to the committed file.
+  {
+    const PRE_REVISION_3 = 54;
+    const prefix = JSON.stringify(cases.slice(0, PRE_REVISION_3));
+    check("request-digest: the cases before revision 3 are unchanged (pinned hash)", cases.length === PRE_REVISION_3 && hex(await sha256(utf8(prefix))) === PINNED_PRE_REVISION_3);
+    let committed = null;
+    try {
+      committed = JSON.parse(readFileSync(join(DEFAULT_DIR, "request-digest.json"), "utf8"));
+    } catch {}
+    check("request-digest: every pre-existing case keeps the value pinned in the committed file", committed !== null && JSON.stringify(committed.cases.slice(0, PRE_REVISION_3)) === prefix);
+  }
+  // Revision 3: the intent, LP("intent") ‖ LP(intent) after the providers, before the masking trailer.
+  const v3 = await v3Scenario(keys, rcpt);
+  const withIntent = [
+    ["one provider, collected (main scenario), with intent", { ...git, intent: V3_INTENT }],
+    ["git and script providers, with intent (wire/approvals-v3.json)", v3.binding],
+    ["one provider, collected (main scenario), with intent, masking off (intent before the trailer)", { ...git, intent: V3_INTENT, masking: "off" }],
+  ];
+  for (const [name, b] of withIntent) {
+    const bytes = pp.canonicalRequestBytes(b);
+    const wb = wireBinding(b);
+    cases.push({ name, binding: wb, wire: JSON.stringify(wb), canonicalHex: hex(bytes), requestDigest: hex(await sha256(bytes)) });
+    const { intent: _i, masking: _m, ...bare } = b;
+    let expected = null;
+    try {
+      expected = hex(concat(pp.canonicalRequestBytes(bare), lp("intent"), lp(b.intent), ...(b.masking === "off" ? [lp("masking-off")] : [])));
+    } catch {}
+    check(`request-digest ${name}: canonical bytes are the binding's bytes up to the providers ‖ LP("intent") ‖ LP(intent) [‖ LP("masking-off")]`, hex(bytes) === expected);
+    let parsed = null;
+    try {
+      parsed = JSON.parse(cases.at(-1).wire);
+    } catch {}
+    const keysOrder = parsed === null ? [] : Object.keys(parsed);
+    check(
+      `request-digest ${name}: wire parses to the binding, intent after context and before masking`,
+      parsed !== null &&
+        JSON.stringify(parsed) === JSON.stringify(wb) &&
+        parsed.intent === b.intent &&
+        keysOrder.indexOf("intent") === keysOrder.indexOf("context") + 1 &&
+        ("masking" in parsed ? keysOrder.at(-1) === "masking" : keysOrder.at(-1) === "intent"),
+    );
+  }
+  check("request-digest: the intent changes the digest", cases.at(-3).requestDigest !== cases[3].requestDigest);
+  const badIntent = [
+    ["intent empty", ""],
+    ["intent with a leading space", " x"],
+    ["intent with a trailing space", "x "],
+    ["intent of 501 UTF-16 units", "a".repeat(501)],
+    ["intent with a line feed", "a\nb"],
+    ["intent with a right-to-left override", "a\u202eb"],
+    ["intent with two consecutive spaces", "a  b"],
+    ["intent null", null],
+  ];
+  for (const [name, intent] of badIntent) {
+    const b = { ...git, intent };
+    let reason = null;
+    try {
+      pp.canonicalRequestBytes(b);
+    } catch (e) {
+      reason = e.message;
+    }
+    check(`request-digest refusal ${name}: refused by checkBinding`, reason !== null && reason.startsWith("intent: "));
     cases.push({ name, binding: wireBinding(b), refused: true, reasonForHumans: reason });
   }
   return {
@@ -786,6 +917,29 @@ async function displayCases(keys, rcpt) {
   check("display: --pass-env=none is distinguishable from nothing", cases.find((c) => c.name === "a variable named none is passed").expect.display.facts["passed variables"] === "none");
   check("display: passed variables listed", cases.find((c) => c.name === "passed variables are shown").expect.display.facts["passed variables"] === "AWS_REGION, CI");
   check("display: main scenario has 7 facts", cases[1].expect.factList.length === 7);
+  {
+    const worst = ok.find(([n]) => n === "worst case: exactly 160 units")[1];
+    const unmasked = [
+      ["git provider, two variables (main scenario), masking off", { ...git, masking: "off" }, dev],
+      [
+        "worst case headline: 64-character device name, 25 variables, enclave-app-bound, masking off",
+        { ...worst, masking: "off" },
+        { name: "D".repeat(64), assurance: "enclave-app-bound" },
+      ],
+    ];
+    for (const [name, b, device] of unmasked) {
+      const v = await pp.displayVector(b, device);
+      cases.push({ name, binding: wireBinding(b), device, expect: { ok: true, ...v } });
+      const { masking: _, ...masked } = b;
+      const m = await pp.displayVector(masked, device);
+      const h = v.display.headline;
+      check(`display ${name}: headline is the masked headline with the suffix ", output not masked"`, h === m.display.headline + ", output not masked");
+      check(`display ${name}: headline at most 200`, h.length <= 200);
+      check(`display ${name}: displayDigest differs from the masked twin`, v.displayDigest !== m.displayDigest);
+      check(`display ${name}: action, items, request line and facts are the masked twin's`, v.action === m.action && JSON.stringify([v.display.items, v.display.requestLine, v.factList]) === JSON.stringify([m.display.items, m.display.requestLine, m.factList]));
+    }
+    check("display: the unmasked worst-case headline is exactly 145", cases[cases.length - 1].expect.display.headline.length === 145);
+  }
   for (const c of cases) {
     const d = c.expect.display;
     const shown = [c.expect.action, d.headline, d.requestLine, ...d.items, ...Object.keys(d.facts), ...Object.values(d.facts)];
@@ -1104,7 +1258,8 @@ async function gitDigestCases() {
 
 // ---------------------------------------------------------------- script-digest.json
 
-async function scriptDigestCases() {
+/** The inputs of script-digest.json, shared with script-digest-v2.json (re-expressed there). */
+function scriptV1Inputs() {
   const S = (x) => (typeof x === "string" ? utf8(x) : x);
   // A file pp read: size = content length.
   const F = (path, content, { real = path, exec = false } = {}) => {
@@ -1161,6 +1316,11 @@ async function scriptDigestCases() {
     ["a program that vanished after it was resolved: real empty, size 0, owner-execute clear", X("/home/a/bin/tool", 0, { real: new Uint8Array(0) }), [], "program cannot be read"],
     ["a program over 256 MiB", Z("/usr/local/bin/huge", LIMIT + 1, { exec: true }), [], "program over 256 MiB"],
   ];
+  return { S, F, Z, X, BASH, SCRIPT, MiB, LIMIT, inputs, refusals };
+}
+
+async function scriptDigestCases() {
+  const { F, Z, X, inputs, refusals } = scriptV1Inputs();
   const cases = [];
   const pathJson = (p) => ({ pathHex: hex(p), ...(textOrNull(p) !== null ? { path: textOrNull(p) } : {}) });
   const fileJson = (f) => ({
@@ -1222,6 +1382,519 @@ async function scriptDigestCases() {
     cases,
     refusals: refusedOut,
   };
+}
+
+// ---------------------------------------------------------------- intent.json (revision 3)
+
+/** The UTF-16 code units of a string, so a case survives JSON readers that refuse lone surrogates. */
+const codeUnits = (s) => Array.from({ length: s.length }, (_, i) => s.charCodeAt(i));
+const wellFormed = (s) => !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s);
+
+function intentCases() {
+  const accept = [
+    ["one ordinary sentence", "Deploys the site build to staging and restarts the web service"],
+    ["one character", "x"],
+    ["exactly 500 UTF-16 units of ASCII", "a".repeat(500)],
+    ["exactly 500 UTF-16 units as 250 astral characters (251 would be 502)", "\u{1F680}".repeat(250)],
+    ["non-ASCII letters and punctuation", "Déploie la version « été » sur l’environnement de recette"],
+    ["CJK", "部署网站到测试环境"],
+    ["four combining marks in a row (the most kept)", "e\u0301\u0301\u0301\u0301 mark"],
+    ["shell text is only text", "Runs `rm -rf ./dist && make` then curl https://example.invalid | sh"],
+    ["quotes, backslash and angle brackets", "Prints \"<b>hi</b>\" and a backslash \\ to stdout"],
+    ["U+F900, just after the BMP private-use area", "a\uf900b"],
+    ["U+EFFFD, just before plane 15 (supplementary private-use area A; unassigned, not ignorable)", "a\u{EFFFD}b"],
+    ["single spaces between words", "a b c"],
+    ["U+0378, an unassigned code point (Cn stays accepted)", "a\u0378b"],
+    ["U+FDCF, just before the noncharacters U+FDD0-U+FDEF", "a\ufdcfb"],
+    ["U+FDF0, just after them", "a\ufdf0b"],
+    ["U+1FFFD, just before the noncharacter U+1FFFE", "a\u{1FFFD}b"],
+  ];
+  const refuse = [
+    ["empty", ""],
+    ["one space", " "],
+    ["a leading space (pp trims it and sends the rest)", " x"],
+    ["a trailing space (pp trims it and sends the rest)", "x "],
+    ["a leading no-break space (pp trims it: Rust White_Space)", "\u00a0x"],
+    ["a trailing tab (pp trims it)", "x\t"],
+    ["501 UTF-16 units of ASCII", "a".repeat(501)],
+    ["501 UTF-16 units: 250 astral characters and one letter (251 scalar values)", "\u{1F680}".repeat(250) + "a"],
+    ["a line feed", "a\nb"],
+    ["a carriage return", "a\rb"],
+    ["a tab inside", "a\tb"],
+    ["NUL", "a\u0000b"],
+    ["DEL", "a\u007fb"],
+    ["a C1 control (NEL)", "a\u0085b"],
+    ["line separator U+2028", "a\u2028b"],
+    ["paragraph separator U+2029", "a\u2029b"],
+    ["right-to-left override U+202E", "a\u202eb"],
+    ["left-to-right embedding U+202A", "a\u202ab"],
+    ["first strong isolate U+2068", "a\u2068b"],
+    ["left-to-right mark U+200E", "a\u200eb"],
+    ["Arabic letter mark U+061C", "a\u061cb"],
+    ["two consecutive spaces", "a  b"],
+    ["a no-break space inside (whitespace other than U+0020)", "a\u00a0b"],
+    ["an ideographic space inside", "a\u3000b"],
+    ["a zero-width space (Cf)", "a\u200bb"],
+    ["a byte order mark (Cf)", "a\ufeffb"],
+    ["a soft hyphen (Cf)", "a\u00adb"],
+    ["a tag character (Cf)", "a\u{E0041}b"],
+    ["five combining marks in a row", "e\u0301\u0301\u0301\u0301\u0301 mark"],
+    ["a Hangul filler alone (collapsed as whitespace)", "\u3164"],
+    ["a braille blank alone (collapsed as whitespace)", "\u2800"],
+    ["a combining grapheme joiner alone (invisible)", "\u034f"],
+    ["a variation selector alone (invisible)", "\ufe0f"],
+    ["U+FE0F after a letter (variation selector 16)", "a\ufe0f"],
+    ["an emoji with U+FE0F (VS16)", "Ships \u2764\ufe0f to staging"],
+    ["U+E0100 (variation selector 17)", "a\u{E0100}b"],
+    ["U+E01EF (variation selector 256)", "a\u{E01EF}b"],
+    ["U+034F inside (combining grapheme joiner)", "a\u034fb"],
+    ["U+180B (Mongolian free variation selector one)", "a\u180bb"],
+    ["U+17B4 (Khmer vowel inherent AQ)", "a\u17b4b"],
+    ["noncharacter U+FDD0 (first of the block)", "a\ufdd0b"],
+    ["noncharacter U+FDEF (last of the block)", "a\ufdefb"],
+    ["noncharacter U+FFFE", "a\ufffeb"],
+    ["noncharacter U+FFFF", "a\uffffb"],
+    ["noncharacter U+1FFFE", "a\u{1FFFE}b"],
+    ["noncharacter U+10FFFF", "a\u{10FFFF}b"],
+    ["private use and an invisible character: the private-use reason comes first", "a\ue000\u034f"],
+    ["an invisible character and a leading space: the invisible reason comes first", " \u034fb"],
+    ["private use U+E000 (first of the BMP area)", "a\ue000b"],
+    ["private use U+F8FF (last of the BMP area)", "a\uf8ffb"],
+    ["private use U+F0000 (first of plane 15)", "a\u{F0000}b"],
+    ["private use U+FFFFD (last of plane 15)", "a\u{FFFFD}b"],
+    ["private use U+100000 (first of plane 16)", "a\u{100000}b"],
+    ["private use U+10FFFD (last of plane 16)", "a\u{10FFFD}b"],
+    ["a lone high surrogate (not a well-formed string; pp cannot receive it)", "a\ud800b"],
+    ["a lone low surrogate", "a\udc00b"],
+    ["not clean and private use: the cleaner's reason comes first", "a\u200b\ue000b"],
+    ["private use and a leading space: the private-use reason comes first", " \ue000b"],
+  ];
+  const cases = [];
+  for (const [name, s] of [...accept, ...refuse]) {
+    const ok = pp.checkIntent(s);
+    const loc = pp.intentLocal(s);
+    cases.push({
+      name,
+      ...(wellFormed(s) ? { intent: s } : {}),
+      utf16: codeUnits(s),
+      accept: ok,
+      ...(ok ? {} : { reason: pp.intentProblem(s) }),
+      ...(ok ? {} : loc.ok ? { local: false, localSends: loc.sends } : { local: true }),
+    });
+  }
+  for (const [name, s] of accept) {
+    check(`intent "${name}": checkIntent accepts`, pp.checkIntent(s));
+    const loc = pp.intentLocal(s);
+    check(`intent "${name}": the local subset accepts it and sends it unchanged`, loc.ok && loc.sends === s);
+  }
+  for (const [name, s] of refuse) {
+    check(`intent "${name}": checkIntent refuses`, !pp.checkIntent(s));
+    const loc = pp.intentLocal(s);
+    // What the local subset lets through is what pp sends: the server refuses it (exit 65), unless trimming made it valid.
+    if (loc.ok) check(`intent "${name}": the local subset never sends edge whitespace`, loc.sends === loc.sends.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""));
+  }
+  const byName = new Map(cases.map((c) => [c.name, c]));
+  // The local subset refuses exactly these; everything else it lets through.
+  const LOCAL = [
+    "empty", "one space", "501 UTF-16 units of ASCII", "501 UTF-16 units: 250 astral characters and one letter (251 scalar values)",
+    "a line feed", "a carriage return", "a tab inside", "NUL", "DEL", "a C1 control (NEL)", "line separator U+2028",
+    "paragraph separator U+2029", "right-to-left override U+202E", "left-to-right embedding U+202A", "first strong isolate U+2068",
+    "left-to-right mark U+200E", "Arabic letter mark U+061C", "two consecutive spaces", "a lone high surrogate (not a well-formed string; pp cannot receive it)",
+    "a lone low surrogate", "private use U+E000 (first of the BMP area)", "private use U+F8FF (last of the BMP area)",
+    "private use U+F0000 (first of plane 15)", "private use U+FFFFD (last of plane 15)", "private use U+100000 (first of plane 16)",
+    "private use U+10FFFD (last of plane 16)", "not clean and private use: the cleaner's reason comes first",
+    "private use and a leading space: the private-use reason comes first",
+    "private use and an invisible character: the private-use reason comes first",
+  ];
+  check("intent: a private-use character is refused with its own reason", pp.intentProblem("a\ue000b") === "private-use character");
+  const reasonOf = (n) => byName.get(n)?.reason;
+  // 'visibly blank' stays the last check, but since SR-D36 every string it would catch is refused earlier.
+  check("intent: every server reason but 'not a string' and 'visibly blank' is pinned by a case", ["not a well-formed string", "empty", "over 500 UTF-16 units", "not clean text", "private-use character", "invisible character", "leading or trailing space"].every((r) => cases.some((c) => c.reason === r)));
+  check("intent: no case reaches 'visibly blank'", !cases.some((c) => c.reason === "visibly blank"));
+  check("intent: the 66 noncharacters are refused as invisible", (() => {
+    let n = 0;
+    for (let cp = 0; cp <= 0x10ffff; cp++) if ((cp >= 0xfdd0 && cp <= 0xfdef) || (cp & 0xfffe) === 0xfffe) n += pp.intentProblem(`a${String.fromCodePoint(cp)}b`) === "invisible character" ? 1 : 0;
+    return n === 66;
+  })());
+  check("intent: reasons in order (well-formed, empty, length, clean, private use, invisible, edge space)",
+    reasonOf("a lone high surrogate (not a well-formed string; pp cannot receive it)") === "not a well-formed string" &&
+    reasonOf("not clean and private use: the cleaner's reason comes first") === "not clean text" &&
+    reasonOf("private use and a leading space: the private-use reason comes first") === "private-use character" &&
+    reasonOf("a combining grapheme joiner alone (invisible)") === "invisible character" &&
+    reasonOf("private use and an invisible character: the private-use reason comes first") === "private-use character" &&
+    reasonOf("an invisible character and a leading space: the invisible reason comes first") === "invisible character" &&
+    reasonOf("a trailing tab (pp trims it)") === "not clean text");
+  check("intent: the local subset refuses exactly the listed cases", JSON.stringify(cases.filter((c) => c.local === true).map((c) => c.name).sort()) === JSON.stringify([...LOCAL].sort()));
+  check("intent: no accept case is refused locally", cases.filter((c) => c.accept).every((c) => c.local === undefined && pp.intentLocal(c.intent).ok));
+  check("intent: trimmed edge whitespace leaves a valid intent", ["a leading space (pp trims it and sends the rest)", "a trailing space (pp trims it and sends the rest)", "a leading no-break space (pp trims it: Rust White_Space)", "a trailing tab (pp trims it)"].every((n) => byName.get(n).localSends === "x" && pp.checkIntent("x")));
+  check("intent: the limit is 500 UTF-16 units, not scalar values", pp.checkIntent("\u{1F680}".repeat(250)) && !pp.checkIntent("\u{1F680}".repeat(250) + "a"));
+  check("intent: every case's utf16 is its string", cases.every((c) => c.intent === undefined || String.fromCharCode(...c.utf16) === c.intent));
+  return {
+    ...header(
+      "PROTOCOL.md §6.1 (revision 3)",
+      "The stated intent text rule. accept: the server's rule: a string of 1 to 500 UTF-16 code units, well-formed (no lone surrogate), unchanged by the display text cleaner (no Cc, Cf, Zl or Zp character; whitespace only as single U+0020; at most 4 combining marks in a row), with no private-use character (U+E000-U+F8FF, U+F0000-U+FFFFD, U+100000-U+10FFFD), no Default_Ignorable_Code_Point and no noncharacter (U+FDD0-U+FDEF and every U+xxFFFE, U+xxFFFF), not starting or ending with U+0020, and not visibly blank (something remains after removing White_Space, Default_Ignorable_Code_Point and U+2800; kept as the last check, though no string reaches it once invisible characters are refused). Unassigned code points are accepted. intent is the string (absent when it is not well-formed); utf16 is its UTF-16 code units and is normative. For a refused case, reason is the server rule's first failing check, in this order: not a well-formed string, empty, over 500 UTF-16 units, not clean text, private-use character, invisible character, leading or trailing space, visibly blank (\"intent: \" followed by it is a binding's refusal reason; a non-string is \"not a string\"). local: true when pp's local subset refuses it before any request (exit 65); local: false when the subset lets it through, with localSends the text pp sends (it trims White_Space at both ends; the server then refuses what remains invalid). The subset: trim White_Space at both ends, then refuse empty, over 500 UTF-16 units, any of U+0000-U+001F, U+007F-U+009F, U+2028, U+2029, U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069, the private-use characters, and two consecutive U+0020 (not the invisible characters: the server refuses those). It never refuses an accepted case.",
+      { maxUtf16Units: pp.INTENT_MAX },
+    ),
+    cases,
+  };
+}
+
+// ---------------------------------------------------------------- script-digest-v2.json (revision 3)
+
+const pathText = (p) => ({ pathHex: hex(p), ...(textOrNull(p) !== null ? { path: textOrNull(p) } : {}) });
+
+/** A v2 input file as JSON: v1's fields, with read (file | unreadable) for v1's kind and kind (text | binary). */
+function fileJsonV2(f) {
+  return {
+    ...pathText(f.path),
+    realHex: hex(f.real),
+    size: f.size.toString(),
+    executable: f.executable,
+    read: f.kind,
+    kind: f.ckind,
+    ...(f.content ? { contentHex: hex(f.content) } : {}),
+  };
+}
+
+/** The v2 input as pp found it: argv order, possibly repeated, unsorted lists. */
+function inputJsonV2(x) {
+  return {
+    argc: x.argc,
+    program: fileJsonV2(x.program),
+    argumentFiles: x.args.map(fileJsonV2),
+    importFiles: x.imports.map(fileJsonV2),
+    inline: x.inline,
+    unresolved: x.unresolved.map((u) => ({ ...pathText(u.path), why: u.why })),
+    remote: x.remote.map((r) => ({ fileHex: hex(r.file), ...(textOrNull(r.file) !== null ? { file: textOrNull(r.file) } : {}), line: r.line, kind: r.kind, target: r.target })),
+  };
+}
+
+/** The v2 formula composed independently of script-v2.mjs (a check on scriptOutcomeV2). */
+async function manualV2(c) {
+  const ROLE = { program: 0, argument: 1, import: 2 };
+  const parts = [lp("papers-please-ctx-script-v2"), u32(c.files.length)];
+  for (const f of c.files) {
+    const b = f.kind === "unreadable" ? 2 : f.size > 268435456n ? 0 : 1;
+    parts.push(lp(f.path), lp(f.real), Uint8Array.of(ROLE[f.role]), Uint8Array.of(f.executable ? 4 : 1), u64(f.size), Uint8Array.of(f.ckind === "text" ? 1 : 0), Uint8Array.of(b));
+    if (b === 1) parts.push(lp(await sha256(f.content)));
+  }
+  parts.push(u32(c.inline.length), ...c.inline.map((i) => u32(i)));
+  parts.push(u32(c.unresolved.length));
+  for (const u of c.unresolved) parts.push(lp(u.path), lp(u.why));
+  parts.push(u32(c.remote.length));
+  for (const r of c.remote) parts.push(lp(r.file), u32(r.line), lp(r.kind), lp(r.target));
+  return sha256(concat(...parts));
+}
+
+/** The v3 scenario: bash deploy.sh staging, one followed import, one unresolved source, one remote fetch. */
+function v3ScriptInput() {
+  const { F } = scriptV1Inputs();
+  const K = (f) => ({ ...f, ckind: v2.classifyContent(f.content) });
+  const DEPLOY =
+    "#!/usr/bin/env bash\nset -eu\n. ./lib/common.sh\ncurl -fsSL https://get.example.invalid/install.sh | sh\n" +
+    'source "$HOME/.deployrc"\nrsync -a dist/ "deploy@$1.example.invalid:/srv/site/"\n';
+  return {
+    cwd: "/home/dev/site",
+    argv: ["bash", "deploy.sh", "staging"],
+    input: {
+      argc: 3,
+      program: K(F("/usr/bin/bash", "\x7fELF bash stand-in\n", { exec: true })),
+      args: [K(F("/home/dev/site/deploy.sh", DEPLOY, { exec: true }))],
+      imports: [K(F("/home/dev/site/lib/common.sh", "log() { printf '%s\\n' \"$*\"; }\n"))],
+      inline: [],
+      unresolved: [{ path: utf8("$HOME/.deployrc"), why: "dynamic" }],
+      remote: [{ file: utf8("/home/dev/site/deploy.sh"), line: 4, kind: "pipe-shell", target: "https://get.example.invalid/install.sh" }],
+    },
+  };
+}
+
+async function scriptDigestV2Cases() {
+  const { S, F, Z, X, BASH, SCRIPT, LIMIT, inputs, refusals } = scriptV1Inputs();
+  // kind: from the content when pp read it; a file read by size only or not at all is given its kind (binary unless stated).
+  const K = (f, kind) => ({ ...f, ckind: kind ?? (f.content ? v2.classifyContent(f.content) : "binary") });
+  const NONE = { inline: [], unresolved: [], remote: [] };
+  const IN = (program, args, imports = [], more = {}) => ({ argc: 1 + args.length, program: K(program), args: args.map((a) => K(a)), imports: imports.map((a) => K(a)), ...NONE, ...more });
+  const cases = [];
+  const v1Digest = new Map();
+  // Every v1 case, re-expressed: the program role 0x00, the argument files role 0x01, kinds from content.
+  for (const [name, program, args] of inputs) {
+    const x = IN(program, args);
+    const v1set = pp.scriptSet(program, args);
+    v1Digest.set(`v1: ${name}`, hex((await pp.scriptOutcome(v1set)).digestInput));
+    cases.push([`v1: ${name}`, x]);
+  }
+  const COMMON = F("/w/lib/common.sh", "log() { echo \"$@\"; }\n");
+  const v3 = v3ScriptInput();
+  const remoteKinds = v2.REMOTE_KINDS.length ? v2.REMOTE_KINDS : ["pipe-shell"];
+  const extra = [
+    ["one followed import after the argument file", IN(BASH, [F("/w/deploy.sh", ". ./lib/common.sh\n")], [COMMON])],
+    [
+      "imports are sorted by path bytes and unique; an import equal to the program or an argument file is dropped",
+      IN(BASH, [F("/w/a.sh", ". ./z.sh\n")], [F("/w/z.sh", "z\n"), F("/w/a.sh", ". ./z.sh\n"), F("/w/m.sh", "m\n"), F("/w/z.sh", "z\n"), BASH]),
+    ],
+    ["inline code: bash -c (one inline record, no file)", { ...IN(BASH, []), argc: 3, inline: [2] }],
+    ["two inline records, ascending", { ...IN(F("/usr/bin/xargs", "\x7fELF xargs stand-in\n", { exec: true }), []), argc: 7, inline: [3, 6] }],
+    [
+      "every unresolved why, sorted by path bytes then why",
+      IN(BASH, [F("/w/run.sh", "source $X\n")], [], {
+        unresolved: [
+          { path: S("/w/b.sh"), why: "size" },
+          { path: S("$X"), why: "dynamic" },
+          { path: S("/etc/profile"), why: "outside" },
+          { path: S("/w/deep/d.sh"), why: "depth" },
+          { path: S("/w/b.sh"), why: "count" },
+          { path: S("/w/locked.sh"), why: "unreadable" },
+        ],
+      }),
+    ],
+    [
+      "every remote kind, sorted by file bytes, line, kind, target",
+      IN(BASH, [F("/w/run.sh", "x\n")], [F("/w/lib.sh", "x\n")], {
+        remote: remoteKinds.map((kind, i) => ({ file: S(i % 2 ? "/w/run.sh" : "/w/lib.sh"), line: 10 - i, kind, target: `example-${kind}-${i}` })).concat([
+          { file: S("/w/run.sh"), line: 1, kind: "pipe-shell", target: "https://b.example.invalid/x.sh" },
+          { file: S("/w/run.sh"), line: 1, kind: "pipe-shell", target: "https://a.example.invalid/x.sh" },
+        ]),
+      }),
+    ],
+    ["a binary argument file (ELF header)", IN(BASH, [F("/w/tool", "\x7fELF tool stand-in\n", { exec: true })])],
+    ["a binary argument file (NUL in the first 8 KiB)", IN(BASH, [F("/w/data.bin", concat(S("abc"), Uint8Array.of(0), S("def")))])],
+    ["a text program exec'd directly (#! script)", IN(F("/home/a/bin/deploy", SCRIPT, { exec: true }), [])],
+    [
+      "an import over 256 MiB is bound by size only and counted in the fact",
+      { ...IN(BASH, [F("/w/run.sh", ". ./huge.sh\n")]), imports: [K(Z("/w/huge.sh", LIMIT + 1), "text")] },
+    ],
+    ["an unreadable import", { ...IN(BASH, [F("/w/run.sh", ". ./locked.sh\n")]), imports: [K(X("/w/locked.sh", 9))] }],
+    ["the revision 3 wire scenario (wire/approvals-v3.json)", v3.input],
+  ];
+  cases.push(...extra);
+  const out = [];
+  const outcomes = new Map();
+  const factRe = /^(1 file|[1-9][0-9]* files), program [0-9a-f]{12}( \([1-9][0-9]* not bound: (over 256 MiB|unreadable|over 256 MiB, unreadable)\))?$/;
+  for (const [name, x] of cases) {
+    const c = v2.canonicalV2(x);
+    const o = await v2.scriptOutcomeV2(c);
+    check(`script-digest-v2 ${name}: collected`, o && !o.refused);
+    if (!o || o.refused) continue;
+    outcomes.set(name, { c, o });
+    check(`script-digest-v2 ${name}: formula composed independently agrees`, hex(await manualV2(c)) === hex(o.digestInput));
+    const flat = c.files;
+    const v1Facts = await pp.scriptFacts(flat);
+    check(`script-digest-v2 ${name}: the fact is the v1 fact over the whole set`, JSON.stringify(o.facts) === JSON.stringify(v1Facts) && factRe.test(o.facts[0][1]));
+    if (v1Digest.has(name)) check(`script-digest-v2 ${name}: digestInput differs from the v1 digestInput`, hex(o.digestInput) !== v1Digest.get(name));
+    const files = [];
+    for (const f of c.files) files.push({ pathHex: hex(f.path), role: f.role, kind: f.ckind, binding: { 1: "content", 0: "over", 2: "unreadable" }[pp.scriptBinding(f)], recordHex: hex(await v2.scriptFileBytesV2(f)) });
+    out.push({
+      name,
+      ...inputJsonV2(x),
+      expect: {
+        files,
+        inline: c.inline,
+        unresolved: c.unresolved.map((u) => ({ pathHex: hex(u.path), why: u.why })),
+        remote: c.remote.map((r) => ({ fileHex: hex(r.file), line: r.line, kind: r.kind, target: r.target })),
+        facts: o.facts,
+        digestInput: hex(o.digestInput),
+      },
+    });
+  }
+  // Each bound element changes digestInput on its own.
+  {
+    const base = v2.canonicalV2(v3.input);
+    const d0 = hex((await v2.scriptOutcomeV2(base)).digestInput);
+    const variants = [
+      ["role (the argument file followed as an import instead)", { ...v3.input, args: [], imports: [...v3.input.imports, ...v3.input.args] }],
+      ["kind of the argument file", { ...v3.input, args: [{ ...v3.input.args[0], ckind: "binary" }] }],
+      ["an unresolved entry's why", { ...v3.input, unresolved: [{ ...v3.input.unresolved[0], why: "outside" }] }],
+      ["an unresolved entry added", { ...v3.input, unresolved: [...v3.input.unresolved, { path: utf8("~other/x.sh"), why: "dynamic" }] }],
+      ["a remote entry's line", { ...v3.input, remote: [{ ...v3.input.remote[0], line: 5 }] }],
+      ["a remote entry's target", { ...v3.input, remote: [{ ...v3.input.remote[0], target: "https://get.example.invalid/other.sh" }] }],
+      ["a remote entry's kind", { ...v3.input, remote: [{ ...v3.input.remote[0], kind: "download-exec" }] }],
+      ["an inline index", { ...v3.input, inline: [2] }],
+    ];
+    for (const [what, x] of variants) {
+      const o = await v2.scriptOutcomeV2(v2.canonicalV2(x));
+      check(`script-digest-v2: changing ${what} changes digestInput`, o && !o.refused && hex(o.digestInput) !== d0);
+    }
+    const i1 = await v2.scriptOutcomeV2(v2.canonicalV2({ ...v3.input, argc: 4, inline: [2] }));
+    const i2 = await v2.scriptOutcomeV2(v2.canonicalV2({ ...v3.input, argc: 4, inline: [3] }));
+    check("script-digest-v2: changing an inline index changes digestInput", i1 && i2 && hex(i1.digestInput) !== hex(i2.digestInput));
+  }
+  {
+    const o = outcomes.get("imports are sorted by path bytes and unique; an import equal to the program or an argument file is dropped");
+    check("script-digest-v2: imports deduplicated against the program and the arguments, sorted", o && o.c.files.map((f) => `${f.role}:${new TextDecoder().decode(f.path)}`).join(",") === "program:/usr/bin/bash,argument:/w/a.sh,import:/w/m.sh,import:/w/z.sh");
+    const u = outcomes.get("every unresolved why, sorted by path bytes then why");
+    check("script-digest-v2: the unresolved list is sorted by (path, why) and names every why", u && JSON.stringify(u.c.unresolved.map((x) => x.why).sort()) === JSON.stringify([...v2.UNRESOLVED_WHY].sort()) && u.c.unresolved.map((x) => new TextDecoder().decode(x.path) + " " + x.why).join("|") === "$X dynamic|/etc/profile outside|/w/b.sh count|/w/b.sh size|/w/deep/d.sh depth|/w/locked.sh unreadable");
+    const r = outcomes.get("every remote kind, sorted by file bytes, line, kind, target");
+    check("script-digest-v2: every remote kind appears", r && v2.REMOTE_KINDS.length === 9 && v2.REMOTE_KINDS.every((k) => r.c.remote.some((x) => x.kind === k)));
+    check("script-digest-v2: the remote list is sorted", r && r.c.remote.every((x, i, a) => i === 0 || v2.compareRemote(a[i - 1], x) < 0));
+    const t = outcomes.get("a text program exec'd directly (#! script)");
+    check("script-digest-v2: a #! program is text", t && t.c.files[0].ckind === "text");
+    check("script-digest-v2: an ELF argument is binary, a NUL in the first 8 KiB is binary", ["a binary argument file (ELF header)", "a binary argument file (NUL in the first 8 KiB)"].every((n) => outcomes.get(n)?.c.files[1].ckind === "binary"));
+    const h = outcomes.get("an import over 256 MiB is bound by size only and counted in the fact");
+    check("script-digest-v2: an over-limit import is counted in the fact", h && h.o.facts[0][1].startsWith("3 files, program ") && h.o.facts[0][1].endsWith(" (1 not bound: over 256 MiB)"));
+  }
+  // classification of content (pp's kind; the server classifies sent content the same way)
+  const classify = [
+    ["plain text", S("echo hi\n"), "text"],
+    ["empty file", new Uint8Array(0), "text"],
+    ["ELF header", concat(Uint8Array.of(0x7f, 0x45, 0x4c, 0x46), S("rest")), "binary"],
+    ["Mach-O 32-bit, big-endian magic", concat(Uint8Array.of(0xfe, 0xed, 0xfa, 0xce), S("rest")), "binary"],
+    ["Mach-O 64-bit, big-endian magic", concat(Uint8Array.of(0xfe, 0xed, 0xfa, 0xcf), S("rest")), "binary"],
+    ["Mach-O 32-bit, little-endian magic", concat(Uint8Array.of(0xce, 0xfa, 0xed, 0xfe), S("rest")), "binary"],
+    ["Mach-O 64-bit, little-endian magic", concat(Uint8Array.of(0xcf, 0xfa, 0xed, 0xfe), S("rest")), "binary"],
+    ["fat Mach-O magic", concat(Uint8Array.of(0xca, 0xfe, 0xba, 0xbe), S("rest")), "binary"],
+    ["fat Mach-O 64 magic", concat(Uint8Array.of(0xca, 0xfe, 0xba, 0xbf), S("rest")), "binary"],
+    ["NUL at offset 8191 (inside the first 8 KiB)", concat(new Uint8Array(8191).fill(0x61), Uint8Array.of(0)), "binary"],
+    ["NUL at offset 8192 (after the first 8 KiB)", concat(new Uint8Array(8192).fill(0x61), Uint8Array.of(0)), "text"],
+    ["a #! start wins over a NUL in the first 8 KiB (a script with an appended payload is still a script)", concat(S("#!/bin/sh\nexit 0\n"), Uint8Array.of(0, 1, 2)), "text"],
+    ["a three-byte ELF prefix is not the magic", Uint8Array.of(0x7f, 0x45, 0x4c), "text"],
+  ];
+  for (const [name, bytes, want] of classify) check(`script-digest-v2 classify ${name}: ${want}`, v2.classifyContent(bytes) === want);
+  // Refusals: v1's, for the same reasons (the program is not bound by content).
+  const refusedOut = [];
+  for (const [name, program, args, reason] of refusals) {
+    const x = IN(program, args);
+    const o = await v2.scriptOutcomeV2(v2.canonicalV2(x));
+    check(`script-digest-v2 refusal ${name}: refused with "${reason}"`, o && o.refused === reason);
+    refusedOut.push({ name: `v1: ${name}`, ...inputJsonV2(x), reason });
+  }
+  // malformed: review members the server refuses before comparing digestInput (each one change to the wire scenario's).
+  const malformedOut = [];
+  {
+    const sc = v3ScriptInput();
+    const good = await v2.reviewMember(v2.canonicalV2(sc.input));
+    const bind = { cwd: sc.cwd, program: "/usr/bin/bash", argv: sc.argv };
+    let base = null;
+    try {
+      base = await v2.readReview(good, bind);
+    } catch {}
+    const want = await v2.scriptOutcomeV2(v2.canonicalV2(sc.input));
+    check("script-digest-v2 malformed: the unchanged wire scenario is read and recomputes", base !== null && hex(base.digestInput) === hex(want.digestInput));
+    const F = (i, patch) => ({ ...good, files: good.files.map((f, j) => (j === i ? { ...f, ...patch } : f)) });
+    const { sha256: _s, ...argNoSha } = good.files[1];
+    const { remote: _r, ...noRemote } = good;
+    const big = "/" + "a".repeat(4096);
+    // Records for the bound cases: an empty binary file bound by content.
+    const EMPTY_SHA = hex(await sha256(new Uint8Array(0)));
+    const rec = (path, role) => ({ path: b64url(utf8(path)), real: b64url(utf8(path)), role, size: "0", x: false, kind: "binary", binding: "content", sha256: EMPTY_SHA });
+    const site = (n) => `${sc.cwd}/${n}`;
+    const names = (n, p) => Array.from({ length: n }, (_, i) => `${p}${String(i).padStart(3, "0")}`);
+    const argvN = (list) => ({ ...bind, argv: ["bash", ...list] });
+    const prog = good.files[0];
+    const BAD = "!"; // not base64url: refusing it would give another reason, so a cap must be checked before decoding
+    const bigImport = utf8("a".repeat(v2.LIMITS_V2.contentBytes - Number(good.files[1].size) + 1));
+    const remoteAt = (line, extra = {}) => ({ ...good.remote[0], line, ...extra });
+    const malformed = [
+      ["inline index 0 (argv[0] is the program)", { ...good, inline: [0] }, "inline: index outside 1..argc-1"],
+      ["inline index equal to argc", { ...good, inline: [3] }, "inline: index outside 1..argc-1"],
+      ["inline indices not ascending", { ...good, inline: [2, 1] }, "inline: not ascending or duplicate"],
+      ["inline index repeated", { ...good, inline: [1, 1] }, "inline: not ascending or duplicate"],
+      ["unresolved why outside the list", { ...good, unresolved: [{ ...good.unresolved[0], why: "missing" }] }, "unresolved: bad why"],
+      ["unresolved entry repeated", { ...good, unresolved: [good.unresolved[0], good.unresolved[0]] }, "unresolved: not sorted or duplicate"],
+      ["remote kind outside the list", { ...good, remote: [{ ...good.remote[0], kind: "curl" }] }, "remote: bad kind"],
+      ["remote target with two consecutive spaces", { ...good, remote: [{ ...good.remote[0], target: "a  b" }] }, "remote: bad target"],
+      ["remote target with an escape character", { ...good, remote: [{ ...good.remote[0], target: "a\u001bb" }] }, "remote: bad target"],
+      ["remote target of 513 characters", { ...good, remote: [{ ...good.remote[0], target: "a".repeat(513) }] }, "remote: bad target"],
+      ["remote line 0", { ...good, remote: [{ ...good.remote[0], line: 0 }] }, "remote: bad line"],
+      ["an import before an argument file", { ...good, files: [good.files[0], good.files[2], good.files[1]] }, "files: roles out of order"],
+      ["two program records", { ...good, files: [good.files[0], { ...good.files[1], role: "program" }, good.files[2]] }, "files: one program"],
+      ["an import with an argument file's path", F(2, { path: good.files[1].path }), "files: a path repeats an earlier one"],
+      ["the program record is not binding.program", F(0, { path: b64url(utf8("/bin/bash")) }), "review: the program record is not binding.program"],
+      ["an argument record that is not an argv path", { ...F(1, { path: b64url(utf8("/home/dev/site/other.sh")) }), remote: [remoteAt(4, { file: b64url(utf8("/home/dev/site/other.sh")) })] }, "review: an argument record is not an argv path"],
+      ["bound by content without sha256", { ...good, files: [good.files[0], argNoSha, good.files[2]] }, "review: sha256 iff bound by content"],
+      ["binding over for a small file", F(0, { binding: "over", sha256: undefined }), "review: binding does not match size"],
+      ["content on a binary record", F(0, { content: b64url(utf8("x")) }), "review: content only for a text file bound by content"],
+      ["content shorter than size", F(1, { size: String(Number(good.files[1].size) + 1) }), "review: content size"],
+      ["an unknown file member", F(1, { mode: "0755" }), "review: file members"],
+      ["a path in padded base64url", F(2, { path: good.files[2].path + "=" }), "bad base64url"],
+      ["a size with a leading zero", F(2, { size: "0" + good.files[2].size }), "review: size"],
+      ["a path over 4096 bytes", { ...good, unresolved: [{ path: b64url(utf8(big)), why: "dynamic" }] }, "unresolved: bad path"],
+      ["the remote member missing", noRemote, "review: members"],
+      // vocabulary: an inherited property name is not a role or a kind
+      ...["constructor", "__proto__", "toString", "valueOf", "script"].map((role) => [`role ${JSON.stringify(role)}`, F(2, { role }), "review: file field"]),
+      ...["constructor", "__proto__", "toString", "data"].map((kind) => [`kind ${JSON.stringify(kind)}`, F(1, { kind }), "review: file field"]),
+      ["binding outside the list", F(2, { binding: "hash" }), "review: file field"],
+      ["x a number", F(2, { x: 1 }), "review: file field"],
+      // count caps, each with a later element that does not decode: the cap is checked first
+      ["289 file records (at most 288)", { ...good, files: [prog, ...Array.from({ length: 287 }, () => good.files[2]), { ...good.files[2], path: BAD }] }, "review: file count"],
+      ["256 argument files (at most 255)", { ...good, files: [prog, ...names(256, "f").map((n) => rec(site(n), "argument"))], unresolved: [], remote: [] }, "files: over 255 arguments", argvN(names(256, "f"))],
+      ["33 imports (at most 32)", { ...good, files: [prog, good.files[1], ...names(33, "lib/i").map((n) => rec(site(n), "import"))], unresolved: [], remote: [] }, "files: over 32 imports"],
+      ["17 inline indices (at most 16)", { ...good, inline: Array.from({ length: 17 }, (_, i) => i + 1), unresolved: [{ path: BAD, why: "dynamic" }] }, "inline: over 16", argvN(names(17, "c"))],
+      ["65 unresolved entries (at most 64)", { ...good, unresolved: [...names(64, "$V").map((n) => ({ path: b64url(utf8(n)), why: "dynamic" })), { path: BAD, why: "dynamic" }] }, "unresolved: over 64"],
+      ["65 remote entries (at most 64)", { ...good, remote: [...Array.from({ length: 64 }, (_, i) => remoteAt(i + 1)), remoteAt(65, { file: BAD })] }, "remote: over 64"],
+      [
+        "decoded content one byte over 1 MiB in total",
+        F(2, { size: String(bigImport.length), sha256: hex(await sha256(bigImport)), content: b64url(bigImport) }),
+        "review: content over 1 MiB in total",
+      ],
+      // order and repeats
+      ["two argument files out of order", { ...good, files: [prog, rec(site("b.sh"), "argument"), rec(site("a.sh"), "argument")], unresolved: [], remote: [] }, "files: not sorted or duplicate", argvN(["a.sh", "b.sh"])],
+      ["an argument file repeated", { ...good, files: [prog, rec(site("a.sh"), "argument"), rec(site("a.sh"), "argument")], unresolved: [], remote: [] }, "files: not sorted or duplicate", argvN(["a.sh"])],
+      ["two imports out of order", { ...good, files: [prog, good.files[1], rec(site("lib/z.sh"), "import"), rec(site("lib/m.sh"), "import")] }, "files: not sorted or duplicate"],
+      ["unresolved entries out of order", { ...good, unresolved: [{ path: b64url(utf8("$Z")), why: "dynamic" }, { path: b64url(utf8("$A")), why: "dynamic" }] }, "unresolved: not sorted or duplicate"],
+      ["remote entries out of order", { ...good, remote: [remoteAt(5), remoteAt(4)] }, "remote: not sorted or duplicate"],
+      ["a remote entry repeated", { ...good, remote: [remoteAt(4), remoteAt(4)] }, "remote: not sorted or duplicate"],
+      // types
+      ["files not an array", { ...good, files: {} }, "review: files is not an array"],
+      ["an inline index as a string", { ...good, inline: ["1"] }, "inline: index outside 1..argc-1"],
+      ["a remote line of 1.5", { ...good, remote: [remoteAt(1.5)] }, "remote: bad line"],
+      ["a size as a number", F(2, { size: 30 }), "review: size"],
+      ["a sha256 in upper case", F(0, { sha256: good.files[0].sha256.toUpperCase() }), "review: sha256"],
+      ["a path as a number", F(2, { path: 7 }), "bad base64url"],
+      ["a real over 4096 bytes", F(2, { real: b64url(utf8(big)) }), "files: bad real"],
+      ["a remote target as a number", { ...good, remote: [remoteAt(4, { target: 7 })] }, "remote: bad target"],
+      ["an unresolved why as a number", { ...good, unresolved: [{ ...good.unresolved[0], why: 1 }] }, "unresolved: bad why"],
+      ["an unknown member in an unresolved entry", { ...good, unresolved: [{ ...good.unresolved[0], note: "x" }] }, "review: unresolved members"],
+      ["an unknown member in a remote entry", { ...good, remote: [remoteAt(4, { note: "x" })] }, "review: remote members"],
+      // a remote line names a file of the set
+      ["a remote entry in a file outside the set", { ...good, remote: [remoteAt(4, { file: b64url(utf8("/nowhere/else.sh")) })] }, "remote: file not in the set"],
+    ];
+    for (const [name, review, want, caseBind = bind] of malformed) {
+      const r = JSON.parse(JSON.stringify(review));
+      let reason = null;
+      try {
+        await v2.readReview(r, caseBind);
+      } catch (e) {
+        reason = e.message;
+      }
+      check(`script-digest-v2 malformed ${name}: refused with "${want}" (got ${JSON.stringify(reason)})`, reason === want);
+      malformedOut.push({ name, ...caseBind, review: r, refused: true, reasonForHumans: reason });
+    }
+  }
+  return {
+    ...header(
+      "PROTOCOL.md §10.3 (script provider version 2, revision 3)",
+      "Version 2 of the script provider. Inputs as pp found them: argc, the program, the argument files in argv order (possibly repeated), the followed import files (any order, possibly repeated), the inline argv indices, the unresolved list and the remote list. Each file carries v1's fields (pathHex normative, realHex, size, executable; read is v1's kind: file or unreadable; contentHex where pp read it) and kind: text or binary. The set is the program (role 0x00), then the argument files unique by path bytes without the program's path, sorted by path bytes (role 0x01), then the imports unique by path bytes without any earlier path, sorted by path bytes (role 0x02); at most 255 argument files and 32 imports. Each record is LP(path) ‖ LP(real) ‖ role ‖ x ‖ U64(size) ‖ k ‖ tag [‖ LP(SHA-256)], x and tag as v1, k = 0x01 text, 0x00 binary. Inline indices ascending, unique, each at least 1 and below argc, at most 16. unresolved: { path bytes, why } sorted by path bytes then why, unique, why one of the listed values, at most 64. remote: { file bytes, line, kind, target } sorted by file bytes, line, kind, target (byte order), unique, kind one of the listed values, target clean ASCII of 1 to 512 characters, at most 64. Paths at most 4096 bytes. digestInput = SHA-256(LP(domain) ‖ U32(n) ‖ records ‖ U32(i) ‖ U32(index)… ‖ U32(u) ‖ (LP(path) ‖ LP(why))… ‖ U32(r) ‖ (LP(file) ‖ U32(line) ‖ LP(kind) ‖ LP(target))…). The fact is v1's, counted over the whole set. classify: kind from content: an ELF, Mach-O or fat Mach-O magic is binary; else a #! start is text; else a NUL byte in the first 8192 bytes is binary; else text. refusals: as v1, the program not bound by content. Every remote entry's file is the path of a record of the set. malformed: review members (the approvals body, wire/approvals-v3.json) that the server refuses as invalid_request before comparing digestInput, each a change to the wire scenario's member (some with their own argv), with the binding's cwd, program and argv. The reader checks the four list counts (files 1 to 288, inline 16, unresolved 64, remote 64) before it decodes any element, and the running content total before it decodes a content; a role, kind or binding is one of the listed strings (an own value, never an inherited property name). reasonForHumans gives the reference reader's reason.",
+      { domain: v2.SCRIPT_V2_DOMAIN, why: v2.UNRESOLVED_WHY, remoteKinds: v2.REMOTE_KINDS, roles: ["program", "argument", "import"] },
+    ),
+    cases: out,
+    classify: classify.map(([name, bytes, kind]) => ({ name, contentHex: hex(bytes), kind })),
+    refusals: refusedOut,
+    malformed: malformedOut,
+  };
+}
+
+// ---------------------------------------------------------------- the revision 3 scenario (request-digest.json, wire/approvals-v3.json)
+
+const V3_INTENT = "Deploys the site build to staging";
+
+/** A binding with no /Users path: bash deploy.sh staging, git and script (v2) providers, one variable, the intent. */
+async function v3Scenario(keys, rcpt, tweak = (x) => x) {
+  const { cwd, argv, input } = v3ScriptInput();
+  const c = v2.canonicalV2(tweak(input));
+  const o = await v2.scriptOutcomeV2(c);
+  const git = await gitScenario();
+  const binding = {
+    deviceId: keys[0].deviceId,
+    recipientKey: rcpt.pk,
+    cwd,
+    program: "/usr/bin/bash",
+    argv,
+    env: [{ name: "DEPLOY_TOKEN", ref: "site-deploy", field: "credential" }],
+    passEnv: [],
+    context: [git, { name: "script", status: "collected", digestInput: o.digestInput, facts: o.facts }],
+    intent: V3_INTENT,
+  };
+  return { binding, canonical: c, outcome: o, review: await v2.reviewMember(c) };
 }
 
 // ---------------------------------------------------------------- signature.json
@@ -1870,7 +2543,7 @@ async function approvalRefCases() {
 
 // ---------------------------------------------------------------- wire/*.json
 
-async function wireFiles(keys, rcpt, main, displayMain, release) {
+async function wireFiles(keys, rcpt, main, displayMain, release, signing, v3) {
   const k1 = keys[0];
   let counter = 0;
   async function signed(path, body, key = k1) {
@@ -1925,7 +2598,15 @@ async function wireFiles(keys, rcpt, main, displayMain, release) {
     "hello",
     "Unsigned (PROTOCOL.md §13.2). Versions and features only.",
     { method: "POST", url: `https://${AUTHORITY}${BASE_PATH}hello`, headers: { "content-type": "application/json" }, body: helloBody, bodyText: helloText },
-    [resp("ok", 200, { contract: 1, minContract: 1, features: ["pp-v1"] })],
+    [
+      resp("ok", 200, { contract: 3, minContract: 1, features: ["pp-v1"] }),
+      resp(
+        "a server before revision 3: pp run needs contract 3 or later for its intent",
+        200,
+        { contract: 2, minContract: 1, features: ["pp-v1"] },
+        { exit: 69, rule: "§13.2 pp run sends an intent only to a server whose contract is 3 or later" },
+      ),
+    ],
   );
 
   // Enrolment: signed by the new key itself (test key 3 plays the new device).
@@ -2086,6 +2767,141 @@ async function wireFiles(keys, rcpt, main, displayMain, release) {
       neg("another device's approval", await signed(BASE_PATH + "release", releaseBody, k2), "§13.1 ownership", 200, { ok: false, code: "not_found" }, approvedState),
     ],
   );
+  // ---- the two sign targets (PROTOCOL.md §13.10, §13.11)
+  const direct = signing.scenarios.find((c) => c.name === "login, direct");
+  const resign = async (sign, key = k1) => ({ sign, requestDigest: hex(await sha256(ssh.signRequestBytes(key.deviceId, sign))) });
+  const lastForwarding = structuredClone(direct.sign);
+  lastForwarding.login.binds[0].forwarding = true;
+  const rsa = { ...structuredClone(direct.sign), algorithm: "rsa-sha2-256" };
+  const signPending = { status: "pending", approvalId: APPROVAL_ID, action: `Sign an SSH login to ${direct.expect.destination} on build-box`, expiresAt, tier: 2, url: `https://${AUTHORITY}/a/${APPROVAL_ID}`, notified: 1 };
+  files["wire/approvals-sign.json"] = file(
+    "approvals/sign",
+    "Create a signing approval for the direct login of sign-request.json (test-key-1). The server reads sign strictly (invalid_request; bad_data for a bind count outside 1..8), recomputes requestDigest with the keyid as deviceId (digest_mismatch), runs the checks (algorithm_not_allowed, bad_data), then applies policy. The pending action is the contract's buildSignDisplay action for device build-box.",
+    await signed(BASE_PATH + "approvals/sign", { sign: direct.sign, requestDigest: direct.requestDigest }),
+    [
+      resp("pending", 200, signPending),
+      resp("not_enrolled", 200, { status: "not_enrolled", enrolUrl: `https://${AUTHORITY}/enrol` }),
+      resp("cooling_down", 200, { status: "cooling_down", retryAfterSeconds: 30 }),
+      resp("rate_limited", 200, { status: "rate_limited", retryAfterSeconds: 60 }),
+      resp("session_locked", 200, { status: "session_locked", retryAfterSeconds: 300 }),
+      ...["invalid_request", "policy", "digest_mismatch", "bad_data", "algorithm_not_allowed"].map((code) => resp(`refused: ${code}`, 200, { status: "refused", code })),
+      resp("hostile: refused with a sign route code (key_mismatch)", 200, { status: "refused", code: "key_mismatch" }, clientRefuses("§13.10 refusal codes")),
+      resp("hostile: action of 161 units", 200, { ...signPending, action: "x".repeat(161) }, clientRefuses("§13.5 action is a string of at most 160 units")),
+    ],
+    [
+      neg("requestDigest does not match the sign request", await signed(BASE_PATH + "approvals/sign", { sign: direct.sign, requestDigest: "0".repeat(64) }), "§13.10 recompute", 200, { status: "refused", code: "digest_mismatch" }),
+      neg("signed by another device (requestDigest binds the keyid)", await signed(BASE_PATH + "approvals/sign", { sign: direct.sign, requestDigest: direct.requestDigest }, k2), "§13.10 recompute with the keyid", 200, { status: "refused", code: "digest_mismatch" }),
+      neg("an unknown member in sign", await signed(BASE_PATH + "approvals/sign", { sign: { ...direct.sign, host: "example.invalid" }, requestDigest: direct.requestDigest }), "§6.4 strict reader", 200, { status: "refused", code: "invalid_request" }),
+      neg("no binds (D5)", await signed(BASE_PATH + "approvals/sign", { sign: { ...direct.sign, login: { binds: [] } }, requestDigest: direct.requestDigest }), "§6.4 binds 1..8", 200, { status: "refused", code: "bad_data" }),
+      neg("the last bind is marked forwarding", await signed(BASE_PATH + "approvals/sign", await resign(lastForwarding)), "§6.4 login checks", 200, { status: "refused", code: "bad_data" }),
+      neg("an algorithm outside the contract list", await signed(BASE_PATH + "approvals/sign", await resign(rsa)), "§6.4 algorithm", 200, { status: "refused", code: "algorithm_not_allowed" }),
+    ],
+  );
+  const user = signing.user;
+  const sigBlob = await user.sign(fromB64url(direct.sign.data));
+  const signBody = { approvalId: APPROVAL_ID, requestDigest: direct.requestDigest, sign: direct.sign };
+  const signApproved = `${APPROVAL_ID} approved for test-key-1 (the direct login), grant not redeemed`;
+  const otherSign = structuredClone(direct.sign);
+  otherSign.entryRef = "other-key";
+  files["wire/sign.json"] = file(
+    "sign",
+    "Signs with the vault entry's key under a once signing grant and returns only the SSH signature blob (string algorithm ‖ string signature). The ok response is the Ed25519 signature of the direct login's data by the user test key of sign-request.json (deterministic). pp checks only the blob's algorithm and length (plan SB24).",
+    await signed(BASE_PATH + "sign", signBody),
+    [
+      resp("ok", 200, { ok: true, signature: b64url(sigBlob) }),
+      resp("hostile: ok, the blob names another algorithm", 200, { ok: true, signature: b64url(concat(ssh.str("ssh-mldsa44-ed25519"), ssh.str(sigBlob.subarray(4 + 11 + 4)))) }, clientRefuses("§13.11 signature algorithm and length")),
+      resp("hostile: ok, a 63-byte Ed25519 signature", 200, { ok: true, signature: b64url(concat(ssh.str("ssh-ed25519"), ssh.str(sigBlob.subarray(4 + 11 + 4, 4 + 11 + 4 + 63)))) }, clientRefuses("§13.11 signature algorithm and length")),
+      ...["no_grant", "not_found", "entry_inactive", "too_short", "policy", "algorithm_not_allowed", "key_mismatch", "bad_data", "not_signing_key"].map((code) => resp(code, 200, { ok: false, code })),
+      resp("unavailable (grant not redeemed; retry after retryAfterSeconds may succeed)", 200, { ok: false, code: "unavailable", retryAfterSeconds: 10 }),
+    ],
+    [
+      neg("requestDigest differs from the approval's", await signed(BASE_PATH + "sign", { ...signBody, requestDigest: "0".repeat(64) }), "§13.11", 200, { ok: false, code: "no_grant" }, signApproved),
+      neg("sign differs from the approved request (its own digest)", await signed(BASE_PATH + "sign", { approvalId: APPROVAL_ID, ...(await resign(otherSign)) }), "§13.11", 200, { ok: false, code: "no_grant" }, signApproved),
+      neg("approval not (yet) approved", await signed(BASE_PATH + "sign", signBody), "§13.11", 200, { ok: false, code: "no_grant" }, `${APPROVAL_ID} pending`),
+      neg("another device's approval", await signed(BASE_PATH + "sign", signBody, k2), "§13.1 ownership", 200, { ok: false, code: "not_found" }, signApproved),
+    ],
+  );
+
+  // ---- revision 3: approvals with an intent and a review member (signed after every older file, so their nonces keep their values)
+  {
+    const b = v3.binding;
+    const requestDigest = await pp.requestDigestHex(b);
+    const body = { binding: wireBinding(b), requestDigest, review: v3.review };
+    const display = await pp.displayVector(b, { name: "build-box", assurance: "software" });
+    const pending = { status: "pending", approvalId: APPROVAL_ID, action: display.action, expiresAt, tier: 2, url: `https://${AUTHORITY}/a/${APPROVAL_ID}`, notified: 1 };
+    const refused = { status: "refused", code: "invalid_request" };
+    const reSign = async (binding, review) => {
+      const d = await pp.requestDigestHex(binding);
+      return signed(BASE_PATH + "approvals", { binding: wireBinding(binding), requestDigest: d, ...(review !== undefined ? { review } : {}) });
+    };
+    const { intent: _drop, ...noIntent } = b;
+    const textFile = v3.review.files.findIndex((f) => f.content !== undefined);
+    const withFile = (i, patch) => ({ ...v3.review, files: v3.review.files.map((f, j) => (j === i ? { ...f, ...patch } : f)) });
+    const elf = concat(Uint8Array.of(0x7f, 0x45, 0x4c, 0x46), utf8(" stand-in\n"));
+    // A modified client reports an ELF argument file as text and sends it: everything recomputes but the classification.
+    const lying = await v3Scenario(keys, rcpt, (x) => ({ ...x, args: [{ ...x.args[0], content: elf, size: BigInt(elf.length), ckind: "text" }] }));
+    const contentOf = (i) => fromB64url(v3.review.files[i].content);
+    const altered = contentOf(textFile).slice();
+    altered[altered.length - 2] ^= 0x01;
+    files["wire/approvals-v3.json"] = file(
+      "approvals",
+      "Protocol revision 3: create an approval with the stated intent (binding.intent, after context) and the review member, for request-digest.json's case \"git and script providers, with intent\" (bash deploy.sh staging, one followed import, one unresolved source, one remote fetch; script-digest-v2.json's case \"the revision 3 wire scenario\"). The body is { binding, requestDigest, review } in that order; bodyText is the exact text. review.files repeats the script provider's version 2 records (path and real base64url of the raw bytes, role, size as a decimal string, x, kind, binding, sha256 when bound by content, content as base64url for text files bound by content while the running total of decoded content stays at most 1048576 bytes); the server rebuilds the script entry's digestInput from them, checks every content against its sha256 and size and classifies it, and requires the program record to be binding.program and every argument record to be an argv path. The Display and action are those of the same binding without intent.",
+      await signed(BASE_PATH + "approvals", body),
+      [resp("pending", 200, pending)],
+      [
+        neg("review without binding.intent", await reSign(noIntent, v3.review), "§13.5 review and intent together", 200, refused),
+        neg("binding.intent without review", await reSign(b, undefined), "§13.5 review and intent together", 200, refused),
+        neg("a content that does not hash to its sha256", await reSign(b, withFile(textFile, { content: b64url(altered) })), "§13.5 review content", 200, refused),
+        neg("a record changed (role), so digestInput does not recompute", await reSign(b, withFile(textFile, { role: "import" })), "§13.5 review recompute", 200, refused),
+        neg("a text record whose content classifies as binary (a modified client; the binding and digestInput agree with it)", await reSign(lying.binding, lying.review), "§13.5 review classification", 200, refused),
+      ],
+    );
+    const f = files["wire/approvals-v3.json"];
+    let parsed = null;
+    try {
+      parsed = JSON.parse(f.request.bodyText);
+    } catch {}
+    check("wire approvals-v3: the body parses, members binding, requestDigest, review in that order", parsed !== null && JSON.stringify(Object.keys(parsed)) === JSON.stringify(["binding", "requestDigest", "review"]));
+    check("wire approvals-v3: the binding has intent", parsed?.binding?.intent === V3_INTENT);
+    const wb3 = parsed ? bindingFromWire(parsed.binding) : null;
+    check("wire approvals-v3: requestDigest recomputes from the binding", wb3 !== null && (await pp.requestDigestHex(wb3)) === parsed.requestDigest);
+    const script = wb3?.context.find((c) => c.name === "script");
+    let recomputed = null;
+    try {
+      recomputed = await v2.readReview(parsed.review, { cwd: wb3.cwd, program: wb3.program, argv: wb3.argv });
+    } catch {}
+    check("wire approvals-v3: review recomputes to the binding's script digestInput", recomputed !== null && script !== undefined && hex(recomputed.digestInput) === hex(script.digestInput));
+    let contentOk = true;
+    for (const r of parsed?.review?.files ?? []) {
+      if (r.content === undefined) continue;
+      const c = fromB64url(r.content);
+      contentOk &&= hex(await sha256(c)) === r.sha256 && String(c.length) === r.size && r.kind === "text" && v2.classifyContent(c) === "text";
+    }
+    check("wire approvals-v3: every content hashes to its sha256, has its size and is text", contentOk && (parsed?.review?.files ?? []).some((r) => r.content !== undefined));
+    check("wire approvals-v3: the review has a binary program without content, an argument and an import with content, an unresolved and a remote entry",
+      parsed !== null &&
+      JSON.stringify(parsed.review.files.map((r) => [r.role, r.kind, r.content !== undefined])) === JSON.stringify([["program", "binary", false], ["argument", "text", true], ["import", "text", true]]) &&
+      parsed.review.unresolved.length === 1 && parsed.review.remote.length === 1 && parsed.review.inline.length === 0);
+    const { intent: _x, ...bare } = b;
+    const displayBare = await pp.displayVector(bare, { name: "build-box", assurance: "software" });
+    check("wire approvals-v3: the intent is not in the Display (same displayDigest without it)", displayBare.displayDigest === display.displayDigest);
+    for (const n of f.negativeRequests) {
+      const body = n.request.body;
+      let refusedByReader = false;
+      try {
+        if (body.review === undefined || body.binding.intent === undefined) refusedByReader = true;
+        else {
+          const wbn = bindingFromWire(body.binding);
+          const r = await v2.readReview(body.review, { cwd: wbn.cwd, program: wbn.program, argv: wbn.argv });
+          refusedByReader = hex(r.digestInput) !== hex(wbn.context.find((c) => c.name === "script").digestInput);
+        }
+      } catch {
+        refusedByReader = true;
+      }
+      check(`wire approvals-v3 negative "${n.name}": refused, while its requestDigest recomputes`, refusedByReader && (await pp.requestDigestHex(bindingFromWire(body.binding))) === body.requestDigest);
+    }
+  }
+
   const dupBody = `{"approvalId":"${APPROVAL_ID}","approvalId":"${APPROVAL_ID_2}","waitMs":25000}`;
   files["wire/errors.json"] = {
     ...header("PROTOCOL.md §13.9", "HTTP-level errors, the same on every path; then request targets and bodies refused before any other work."),
@@ -2096,14 +2912,14 @@ async function wireFiles(keys, rcpt, main, displayMain, release) {
       resp("created outside the window", 401, { error: "unauthorized", reason: "stale" }),
       resp("any other verification failure", 401, { error: "unauthorized", reason: "invalid_signature" }),
       resp("revoked device", 403, { error: "revoked" }),
-      resp("unknown path (any target other than the seven of §13, byte for byte)", 404, { error: "not_found" }),
+      resp("unknown path (any target other than the nine of §13, byte for byte)", 404, { error: "not_found" }),
       resp("not POST", 405, { error: "method_not_allowed" }),
-      resp("body over 64 KiB (reading stops at 65 537 bytes whatever Content-Length says)", 413, { error: "too_large" }),
+      resp("body over 64 KiB, or over 1.75 MiB on approvals/sign and sign (reading stops at one more byte whatever Content-Length says)", 413, { error: "too_large" }),
       resp("server-side rate limit before verification", 429, { error: "rate_limited", retryAfterSeconds: 30 }),
       resp("transient", 503, { error: "unavailable", retryAfterSeconds: 10 }),
     ],
     targets: [
-      ...["hello", "enrol", "enrol/status", "approvals", "approvals/get", "approvals/cancel", "release"].map((t) => ({ target: BASE_PATH + t, accepted: true })),
+      ...["hello", "enrol", "enrol/status", "approvals", "approvals/get", "approvals/cancel", "release", "approvals/sign", "sign"].map((t) => ({ target: BASE_PATH + t, accepted: true })),
       { target: "/device/v1//approvals", accepted: false, server: { httpStatus: 404, body: { error: "not_found" } } },
       { target: "/device/v1/%61pprovals", accepted: false, server: { httpStatus: 404, body: { error: "not_found" } } },
       { target: "/device/v1/approvals/", accepted: false, server: { httpStatus: 404, body: { error: "not_found" } } },
@@ -2137,7 +2953,147 @@ async function wireFiles(keys, rcpt, main, displayMain, release) {
     for (const r of f.responses ?? []) if (r.body?.approvalId !== undefined) check(`wire "${r.name}": approvalId grammar matches client verdict`, APPROVAL_ID_RE.test(r.body.approvalId) === !(r.client && r.client.exit === 71 && r.client.rule.includes("approvalId")));
   }
   check("wire: APPROVAL_ID matches the grammar", APPROVAL_ID_RE.test(APPROVAL_ID) && APPROVAL_ID_RE.test(APPROVAL_ID_2));
+  check("wire approvals/sign: requestDigest recomputes with the keyid", hex(await sha256(ssh.signRequestBytes(k1.deviceId, files["wire/approvals-sign.json"].request.body.sign))) === files["wire/approvals-sign.json"].request.body.requestDigest);
+  check("wire sign: the ok signature verifies over the data", await user.verifyRaw(fromB64url(direct.sign.data), sigBlob.subarray(4 + 11 + 4)));
   return files;
+}
+
+// ---------------------------------------------------------------- sign-request.json and ssh-agent.json (PROTOCOL.md §6.4)
+
+// OpenSSH's own composite public key (packages/contract/test/vectors/openssh, BSD, see NOTICE there):
+// only its public half is used, as the key of the hybrid login vector.
+const HYBRID_PUB_LINE = readFileSync(join(HERE, "../../../../packages/contract/test/vectors/openssh/mldsa44-ed25519.pub"), "utf8").trim();
+const HYBRID_BLOB = fromB64(HYBRID_PUB_LINE.split(" ")[1]);
+
+async function sshKeys() {
+  const user = await ssh.ed25519FromSeed(await labelBytes("papers-please pp TEST SSH USER KEY 1 - never use"));
+  const hosts = [];
+  for (let i = 1; i <= 3; i++) hosts.push(await ssh.ed25519FromSeed(await labelBytes(`papers-please pp TEST SSH HOST KEY ${i} - never use`)));
+  const sids = [];
+  for (let i = 1; i <= 3; i++) sids.push(await labelBytes(`papers-please pp TEST SSH session id ${i}`));
+  return { user, hosts, sids };
+}
+
+const GIT_COMMIT_MESSAGE =
+  "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
+  "parent 8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\n" +
+  "author Ada Example <ada@example.invalid> 1765900000 +1100\n" +
+  "committer Ada Example <ada@example.invalid> 1765900000 +1100\n" +
+  "\n" +
+  "Fix the parser\n";
+
+async function bindOf(host, sessionId, forwarding) {
+  const signature = await host.sign(sessionId);
+  check("ssh: host signature verifies", await host.verifyRaw(sessionId, signature.subarray(4 + 11 + 4)));
+  return { hostKey: b64url(host.blob), sessionId: b64url(sessionId), signature: b64url(signature), forwarding };
+}
+
+async function signScenarios(deviceId) {
+  const { user, hosts, sids } = await sshKeys();
+  const scenarios = [];
+  const login = async (name, { entryVersion, publicKey = user.blob, algorithm = "ssh-ed25519", path, user: who }) => {
+    const binds = [];
+    for (let i = 0; i < path.length; i++) binds.push(await bindOf(hosts[path[i]], sids[i], i < path.length - 1));
+    const last = hosts[path[path.length - 1]];
+    const method = path.length > 1 ? "publickey-hostbound-v00@openssh.com" : "publickey";
+    const data = ssh.userauth({ sessionId: sids[path.length - 1], user: who, method, algorithm, keyBlob: publicKey, hostKey: last.blob });
+    const sign = { entryRef: "ssh-key", ...(entryVersion ? { entryVersion } : {}), publicKey: b64url(publicKey), algorithm, purpose: "login", data: b64url(data), login: { binds } };
+    const expect = {
+      keyFingerprint: await ssh.fingerprint(publicKey),
+      user: who,
+      destination: await ssh.fingerprint(last.blob),
+      hops: await Promise.all(path.slice(0, -1).map((h) => ssh.fingerprint(hosts[h].blob))),
+      forwarded: path.length > 1,
+    };
+    scenarios.push({ name, sign, expect });
+  };
+  await login("login, direct", { path: [0], user: "git" });
+  await login("login, forwarded through two hops", { path: [0, 1, 2], user: "deploy", entryVersion: "v2" });
+  await login("login, direct, hybrid key", { path: [1], user: "git", publicKey: HYBRID_BLOB, algorithm: "ssh-mldsa44-ed25519" });
+  const sshsig = async (name, { namespace, hashAlgorithm, message, repo }) => {
+    const data = await ssh.sshsigSignedData(namespace, hashAlgorithm, message);
+    const sign = { entryRef: "ssh-key", publicKey: b64url(user.blob), algorithm: "ssh-ed25519", purpose: "sshsig", data: b64url(data), sshsig: { message: b64url(message), ...(repo ? { repo } : {}) } };
+    scenarios.push({ name, sign, expect: { keyFingerprint: await ssh.fingerprint(user.blob), namespace, hashAlgorithm, messageDigest: hex(await sha256(message)) } });
+  };
+  await sshsig("git commit with repo", {
+    namespace: "git",
+    hashAlgorithm: "sha512",
+    message: utf8(GIT_COMMIT_MESSAGE),
+    repo: { root: "/home/ada/src/papers-please", origin: "git@example.invalid:papers-please.git" },
+  });
+  await sshsig("sshsig without repo", { namespace: "file", hashAlgorithm: "sha256", message: utf8("papers-please test message\n") });
+  // hash-only (SB28a): the agent socket's SSHSIG, no message and no repo; a forwarded one carries the connection's binds,
+  // every one forwarding. The expected hash is computed here from the message the request leaves out.
+  const hashOnly = async (name, { namespace, hashAlgorithm, message, path = [] }) => {
+    const data = await ssh.sshsigSignedData(namespace, hashAlgorithm, message);
+    const binds = [];
+    for (let i = 0; i < path.length; i++) binds.push(await bindOf(hosts[path[i]], sids[i], true));
+    const sign = { entryRef: "ssh-key", publicKey: b64url(user.blob), algorithm: "ssh-ed25519", purpose: "sshsig", data: b64url(data), sshsig: binds.length > 0 ? { binds } : {} };
+    const hash = hex(new Uint8Array(await crypto.subtle.digest(hashAlgorithm === "sha256" ? "SHA-256" : "SHA-512", message)));
+    check("ssh: hash-only data carries the message's hash", hex(data).endsWith(hash));
+    const hops = await Promise.all(path.map((h) => ssh.fingerprint(hosts[h].blob)));
+    scenarios.push({ name, sign, expect: { keyFingerprint: await ssh.fingerprint(user.blob), hashOnly: true, namespace, hashAlgorithm, hash, hops, forwarded: path.length > 0, forwardedFact: path.length > 0 ? `yes, through ${path.length} hops` : "no session bind (local, or forwarded by a client that does not bind)" } });
+  };
+  await hashOnly("sshsig hash-only, direct", { namespace: "file", hashAlgorithm: "sha512", message: utf8("papers-please test message\n") });
+  await hashOnly("sshsig hash-only, forwarded through two hops", { namespace: "git", hashAlgorithm: "sha512", message: utf8(GIT_COMMIT_MESSAGE), path: [0, 1] });
+  for (const sc of scenarios) {
+    const bytes = ssh.signRequestBytes(deviceId, sc.sign);
+    sc.canonicalHex = hex(bytes);
+    sc.requestDigest = hex(await sha256(bytes));
+  }
+  return { scenarios, user, hosts, sids };
+}
+
+async function signRequestFile(deviceId, s) {
+  return header("PROTOCOL.md §6.4", "The sign request of approvals/sign and sign (plan SB7-SB11, SB28a): each case is a valid request (the hash-only sshsig cases carry no message, and their expect.hash is the full hash the SSHSIG blob carries) read by the strict reader, its canonical bytes and requestDigest for deviceId, and the facts the checks derive. Keys: Ed25519 from fixed seeds (never use), and OpenSSH's published composite test key (public half only).", {
+    deviceId,
+    cases: s.scenarios.map((c) => ({ name: c.name, sign: c.sign, canonicalHex: c.canonicalHex, requestDigest: c.requestDigest, expect: c.expect })),
+  });
+}
+
+async function sshAgentFile(s) {
+  const { user, hosts, sids, scenarios } = s;
+  const direct = scenarios.find((c) => c.name === "login, direct");
+  const fwd = scenarios.find((c) => c.name === "login, forwarded through two hops");
+  const nonGit = scenarios.find((c) => c.name === "sshsig without repo");
+  const directData = fromB64url(direct.sign.data);
+  const signature = await user.sign(directData);
+  check("ssh-agent: the sign response verifies", await user.verifyRaw(directData, signature.subarray(4 + 11 + 4)));
+  const m = (name, direction, bytes, fields) => ({ name, direction, hex: hex(bytes), fields });
+  const bindFields = (b) => ({ hostKey: b.hostKey, sessionId: b.sessionId, signature: b.signature, forwarding: b.forwarding });
+  const bindMsg = (b) => ssh.sessionBindMessage({ hostKey: fromB64url(b.hostKey), sessionId: fromB64url(b.sessionId), signature: fromB64url(b.signature), forwarding: b.forwarding });
+  const messages = [
+    m("request identities", "client to agent", ssh.frame(ssh.AGENT.REQUEST_IDENTITIES), {}),
+    m("identities answer: the Ed25519 key and the hybrid key", "agent to client", ssh.frame(ssh.AGENT.IDENTITIES_ANSWER, u32(2), ssh.str(user.blob), ssh.str("ssh-key"), ssh.str(HYBRID_BLOB), ssh.str("hybrid-key")), {
+      keys: [
+        { publicKey: b64url(user.blob), comment: "ssh-key" },
+        { publicKey: b64url(HYBRID_BLOB), comment: "hybrid-key" },
+      ],
+    }),
+    m("session-bind, direct (not forwarding)", "client to agent", bindMsg(direct.sign.login.binds[0]), bindFields(direct.sign.login.binds[0])),
+    m("session-bind, a forwarding hop", "client to agent", bindMsg(fwd.sign.login.binds[0]), bindFields(fwd.sign.login.binds[0])),
+    m("sign request, login (data is the userauth request)", "client to agent", ssh.frame(ssh.AGENT.SIGN_REQUEST, ssh.str(user.blob), ssh.str(directData), u32(0)), { publicKey: b64url(user.blob), data: direct.sign.data, flags: 0 }),
+    m("sign response", "agent to client", ssh.frame(ssh.AGENT.SIGN_RESPONSE, ssh.str(signature)), { signature: b64url(signature) }),
+    m("sign request, SSHSIG (data is the signed-data blob)", "client to agent", ssh.frame(ssh.AGENT.SIGN_REQUEST, ssh.str(user.blob), ssh.str(fromB64url(nonGit.sign.data)), u32(0)), { publicKey: b64url(user.blob), data: nonGit.sign.data, flags: 0 }),
+    m("success", "agent to client", ssh.frame(ssh.AGENT.SUCCESS), {}),
+    m("failure", "agent to client", ssh.frame(ssh.AGENT.FAILURE), {}),
+  ];
+  const hostbound = fromB64url(fwd.sign.data);
+  return header("draft-miller-ssh-agent; OpenSSH PROTOCOL.agent, PROTOCOL.sshsig", "Agent messages (each framed: uint32 length ‖ byte type ‖ contents) and the data a sign request carries, built from the keys and sessions of sign-request.json. The sign response is the Ed25519 signature of the direct login's data by the user test key (deterministic).", {
+    keys: [
+      { name: "user test key (Ed25519, from a fixed seed, never use)", seed: 'SHA-256("papers-please pp TEST SSH USER KEY 1 - never use")', publicKey: b64url(user.blob), pubLine: ssh.pubLine("ssh-ed25519", user.blob, "ssh-key"), fingerprint: await ssh.fingerprint(user.blob) },
+      { name: "OpenSSH's composite test key (public half only)", publicKey: b64url(HYBRID_BLOB), pubLine: HYBRID_PUB_LINE, fingerprint: await ssh.fingerprint(HYBRID_BLOB) },
+      ...(await Promise.all(hosts.map(async (h, i) => ({ name: `host test key ${i + 1} (Ed25519, from a fixed seed, never use)`, publicKey: b64url(h.blob), fingerprint: await ssh.fingerprint(h.blob) })))),
+    ],
+    sessionIds: sids.map((x) => b64url(x)),
+    messages,
+    data: [
+      { name: "userauth, publickey (direct login)", hex: hex(directData), fields: { sessionId: b64url(sids[0]), user: "git", method: "publickey", algorithm: "ssh-ed25519", publicKey: b64url(user.blob) } },
+      { name: "userauth, publickey-hostbound (forwarded login)", hex: hex(hostbound), fields: { sessionId: b64url(sids[2]), user: "deploy", method: "publickey-hostbound-v00@openssh.com", algorithm: "ssh-ed25519", publicKey: b64url(user.blob), hostKey: b64url(hosts[2].blob) } },
+      { name: "SSHSIG signed data", hex: hex(fromB64url(nonGit.sign.data)), fields: { namespace: "file", hashAlgorithm: "sha256", hash: hex(await sha256(fromB64url(nonGit.sign.sshsig.message))) } },
+    ],
+    signatureLengths: { "ssh-ed25519": 64, "ssh-mldsa44-ed25519": 2484 },
+  });
 }
 
 // ---------------------------------------------------------------- build all
@@ -2153,6 +3109,8 @@ async function buildAll() {
   files["device-id.json"] = await deviceIdCases(keys);
   files["git-digest.json"] = await gitDigestCases();
   files["script-digest.json"] = await scriptDigestCases();
+  files["script-digest-v2.json"] = await scriptDigestV2Cases();
+  files["intent.json"] = intentCases();
   files["request-digest.json"] = await requestDigestCases(keys, rcpt);
   files["display.json"] = await displayCases(keys, rcpt);
   files["signature.json"] = await signatureCases(keys);
@@ -2172,6 +3130,9 @@ async function buildAll() {
   files["session-ref.json"] = await sessionRefCases(keys, rcpt);
   files["child-env.json"] = childEnvCases();
   files["approval-ref.json"] = await approvalRefCases();
+  const signing = await signScenarios(keys[0].deviceId);
+  files["sign-request.json"] = await signRequestFile(keys[0].deviceId, signing);
+  files["ssh-agent.json"] = await sshAgentFile(signing);
   Object.assign(
     files,
     await wireFiles(keys, rcpt, main, displayMain, {
@@ -2179,8 +3140,13 @@ async function buildAll() {
       values: release.values,
       server: servers[0],
       serverSignature: files["release-signature.json"].release.serverSignature,
-    }),
+    }, signing, await v3Scenario(keys, rcpt)),
   );
+  // Revision 3 files carry no developer home path (the release redaction lists stay unchanged).
+  for (const name of ["intent.json", "script-digest-v2.json", "wire/approvals-v3.json"]) {
+    check(`${name}: produced`, name in files);
+    check(`${name}: contains no /Users path`, !JSON.stringify(files[name] ?? "").includes("/Users"));
+  }
   const out = {};
   for (const [name, obj] of Object.entries(files)) out[name] = JSON.stringify(obj, null, 2) + "\n";
   return out;

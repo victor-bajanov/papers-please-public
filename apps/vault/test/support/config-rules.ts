@@ -162,8 +162,12 @@ export function consumersEqualProvidersProblems(vaultEnv: Json, approvalsEnv: Js
 // ---------------------------------------------------------------------------
 // Phase 4b: the device release route and its config (plan D2, D20, D28, D45, D48)
 
-/** The one path the vault Worker serves publicly (D2, B9). */
+/** The release path the vault Worker serves publicly (D2, B9). */
 export const DEVICE_RELEASE_PATH = "/device/v1/release";
+/** The sign path, served next to it on the same hosts (ssh-agent plan SB33, D14). */
+export const DEVICE_SIGN_PATH = "/device/v1/sign";
+/** The vault's public paths: exactly these two, on every device host (SB33). */
+export const DEVICE_PATHS = [DEVICE_RELEASE_PATH, DEVICE_SIGN_PATH] as const;
 
 /** Lower-case LDH labels, at least two: the approvals `TENANTS` host rule. */
 const HOSTNAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -179,17 +183,22 @@ function parsedVar(env: Json, name: string): unknown {
   }
 }
 
-/** The host of a route pattern `<host>/device/v1/release`, or null when the pattern is anything else. */
-function deviceRouteHost(pattern: unknown): string | null {
-  if (typeof pattern !== "string" || !pattern.endsWith(DEVICE_RELEASE_PATH)) return null;
-  const host = pattern.slice(0, -DEVICE_RELEASE_PATH.length);
-  return HOSTNAME.test(host) ? host : null;
+/** The host and path of a route pattern `<host>/device/v1/release` or `<host>/device/v1/sign`, or null when the pattern is anything else. */
+function deviceRoute(pattern: unknown): { host: string; path: string } | null {
+  if (typeof pattern !== "string") return null;
+  for (const path of DEVICE_PATHS) {
+    if (!pattern.endsWith(path)) continue;
+    const host = pattern.slice(0, -path.length);
+    return HOSTNAME.test(host) ? { host, path } : null;
+  }
+  return null;
 }
 
 /**
- * The vault's routes (D2, B9; P3 V9 narrowed): `route` is never used; each
+ * The vault's routes (D2, B9; P3 V9 narrowed; SB33): `route` is never used; each
  * `routes` entry is exactly `{ pattern: "<host>/device/v1/release", zone_name }`
- * with `<host>` in the zone `zone_name`, no wildcard, no `custom_domain` (a
+ * or `{ pattern: "<host>/device/v1/sign", zone_name }`, and a host that has one
+ * has the other, with `<host>` in the zone `zone_name`, no wildcard, no `custom_domain` (a
  * custom domain would hand the vault every path of the host) and no
  * `zone_id`; no pattern twice. `workers_dev` and `preview_urls` are false, so
  * the zone route is the only way in from the Internet.
@@ -202,6 +211,7 @@ export function deviceRouteProblems(name: string, env: Json): string[] {
   if (env.routes === undefined) return out.sort();
   if (!Array.isArray(env.routes)) return [...out, `${name}: routes is not an array`].sort();
   const seen = new Set<string>();
+  const pathsByHost = new Map<string, Set<string>>();
   for (const r of env.routes as unknown[]) {
     const at = `${name}: route ${JSON.stringify(r)}`;
     if (!isObject(r)) {
@@ -210,8 +220,10 @@ export function deviceRouteProblems(name: string, env: Json): string[] {
     }
     const extra = Object.keys(r).filter((k) => k !== "pattern" && k !== "zone_name");
     if (extra.length) out.push(`${at} has keys ${extra.sort().join(",")}`);
-    const host = deviceRouteHost(r.pattern);
-    if (host === null) out.push(`${at} is not <host>${DEVICE_RELEASE_PATH}`);
+    const route = deviceRoute(r.pattern);
+    const host = route === null ? null : route.host;
+    if (route === null) out.push(`${at} is not <host>${DEVICE_RELEASE_PATH} or <host>${DEVICE_SIGN_PATH}`);
+    else pathsByHost.set(route.host, (pathsByHost.get(route.host) ?? new Set()).add(route.path));
     if (typeof r.zone_name !== "string" || r.zone_name === "") out.push(`${at} has no zone_name`);
     else if (host !== null && !host.endsWith(`.${r.zone_name}`)) out.push(`${at} host is not in zone ${r.zone_name}`);
     if (typeof r.pattern === "string") {
@@ -219,22 +231,28 @@ export function deviceRouteProblems(name: string, env: Json): string[] {
       seen.add(r.pattern);
     }
   }
+  for (const [host, paths] of pathsByHost) for (const path of DEVICE_PATHS) if (!paths.has(path)) out.push(`${name}: host ${host} has no ${path} route`);
   return out.sort();
 }
 
-/** The hosts of an env's device routes (well-formed patterns only). */
-export function deviceRouteHosts(env: Json): string[] {
-  return ((Array.isArray(env.routes) ? env.routes : []) as Json[]).map((r) => deviceRouteHost(r?.pattern)).filter((h): h is string => h !== null);
+/** The well-formed device routes of an env. */
+function deviceRoutes(env: Json): Array<{ host: string; path: string }> {
+  return ((Array.isArray(env.routes) ? env.routes : []) as Json[]).map((r) => deviceRoute(r?.pattern)).filter((h): h is { host: string; path: string } => h !== null);
 }
 
-/** Every `DEVICE_RELEASE` host has a device route in the same env; else a configured host could never be reached (pp off). */
+/** The hosts of an env's device routes (well-formed patterns only), each once, in route order. */
+export function deviceRouteHosts(env: Json): string[] {
+  return [...new Set(deviceRoutes(env).map((r) => r.host))];
+}
+
+/** Every `DEVICE_RELEASE` host has both device routes (SB33) in the same env; else a configured host could never be reached (pp off). */
 export function deviceReleaseRouteProblems(env: Json): string[] {
   const release = parsedVar(env, "DEVICE_RELEASE");
   if (!isObject(release)) return ["DEVICE_RELEASE does not parse"];
-  const hosts = new Set(deviceRouteHosts(env));
+  const routes = new Set(deviceRoutes(env).map((r) => `${r.host}${r.path}`));
   const out: string[] = [];
   for (const [tenant, e] of Object.entries(release)) {
-    if (!hosts.has(e?.host)) out.push(`DEVICE_RELEASE ${tenant}: host ${String(e?.host)} has no ${DEVICE_RELEASE_PATH} route`);
+    for (const path of DEVICE_PATHS) if (!routes.has(`${String(e?.host)}${path}`)) out.push(`DEVICE_RELEASE ${tenant}: host ${String(e?.host)} has no ${path} route`);
   }
   return out.sort();
 }

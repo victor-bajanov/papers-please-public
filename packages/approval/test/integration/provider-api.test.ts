@@ -4,13 +4,13 @@
  * test is the Q6 gate: if `props` did not reach the entrypoint, P1-13 stops.
  */
 import { describe, expect, it, vi } from "vitest";
-import { APPROVAL_CONTRACT, RELEASE_FEATURE } from "@papers-please/contract";
+import { APPROVAL_CONTRACT, RELEASE_FEATURE, RELEASE_SET_FEATURE } from "@papers-please/contract";
 import { call, callOk } from "./support";
 
 describe("ProviderApi over a real service binding", () => {
   it("a stub caller's props reach ProviderApi: hello() answers through STUB_GMAIL", async () => {
     const hello = await callOk("STUB_GMAIL", "hello");
-    expect(hello).toEqual({ contract: APPROVAL_CONTRACT, minContract: 1, features: [RELEASE_FEATURE] });
+    expect(hello).toEqual({ contract: APPROVAL_CONTRACT, minContract: 1, features: [RELEASE_FEATURE, RELEASE_SET_FEATURE] });
   });
 
   it("props naming an unregistered deployment are refused as registry_mismatch", async () => {

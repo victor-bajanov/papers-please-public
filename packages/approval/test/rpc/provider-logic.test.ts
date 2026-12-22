@@ -3,10 +3,11 @@
  * ProviderApi logic over hand-written ports (§2.4, §3.3, §4.2, §4.3, §4.4;
  * G1, G2, G5, G6; I5–I9, C6, E5, O2; Q9–Q12).
  */
-import { RELEASE_FEATURE } from "@papers-please/contract";
+import { RELEASE_FEATURE, RELEASE_SET_FEATURE } from "@papers-please/contract";
 import { afterEach, describe, expect, it } from "vitest";
 import { PROVIDER_API_METHODS, createProviderApi } from "../../src/rpc/provider-logic";
 import { targetKey } from "../../src/display/target";
+import { ref12 } from "../../src/util/lp";
 import {
   GMAIL,
   HOST,
@@ -59,10 +60,14 @@ async function callEach(api: ReturnType<typeof createProviderApi>): Promise<Reco
 }
 
 describe("createProviderApi: caller identity (G2, G5)", () => {
-  it("hello announces release when VERIFIERS serves the caller's tenant", async () => {
+  it("hello lists release and release-set for a served tenant and nothing otherwise", async () => {
     const w = world();
-    expect(await createProviderApi(GMAIL, w.deps).hello()).toEqual({ contract: 1, minContract: 1, features: [RELEASE_FEATURE] });
+    expect(await createProviderApi(GMAIL, w.deps).hello()).toEqual({ contract: 1, minContract: 1, features: [RELEASE_FEATURE, RELEASE_SET_FEATURE] });
     expect(RELEASE_FEATURE).toBe("release");
+    expect(RELEASE_SET_FEATURE).toBe("release-set");
+    for (const VERIFIERS of ["{}", JSON.stringify({ "vault-beta": { tenants: ["beta"] } })]) {
+      expect(await createProviderApi(GMAIL, world({ env: { VERIFIERS } }).deps).hello(), VERIFIERS).toEqual({ contract: 1, minContract: 1, features: [] });
+    }
   });
 
   it("the returned object has exactly the eight §4.2 methods (E5)", () => {
@@ -664,5 +669,240 @@ describe("requestApproval: the standing input (standing approvals Card E)", () =
     w.tenant.policy.rules = [{ match: {}, tier: 3 }];
     await expect(createProviderApi(GMAIL, w.deps).requestApproval(await request())).rejects.toThrow("papers-please: unsupported_tier");
     expect(w.users.get(USER_ID)!.calls.some((c) => c.method === "createApproval")).toBe(false);
+  });
+});
+
+describe("requestApproval: site release sets (#70 RS8, RS11)", () => {
+  const ENTRIES = [
+    { host: "example.com", ref: "entry-1", version: "3" },
+    { host: "www.example.com", ref: "entry-2" },
+  ];
+
+  /** A valid two-host set on example.com for `GMAIL`. */
+  async function setRequest(o: Parameters<typeof request>[0] = {}): Promise<Record<string, unknown>> {
+    const base = await request({
+      target: { kind: "site", value: "example.com" },
+      display: { headline: "Sign in to example.com", items: ENTRIES.map((e) => e.host), facts: {} },
+      tier: 2,
+      minTier: 2,
+      ...o,
+    });
+    return { ...base, releases: ENTRIES };
+  }
+  const requestSet = (api: ReturnType<typeof createProviderApi>, raw: Record<string, unknown>) =>
+    api.requestApproval(raw as unknown as Parameters<typeof api.requestApproval>[0]);
+
+  it("a set from an unserved tenant is refused with one release_not_served line", async () => {
+    for (const VERIFIERS of ["{}", JSON.stringify({ "vault-beta": { tenants: ["beta"] } })]) {
+      const w = world({ env: { VERIFIERS } });
+      link(w.tenant, "gmail-test", PRINCIPAL);
+      audit = captureAudit();
+      await expect(requestSet(createProviderApi(GMAIL, w.deps), await setRequest())).rejects.toThrow("papers-please: invalid_request");
+      expect(audit.lines).toEqual([
+        {
+          deployment: expect.any(String),
+          event: "approval.refused",
+          code: "invalid_request",
+          refusal: "release_not_served",
+          tenant: "acme",
+          caller: "gmail-test",
+          provider: "gmail",
+          capability: "gmail:gmail.users.messages.delete",
+          sessionRef: expect.stringMatching(/^[0-9a-f]{12}$/),
+          ts: expect.any(String),
+        },
+      ]);
+      // hosts and refs are never logged
+      expect(JSON.stringify(audit.lines)).not.toMatch(/example\.com|entry-/);
+      expect(w.usersAddressed).toEqual([]);
+      expect(w.tenant.calls).toEqual([]);
+      // a reusable set from an unserved tenant is refused the same way, with the same one line (review F2)
+      audit.lines.length = 0;
+      await expect(requestSet(createProviderApi(GMAIL, w.deps), await setRequest({ grant: { maxReuseSeconds: 60 } }))).rejects.toThrow(
+        "papers-please: invalid_request",
+      );
+      expect(audit.lines).toEqual([expect.objectContaining({ event: "approval.refused", code: "invalid_request", refusal: "release_not_served" })]);
+      expect(audit.lines).toHaveLength(1);
+      expect(w.usersAddressed).toEqual([]);
+      expect(w.tenant.calls).toEqual([]);
+      audit.restore();
+      audit = undefined;
+    }
+  });
+
+  it("a tier-1 set is refused with release_tier_floor", async () => {
+    const w = world();
+    link(w.tenant, "gmail-test", PRINCIPAL);
+    audit = captureAudit();
+    await expect(requestSet(createProviderApi(GMAIL, w.deps), await setRequest({ tier: 1, minTier: 1 }))).rejects.toThrow("papers-please: invalid_request");
+    expect(audit.lines).toEqual([
+      expect.objectContaining({ event: "approval.refused", code: "invalid_request", refusal: "release_tier_floor", tier: 1, policyVersion: w.tenant.policy.version }),
+    ]);
+    expect(JSON.stringify(audit.lines)).not.toMatch(/example\.com|entry-/);
+    expect(w.usersAddressed).toEqual([]);
+    expect(w.tenant.calls.some((c) => c.method === "createLinkCode")).toBe(false);
+    // a tenant rule lowering a tier-2 set to 1 is refused the same way
+    const lowered = world();
+    link(lowered.tenant, "gmail-test", PRINCIPAL);
+    lowered.tenant.policy.rules = [{ match: { deployment: "gmail-test" }, tier: 1 }];
+    await expect(requestSet(createProviderApi(GMAIL, lowered.deps), await setRequest({ tier: 2, minTier: 1 }))).rejects.toThrow("papers-please: invalid_request");
+    expect(lowered.usersAddressed).toEqual([]);
+  });
+
+  it("a reusable set is refused", async () => {
+    const w = world();
+    link(w.tenant, "gmail-test", PRINCIPAL);
+    await expect(requestSet(createProviderApi(GMAIL, w.deps), await setRequest({ grant: { maxReuseSeconds: 60 } }))).rejects.toThrow("papers-please: invalid_request");
+    expect(w.usersAddressed).toEqual([]);
+    expect(w.tenant.calls).toEqual([]);
+    // the same request asking for one use is served
+    expect((await requestSet(createProviderApi(GMAIL, w.deps), await setRequest({ grant: "once" }))).status).toBe("pending");
+  });
+
+  it("a valid set reaches createApproval with its releases", async () => {
+    const w = world();
+    link(w.tenant, "gmail-test", PRINCIPAL);
+    const raw = await setRequest();
+    const r = await requestSet(createProviderApi(GMAIL, w.deps), raw);
+    expect(r.status).toBe("pending");
+    const create = w.users.get(USER_ID)!.calls.find((c) => c.method === "createApproval")!.args[0] as { request: Record<string, unknown>; terms: { tier: number } };
+    expect(create.request.releases).toEqual(ENTRIES);
+    expect(create.request.releases).not.toBe(raw.releases);
+    expect(create.request.target).toEqual({ kind: "site", value: "example.com" });
+    expect("release" in create.request).toBe(false);
+    expect(create.terms.tier).toBe(2);
+  });
+
+  it("a set with more entries than the tenant's live-hosts cap is refused at create with one line, before anything is created (CR-PP 1)", async () => {
+    const SIX = ["a.example.com", "b.example.com", "c.example.com", "d.example.com", "example.com", "www.example.com"].map((host, i) => ({ host, ref: `entry-${i + 1}` }));
+    const sixHosts = async (): Promise<Record<string, unknown>> => ({
+      ...(await setRequest({ display: { headline: "Sign in to example.com", items: SIX.map((e) => e.host), facts: {} } })),
+      releases: SIX,
+    });
+    // linked or not: no approval, no link code, no user object addressed
+    for (const linked of [true, false]) {
+      const w = world();
+      if (linked) link(w.tenant, "gmail-test", PRINCIPAL);
+      expect(w.tenant.policy.limits.liveReleasedHostsPerSession).toBe(5);
+      audit = captureAudit();
+      await expect(requestSet(createProviderApi(GMAIL, w.deps), await sixHosts())).rejects.toThrow("papers-please: invalid_request");
+      expect(audit.lines).toEqual([
+        {
+          deployment: expect.any(String),
+          event: "approval.refused",
+          code: "invalid_request",
+          refusal: "release_set_over_cap",
+          tenant: "acme",
+          caller: "gmail-test",
+          provider: "gmail",
+          capability: "gmail:gmail.users.messages.delete",
+          sessionRef: expect.stringMatching(/^[0-9a-f]{12}$/),
+          ...(linked ? { userRef: await ref12(USER_ID) } : {}),
+          ts: expect.any(String),
+        },
+      ]);
+      expect(JSON.stringify(audit.lines)).not.toMatch(/example\.com|entry-/);
+      expect(w.usersAddressed).toEqual([]);
+      expect(w.tenant.calls.map((c) => c.method).sort()).toEqual(["currentPolicy", "resolvePrincipal"]);
+      audit.restore();
+      audit = undefined;
+    }
+    // the cap is the tenant's: at a cap of 1 a set of two is refused, at 2 it is served, at 6 the six-host set is
+    const one = world();
+    link(one.tenant, "gmail-test", PRINCIPAL);
+    one.tenant.policy.limits.liveReleasedHostsPerSession = 1;
+    await expect(requestSet(createProviderApi(GMAIL, one.deps), await setRequest())).rejects.toThrow("papers-please: invalid_request");
+    expect(one.usersAddressed).toEqual([]);
+    one.tenant.policy.limits.liveReleasedHostsPerSession = 2;
+    expect((await requestSet(createProviderApi(GMAIL, one.deps), await setRequest())).status).toBe("pending");
+    one.tenant.policy.limits.liveReleasedHostsPerSession = 6;
+    expect((await requestSet(createProviderApi(GMAIL, one.deps), await sixHosts())).status).toBe("pending");
+    // a damaged cap fails closed: unavailable, nothing addressed
+    const bad = world();
+    link(bad.tenant, "gmail-test", PRINCIPAL);
+    (bad.tenant.policy.limits as unknown as Record<string, unknown>).liveReleasedHostsPerSession = "5";
+    await expect(requestSet(createProviderApi(GMAIL, bad.deps), await setRequest())).rejects.toThrow("papers-please: unavailable");
+    expect(bad.usersAddressed).toEqual([]);
+  });
+
+  it("a malformed set is invalid_request and addresses nothing", async () => {
+    const w = world();
+    link(w.tenant, "gmail-test", PRINCIPAL);
+    const api = createProviderApi(GMAIL, w.deps);
+    // release and releases together, from either side
+    await expect(requestSet(api, { ...(await setRequest()), release: { ref: "entry-1" } })).rejects.toThrow("papers-please: invalid_request");
+    const single = await request({ target: { kind: "host", value: "example.com" }, release: { ref: "entry-1" }, tier: 2, minTier: 2 });
+    await expect(requestSet(api, { ...single, releases: ENTRIES })).rejects.toThrow("papers-please: invalid_request");
+    // hosts on two sites
+    await expect(requestSet(api, { ...(await setRequest()), releases: [ENTRIES[0], { host: "example.org", ref: "entry-2" }] })).rejects.toThrow(
+      "papers-please: invalid_request",
+    );
+    expect(w.usersAddressed).toEqual([]);
+    expect(w.tenant.calls).toEqual([]);
+  });
+});
+
+// Script review card S3 (SR-D11, SR-D12, SR-D25): the review section reaches the user object, and the intent requirement.
+describe("requestApproval: the review section and review.requireIntent.provider (script review S3)", () => {
+  const CAP = "gmail:gmail.users.messages.delete";
+  const RV = (o: Record<string, unknown> = {}) => ({
+    enabled: true,
+    standingGate: true,
+    requireIntent: { provider: false },
+    providerCapabilities: [CAP],
+    budget: { perDevicePerHour: 30, perUserPerHour: 60, inputBytesPerUserPerDay: 33554432 },
+    ...o,
+  });
+  const createOf = (w: ReturnType<typeof world>) => w.users.get(USER_ID)?.calls.find((c) => c.method === "createApproval")?.args[0] as { reviewPolicy?: unknown } | undefined;
+  const noReason = async () => {
+    const r = await request();
+    delete (r as { reason?: string }).reason;
+    return r;
+  };
+
+  it("passes the current review section, re-validated; the defaults when absent; null when it cannot be read", async () => {
+    const w = world();
+    link(w.tenant, "gmail-test", PRINCIPAL);
+    (w.tenant.policy as unknown as { review: unknown }).review = RV();
+    await createProviderApi(GMAIL, w.deps).requestApproval(await request());
+    expect(createOf(w)!.reviewPolicy).toEqual(RV());
+    const d = world();
+    link(d.tenant, "gmail-test", PRINCIPAL);
+    delete (d.tenant.policy as unknown as { review?: unknown }).review;
+    await createProviderApi(GMAIL, d.deps).requestApproval(await request());
+    expect(createOf(d)!.reviewPolicy).toMatchObject({ enabled: false, standingGate: false });
+    const b = world();
+    link(b.tenant, "gmail-test", PRINCIPAL);
+    (b.tenant.policy as unknown as { review: unknown }).review = { ...RV(), enabled: "yes" };
+    expect((await createProviderApi(GMAIL, b.deps).requestApproval(await request())).status).toBe("pending");
+    expect(createOf(b)!.reviewPolicy).toBeNull();
+  });
+
+  it("requireIntent.provider: an in-scope request without a usable reason is invalid_request before the user object is asked; out of scope or with a reason it goes on", async () => {
+    // validateRequest cleans and trims the reason first: blank is absent; a private-use character survives cleaning and fails checkIntent (SR-D30)
+    for (const bad of [await noReason(), await request({ reason: "   " }), await request({ reason: "MARKPUA \uE000 x" })]) {
+      const w = world();
+      link(w.tenant, "gmail-test", PRINCIPAL);
+      (w.tenant.policy as unknown as { review: unknown }).review = RV({ requireIntent: { provider: true } });
+      audit = captureAudit();
+      await expect(createProviderApi(GMAIL, w.deps).requestApproval(bad)).rejects.toThrow("papers-please: invalid_request");
+      expect(createOf(w)).toBeUndefined();
+      expect(audit.lines).toEqual([expect.objectContaining({ event: "approval.refused", code: "invalid_request", capability: CAP })]);
+      expect(JSON.stringify(audit.lines)).not.toContain("MARKPUA");
+      audit.restore();
+      audit = undefined;
+    }
+    const ok = world();
+    link(ok.tenant, "gmail-test", PRINCIPAL);
+    (ok.tenant.policy as unknown as { review: unknown }).review = RV({ requireIntent: { provider: true } });
+    expect((await createProviderApi(GMAIL, ok.deps).requestApproval(await request())).status).toBe("pending");
+    const out = world();
+    link(out.tenant, "gmail-test", PRINCIPAL);
+    (out.tenant.policy as unknown as { review: unknown }).review = RV({ requireIntent: { provider: true }, providerCapabilities: ["xero:*"] });
+    expect((await createProviderApi(GMAIL, out.deps).requestApproval(await noReason())).status).toBe("pending");
+    const off = world();
+    link(off.tenant, "gmail-test", PRINCIPAL);
+    (off.tenant.policy as unknown as { review: unknown }).review = RV();
+    expect((await createProviderApi(GMAIL, off.deps).requestApproval(await noReason())).status).toBe("pending");
   });
 });

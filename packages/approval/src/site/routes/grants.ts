@@ -43,9 +43,10 @@ import type { GrantRow, GrantsRpc } from "../../user/grants";
 import type { DeviceServiceRpc } from "../../user/device-service";
 import type { SubscriptionsRpc } from "../../user/subscriptions";
 import type { StandingRpc } from "../../user/standing";
-import { ceilingsOf } from "../../standing/spec";
+import { ceilingsOf, type StandingCeilings } from "../../standing/spec";
+import { signCeilingsOf } from "../../user/sign-service";
 import { configuredSpecFromForm, type StandingCeremonyRpc } from "../../user/standing-ceremony";
-import { resolveStandingPolicy, type PolicyRpc, type StandingPolicy, type TenantPolicy } from "../../tenant/policy";
+import { resolveSignPolicy, resolveStandingPolicy, type PolicyRpc, type StandingPolicy, type TenantPolicy } from "../../tenant/policy";
 import { isRecord } from "../../util/record";
 import { isId, isToken } from "../../util/ids";
 import { ref12 } from "../../util/lp";
@@ -99,11 +100,26 @@ export async function recordGrantRevoked(
   }
 }
 
-/** The current policy and its `standing` section, or null when either cannot be read (fail closed). */
-async function standingSection(ctx: Pick<Ctx, "tenantDo">): Promise<{ policy: TenantPolicy; section: StandingPolicy } | null> {
+/**
+ * The current policy and its `standing` section, or null when either cannot
+ * be read (fail closed); with SB20's ceilings of a signing row
+ * (`signCeilingsOf`: null when the sign section cannot be read) and whether
+ * signing is on (only then is a signing row offered on the New form).
+ */
+async function standingSection(
+  ctx: Pick<Ctx, "tenantDo">,
+): Promise<{ policy: TenantPolicy; section: StandingPolicy; signCeilings: StandingCeilings | null; signEnabled: boolean } | null> {
   try {
     const policy = await ctx.tenantDo.currentPolicy();
-    return { policy, section: resolveStandingPolicy(policy) };
+    const section = resolveStandingPolicy(policy);
+    const signCeilings = signCeilingsOf(policy);
+    let signEnabled = false;
+    try {
+      signEnabled = signCeilings !== null && resolveSignPolicy(policy).enabled === true;
+    } catch {
+      signEnabled = false;
+    }
+    return { policy, section, signCeilings, signEnabled };
   } catch {
     return null;
   }
@@ -126,7 +142,8 @@ export const grantsPage: SiteHandler<GrantsUser, GrantsTenant> = async (_req, ct
     ctx.user.listGrants(),
     ctx.tenantDo.getUser(ctx.userId),
     issueCsrfFor(ctx, GRANTS_CSRF_PURPOSE),
-    ctx.user.listStanding(ceilings),
+    // a signing row is listed under SB20's ceilings, never the standing section's (null: "policy unavailable")
+    ctx.user.listStanding(ceilings, sec?.signCeilings ?? null),
     ctx.user.listOwnDevices(),
     ctx.user.standingNoticeUndelivered(),
     ctx.user.listSubscriptions(),
@@ -138,6 +155,8 @@ export const grantsPage: SiteHandler<GrantsUser, GrantsTenant> = async (_req, ct
     isAdmin,
     standing: {
       section: sec?.section ?? null,
+      // SB19: the New form's signing kind, only while signing is on, with its rate ceiling
+      sign: sec !== null && sec.signEnabled && sec.signCeilings !== null ? { usesPerHour: sec.signCeilings.usesPerHour } : null,
       rows: standing,
       devices: devices.filter((d) => d.active),
       prefill,
@@ -159,7 +178,8 @@ export const grantsStandingBegin: SiteHandler<GrantsUser, GrantsTenant> = async 
   if (sec === null) return jsonError(503, "unavailable");
   if (sec.section.enabled !== true) return jsonError(409, "standing_disabled");
   const ceilings = ceilingsOf(sec.section);
-  const f = configuredSpecFromForm(g.body.form, { now: ctx.now(), ceilings });
+  // a signing form is parsed under SB20's ceilings, and only while signing is on
+  const f = configuredSpecFromForm(g.body.form, { now: ctx.now(), ceilings, signCeilings: sec.signEnabled ? sec.signCeilings : null });
   if (!f.ok) return jsonResponse(400, { error: "invalid_form", fields: f.problems });
   const r = await ctx.user.beginStandingCreate({ identityRef: await identityRefOf(ctx.identity), rpID: rpOf(ctx).rpID, spec: f.spec, policy: sec.policy });
   if (r.ok) return jsonResponse(200, { nonce: r.nonce, options: r.options });

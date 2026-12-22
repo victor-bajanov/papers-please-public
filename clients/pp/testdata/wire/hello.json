@@ -21,11 +21,26 @@
       "name": "ok",
       "httpStatus": 200,
       "body": {
-        "contract": 1,
+        "contract": 3,
         "minContract": 1,
         "features": [
           "pp-v1"
         ]
+      }
+    },
+    {
+      "name": "a server before revision 3: pp run needs contract 3 or later for its intent",
+      "httpStatus": 200,
+      "body": {
+        "contract": 2,
+        "minContract": 1,
+        "features": [
+          "pp-v1"
+        ]
+      },
+      "client": {
+        "exit": 69,
+        "rule": "§13.2 pp run sends an intent only to a server whose contract is 3 or later"
       }
     }
   ]

@@ -156,6 +156,21 @@ final class AgentServiceTests: XCTestCase {
         }
     }
 
+    func test_sign_signs_approvals_sign_and_sign_and_logs_only_path_and_authority() throws {
+        let paths = ["/device/v1/approvals/sign", "/device/v1/sign"]
+        for path in paths {
+            let store = InMemoryKeyStore(key: P256.Signing.PrivateKey())
+            let log = RecordingSignLog()
+            let point = store.storedPoint!
+            let b = base(for: point, path: path)
+            let reply = service(store, log).sign(base: b)
+            XCTAssertEqual(reply.code, .ok, path)
+            let raw = try XCTUnwrap(reply.data, path)
+            XCTAssertTrue(ECDSA.verify(raw: raw, message: b, publicKey: point), path)
+            XCTAssertEqual(log.events, [.signed(path: path, authority: "approve-test.invalid")], path)
+        }
+    }
+
     func test_eight_concurrent_createKey_calls_create_exactly_one_key() {
         let store = InMemoryKeyStore()
         store.createDelay = 0.02

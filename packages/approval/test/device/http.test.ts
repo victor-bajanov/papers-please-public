@@ -6,7 +6,7 @@
  */
 import { DEVICE_HTTP_ERRORS } from "@papers-please/contract";
 import { describe, expect, it } from "vitest";
-import { deviceJson, hintSeconds, httpError, rateLimited, rfc3339, SIGNATURE_HEADER_MAX, unauthorized, unavailable } from "../../src/device/http";
+import { deviceJson, hintSeconds, waitSeconds, httpError, rateLimited, rfc3339, SIGNATURE_HEADER_MAX, unauthorized, unavailable } from "../../src/device/http";
 
 async function parts(res: Response): Promise<{ status: number; body: unknown; headers: Record<string, string> }> {
   return { status: res.status, body: await res.json(), headers: Object.fromEntries(res.headers) };
@@ -81,6 +81,17 @@ describe("device API answers (PROTOCOL 13.9)", () => {
     expect(hintSeconds(300)).toBe(60);
     expect(hintSeconds(60)).toBe(60);
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, "5", null, undefined, {}]) expect(hintSeconds(bad)).toBeNull();
+  });
+
+  it("waitSeconds gives an integer from 1 to 86400 (a day), or null for anything that is not a finite number", () => {
+    expect(waitSeconds(5)).toBe(5);
+    expect(waitSeconds(0)).toBe(1);
+    expect(waitSeconds(-3)).toBe(1);
+    expect(waitSeconds(154.2)).toBe(155);
+    expect(waitSeconds(600)).toBe(600);
+    expect(waitSeconds(86_400)).toBe(86_400);
+    expect(waitSeconds(200_000)).toBe(86_400);
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, "5", null, undefined, {}]) expect(waitSeconds(bad)).toBeNull();
   });
 
   it("rfc3339 writes milliseconds as an RFC 3339 UTC time, or null for a value that is not a time", () => {

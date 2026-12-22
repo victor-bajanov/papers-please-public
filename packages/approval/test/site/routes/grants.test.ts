@@ -265,6 +265,21 @@ describe("/grants standing approvals (Card G1)", () => {
     expect((await begin(w, providerForm({ standingLabel: "l".repeat(60) }))).status).toBe(200);
   });
 
+  it("the signing rate box is ignored for a device or provider row: an invalid standingSignUsesPerHour is still accepted (re-check 2, R2-2)", async () => {
+    const { w } = await standingWorld({ usesPerHour: 30 });
+    for (const bad of ["999999", "0", "x", "-1", ""]) {
+      const r = await begin(w, providerForm({ standingUsesPerHour: "20", standingSignUsesPerHour: bad }));
+      expect(r.status, bad).toBe(200);
+      const device = configuredSpecFromForm(
+        { standingLabel: "x", standingCallerKind: "device", standingDeviceId: FAKE_DEVICE_ID, standingCwd: "/w", standingProgram: "/bin/p", standingRequestLine: "p", standingEnv: "TOKEN=ref#field", standingLifeDays: "1", standingUsesPerHour: "20", standingSignUsesPerHour: bad },
+        { now: Date.UTC(2099, 0, 1), ceilings: { maxDays: 90, minNotify: "history", usesPerHour: 30 }, signCeilings: { maxDays: 90, minNotify: "history", usesPerHour: 10 } },
+      );
+      if (!device.ok) throw new Error(`${bad}: ${JSON.stringify(device.problems)}`);
+      // the standing box decides the rate
+      expect((device.spec.limits as { usesPerHour: number }).usesPerHour, bad).toBe(20);
+    }
+  });
+
   it("the git-clean box together with a typed git tree condition is refused, never silently dropped (review finding 5)", async () => {
     const f = (o: Record<string, unknown>) =>
       configuredSpecFromForm(
@@ -321,7 +336,7 @@ describe("/grants standing approvals (Card G1)", () => {
       const first = await makeRow(s, configuredRaw(providerMatcher()));
       for (let i = 1; i < 50; i++) {
         s.storage.sql.exec(
-          "INSERT INTO standing SELECT ? AS standingId, kind, callerKind, deviceId, deployment, label, spec, specDigest, createdAt, notAfter, fromApprovalId, credentialRef, policyVersion, uses, lastUsedAt, revokedAt, revokedBy, expiredAt FROM standing WHERE standingId = ?",
+          "INSERT INTO standing SELECT ? AS standingId, kind, callerKind, deviceId, deployment, label, spec, specDigest, createdAt, notAfter, fromApprovalId, credentialRef, policyVersion, uses, lastUsedAt, revokedAt, revokedBy, expiredAt, matcherKind, allowUnusedSecrets FROM standing WHERE standingId = ?",
           `CAP${String(i).padStart(19, "0")}`,
           first.standingId,
         );
@@ -610,5 +625,224 @@ describe("/grants standing approvals need a stored subscription (S16)", () => {
     expect(PROMPT).not.toContain("MARKHOSTILE");
     // otherwise the page is exactly the page with a subscription
     expect(html.replace(PROMPT, "")).toBe(withSub);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #72 SR10: a site release set from the /grants form, and the prefill from a set approval
+
+import { SITE_TARGET_KIND, type SiteReleaseEntry } from "@papers-please/contract";
+
+describe("/grants standing approvals: site release sets (SR10)", () => {
+  const RP_ORIGIN = "https://approve-acme.example.test";
+  const CEIL = { maxDays: 90, minNotify: "history", usesPerHour: 30 } as const;
+
+  async function setWorld() {
+    const w = new AdminWorld();
+    const admin = await w.enrol(ADMIN_ID, "tenant_admin");
+    const alice = await w.enrol(ALICE, "user");
+    const base = structuredClone(DEFAULT_POLICY) as TenantPolicy;
+    await w.tenantDo.setPolicy({ ...base, standing: { ...base.standing, enabled: true, minNotify: "history" } }, admin.userId);
+    return { w, alice };
+  }
+  /** The form admin.js posts: the provider fields with target kind site and the 16 set rows as four arrays. */
+  function setForm(rows: [string, string, string, string][], o: Record<string, unknown> = {}): Record<string, unknown> {
+    const all = [...rows, ...Array.from({ length: 16 - rows.length }, (): [string, string, string, string] => ["", "", "exact", ""])];
+    return {
+      standingLabel: "sign in",
+      standingCallerKind: "provider",
+      standingDeployment: "browser-test",
+      standingPrincipal: "browser:alice",
+      standingCapability: "browser:credentials.release",
+      standingCapabilityMode: "exact",
+      standingTargetKind: SITE_TARGET_KIND,
+      standingTargetValue: "example.com",
+      standingTargetValueMode: "exact",
+      standingReleaseRef: "",
+      standingReleaseRefMode: "exact",
+      standingReleaseVersion: "",
+      standingLifeDays: "7",
+      standingTz: "UTC",
+      standingNotify: "history",
+      standingSetHost: all.map((r) => r[0]),
+      standingSetRef: all.map((r) => r[1]),
+      standingSetRefMode: all.map((r) => r[2]),
+      standingSetVersion: all.map((r) => r[3]),
+      ...o,
+    };
+  }
+  const begin = async (w: AdminWorld, form: Record<string, unknown>) => grantsStandingBegin(await w.post(ALICE, "/standing/begin", "grants", { form }), await w.ctx(ALICE));
+
+  it("POST /standing/begin with a set form stages a spec with releases; GET /grants?from=<set approval> prefills the rows; an invalid set form answers invalid_form with field names only", async () => {
+    const { w, alice } = await setWorld();
+    const b = await begin(w, setForm([["example.com", "ppdevitem00000000000000001", "exact", ""], ["login.example.com", "signin-[0-9]+", "regex", "3"]]));
+    expect(b.status).toBe(200);
+    const { nonce, options } = (await readJson(b)) as { nonce: string; options: { challenge: string } };
+    const staged = await w.inUser(alice.userId, (s) => s.storage.sql.exec<{ spec: string }>("SELECT spec FROM standing_begin WHERE nonce = ?", nonce).one().spec);
+    expect((JSON.parse(staged) as { matcher: { releases: unknown } }).matcher.releases).toEqual([
+      { host: "example.com", ref: { eq: "ppdevitem00000000000000001" } },
+      { host: "login.example.com", ref: { re: "signin-[0-9]+" }, version: "3" },
+    ]);
+    // the passkey step creates exactly what was staged, and /grants lists it as one release set
+    const response = await alice.auth.assert({ challenge: options.challenge, origin: RP_ORIGIN, uv: true });
+    const c = await grantsStandingCreate(await w.post(ALICE, "/standing/create", "grants", { nonce, response, label: "sign in" }), await w.ctx(ALICE));
+    expect(c.status).toBe(200);
+    const rows = await w.user(alice.userId).listStanding(CEIL);
+    expect((rows[0]!.spec as { matcher: { releases: unknown[] } }).matcher.releases).toHaveLength(2);
+    const listed = await (await grantsPage(w.get("/grants"), await w.ctx(ALICE, "/grants"))).text();
+    expect(listed).toContain("<dt>Release set</dt>");
+
+    // the prefill from an approved set approval fills the rows in order
+    const SITE = "example.com";
+    const ENTRIES: SiteReleaseEntry[] = [
+      { host: "example.com", ref: "ppdevitem00000000000000001" },
+      { host: "login.example.com", ref: "ppdevitem00000000000000002", version: "3" },
+    ];
+    const id = await w.inUser(alice.userId, async (s) => {
+      await seedSubscriptions(s, 1);
+      const base = await makeInput({ approver: { ...APPROVER, userId: alice.userId }, targetValue: SITE });
+      const r = await createApproval(s, { ...base, request: { ...base.request, target: { kind: SITE_TARGET_KIND, value: SITE }, display: { headline: `Sign in to ${SITE}`, facts: {}, items: ENTRIES.map((e) => e.host) }, releases: ENTRIES } }, w.deps);
+      if (r.status !== "pending") throw new Error(r.status);
+      s.storage.sql.exec("UPDATE approval SET state = 'approved' WHERE approvalId = ?", r.approvalId);
+      return r.approvalId;
+    });
+    const pre = await grantsPage(w.get(`/grants?from=${id}`), await w.ctx(ALICE, `/grants?from=${id}`));
+    expect(pre.status).toBe(200);
+    const html = await pre.text();
+    expect(html).toContain('id="standingTargetKind" name="standingTargetKind" type="text" autocomplete="off" spellcheck="false" maxlength="1024" value="site"');
+    expect(html).toMatch(/id="standingSetHost-0"[^>]* value="example\.com"/);
+    expect(html).toMatch(/id="standingSetRef-0"[^>]* value="ppdevitem00000000000000001"/);
+    expect(html).toMatch(/id="standingSetHost-1"[^>]* value="login\.example\.com"/);
+    expect(html).toMatch(/id="standingSetRef-1"[^>]* value="ppdevitem00000000000000002"/);
+    expect(html).toMatch(/id="standingSetVersion-1"[^>]* value="3"/);
+    expect(html).not.toMatch(/id="standingSetVersion-0"[^>]* value=/);
+    expect(html).not.toMatch(/id="standingSetHost-2"[^>]* value=/);
+
+    // invalid set forms: field names and fixed codes only, never a value
+    const MARK = "MARKSETFORM";
+    const bad = async (form: Record<string, unknown>) => {
+      const r = await begin(w, form);
+      expect(r.status).toBe(400);
+      const body = await r.text();
+      expect(body).not.toContain(MARK);
+      return JSON.parse(body) as unknown;
+    };
+    expect(await bad(setForm([["example.com", `${MARK}(`, "regex", ""], ["login.example.com", "r", "exact", ""]]))).toEqual({ error: "invalid_form", fields: { standingSetRef: "invalid" } });
+    expect(await bad(setForm([["example.com", "r", "exact", ""], [`sub-${MARK}.example.com`, "", "exact", ""]]))).toEqual({ error: "invalid_form", fields: { standingSetRef: "required" } });
+    expect(await bad(setForm([], { standingSetHost: MARK }))).toEqual({ error: "invalid_form", fields: { standingSetHost: "invalid" } });
+    expect(await bad(setForm([[`${MARK}.example.com`, "r", "exact", ""]], { standingTargetKind: "mailbox" }))).toEqual({ error: "invalid_form", fields: { standingSetHost: "invalid" } });
+    // the common editor mistakes name their field (never sorted, never a value): out of order or repeated, one row only, a bad version
+    const m = MARK.toLowerCase();
+    expect(await bad(setForm([[`${m}.example.com`, "a", "exact", ""], ["example.com", "b", "exact", ""]]))).toEqual({ error: "invalid_form", fields: { standingSetHost: "order" } });
+    expect(await bad(setForm([[`${m}.example.com`, "a", "exact", ""], [`${m}.example.com`, "b", "exact", ""]]))).toEqual({ error: "invalid_form", fields: { standingSetHost: "order" } });
+    expect(await bad(setForm([[`${m}.example.com`, "a", "exact", ""]]))).toEqual({ error: "invalid_form", fields: { standingSetHost: "out_of_range" } });
+    expect(await bad(setForm([["example.com", "a", "exact", ""], ["login.example.com", "b", "exact", `${MARK} 1`]]))).toEqual({ error: "invalid_form", fields: { standingSetVersion: "invalid" } });
+    // rows the form passes but validateSpec refuses (a host on another site): invalid_spec, no value either
+    {
+      const r = await begin(w, setForm([["example.com", "a", "exact", ""], [`${m}.example.org`, "b", "exact", ""]]));
+      expect(r.status).toBe(400);
+      const body = await r.text();
+      expect(body).not.toContain(m);
+      expect(JSON.parse(body)).toEqual({ error: "invalid_spec" });
+    }
+  });
+});
+
+describe("/grants signing standing approvals (plan P10, SB19, SB20)", async () => {
+  const { newDeviceKey, insertDeviceRow } = await import("../../user/standing-fixtures");
+  const { parsePage, select, textOf } = await import("../page-dom");
+  const FP = (c: string) => `SHA256:${c.repeat(42)}A`;
+  const RP = "https://approve-acme.example.test";
+
+  async function signWorld(sign: Partial<TenantPolicy["sign"]> = {}) {
+    const w = new AdminWorld();
+    const admin = await w.enrol(ADMIN_ID, "tenant_admin");
+    const alice = await w.enrol(ALICE, "user");
+    const base = structuredClone(DEFAULT_POLICY) as TenantPolicy;
+    await w.tenantDo.setPolicy(
+      { ...base, standing: { ...base.standing, enabled: true, minNotify: "history", usesPerHour: 30 }, sign: { ...base.sign, enabled: true, usesPerHour: 100, minAssurance: "software", ...sign } },
+      admin.userId,
+    );
+    const key = await newDeviceKey();
+    await w.inUser(alice.userId, (s) => insertDeviceRow(s, key));
+    return { w, alice, deviceId: key.deviceId };
+  }
+  const signForm = (deviceId: string, o: Record<string, unknown>) => ({
+    standingLabel: "ssh to the build hosts",
+    standingCallerKind: "sign",
+    standingSignDeviceId: deviceId,
+    standingSignEntryRef: "ssh-key-ref",
+    standingSignKeyFingerprint: FP("K"),
+    standingLifeDays: "7",
+    standingTz: "UTC",
+    ...o,
+  });
+  const begin = async (w: AdminWorld, form: Record<string, unknown>) => grantsStandingBegin(await w.post(ALICE, "/standing/begin", "grants", { form }), await w.ctx(ALICE));
+  async function create(w: AdminWorld, alice: { auth: { assert(o: unknown): Promise<unknown> } }, form: Record<string, unknown>) {
+    const b = await begin(w, form);
+    expect(b.status, await b.clone().text()).toBe(200);
+    const { nonce, options } = (await readJson(b)) as { nonce: string; options: { challenge: string } };
+    const response = await alice.auth.assert({ challenge: options.challenge, origin: RP, uv: true });
+    const c = await grantsStandingCreate(await w.post(ALICE, "/standing/create", "grants", { nonce, response, label: form.standingLabel }), await w.ctx(ALICE));
+    expect(c.status).toBe(200);
+  }
+
+  it("the New form creates a login row with three destinations and a git row; /grants lists both under the sign ceilings", async () => {
+    const { w, alice, deviceId } = await signWorld();
+    await create(w, alice, signForm(deviceId, { standingSignPurpose: "login", standingSignUser: "git", standingSignDestinations: [FP("C"), FP("A"), FP("B")].join("\n"), standingSignUsesPerHour: "80" }));
+    await create(w, alice, signForm(deviceId, { standingLabel: "sign in the repo", standingSignPurpose: "sshsig", standingSignRepoRoot: "/home/u/repo-root-marker", standingSignRepoOrigin: "git@example.invalid:o/r.git" }));
+    const res = await grantsPage(w.get("/grants"), await w.ctx(ALICE, "/grants"));
+    expect(res.status).toBe(200);
+    const dom = await parsePage(await res.text());
+    const items = select(dom, "#standing ul.list li");
+    expect(items).toHaveLength(2);
+    // both rows may share a creation instant, so they are found by what they sign, not by position
+    const texts = items.map((i) => textOf(i));
+    const login = texts.find((t) => t.includes("SSH logins"))!;
+    for (const fp of [FP("A"), FP("B"), FP("C"), FP("K")]) expect(login).toContain(fp);
+    expect(login).toContain("direct only");
+    // 80 per hour stands: listed under sign.usesPerHour (100), not the standing section's 30
+    expect(login).toContain("at most 80 per hour");
+    expect(login).not.toContain("Policy unavailable");
+    const git = texts.find((t) => t.includes("git commits and tags"))!;
+    expect(git).toContain("repo-root-marker");
+    expect(git).toContain("at most 100 per hour");
+  });
+
+  it("the Signing kind's own rate control carries sign.usesPerHour (D16); the page's untouched defaults create a row at the sign rate even below the standing one (review F1)", async () => {
+    const { w, alice, deviceId } = await signWorld({ usesPerHour: 10 });
+    const dom = await parsePage(await (await grantsPage(w.get("/grants"), await w.ctx(ALICE, "/grants"))).text());
+    const signRate = select(dom, 'fieldset[data-kind="sign"] input[name="standingSignUsesPerHour"]');
+    expect(signRate).toHaveLength(1);
+    expect(signRate[0]!.attrs.get("max")).toBe("10");
+    expect(signRate[0]!.attrs.get("value")).toBe("10");
+    const label = select(dom, 'label[for="standingSignUsesPerHour"]');
+    expect(textOf(label[0]!)).toContain("1 to 10");
+    // admin.js posts every rate box; the standing one (30) is ignored for a signing row
+    const standingRate = select(dom, 'input[name="standingUsesPerHour"]')[0]!.attrs.get("value");
+    expect(standingRate).toBe("30");
+    await create(w, alice, signForm(deviceId, { standingSignPurpose: "login", standingSignUser: "git", standingSignDestinations: FP("A"), standingUsesPerHour: standingRate, standingSignUsesPerHour: "10" }));
+    const listed = textOf(select(await parsePage(await (await grantsPage(w.get("/grants"), await w.ctx(ALICE, "/grants"))).text()), "#standing ul.list li")[0]!);
+    expect(listed).toContain("at most 10 per hour");
+  });
+
+  it("invalid sign forms answer 400 with field names and fixed codes only", async () => {
+    const { w, deviceId } = await signWorld();
+    const r = await begin(w, signForm(deviceId, { standingSignPurpose: "login", standingSignUser: "", standingSignDestinations: "value-marker", standingSignUsesPerHour: "101" }));
+    expect(r.status).toBe(400);
+    const body = await r.text();
+    expect(JSON.parse(body)).toEqual({ error: "invalid_form", fields: { standingSignUser: "required", standingSignDestinations: "invalid", standingSignUsesPerHour: "out_of_range" } });
+    expect(body).not.toContain("value-marker");
+  });
+
+  it("with signing off the Signing kind is not offered on the page and a posted sign form is refused by field name", async () => {
+    const { w, deviceId } = await signWorld({ enabled: false });
+    const html = await (await grantsPage(w.get("/grants"), await w.ctx(ALICE, "/grants"))).text();
+    const dom = await parsePage(html);
+    expect(select(dom, 'input[name="standingCallerKind"][value="sign"]')).toHaveLength(0);
+    expect(select(dom, 'fieldset[data-kind="sign"]')).toHaveLength(0);
+    const r = await begin(w, signForm(deviceId, { standingSignPurpose: "login", standingSignUser: "git", standingSignDestinations: FP("A") }));
+    expect(r.status).toBe(400);
+    expect(await readJson(r)).toEqual({ error: "invalid_form", fields: { standingCallerKind: "invalid" } });
   });
 });

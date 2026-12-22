@@ -34,7 +34,9 @@
  *     refused). After the commit: `publish` and `armStandingAlarm`. The spec
  *     is never taken from the request at create: only the staged one.
  *     A refusal inside the transaction rolls everything back (`rejected`,
- *     no detail).
+ *     no detail). A `fromApprovalId` whose script review is still running,
+ *     or red or dangerous (`reviewBlocksStanding`, SR-D23), is refused the
+ *     same way, and `standingPrefill` gives null for it.
  *
  *   standingPrefill(approvalId)
  *     `/grants?from=<approvalId>` (SA-R11): the form values from a past
@@ -43,14 +45,40 @@
  *     404). A device approval gives its device, the Display's `requestLine`
  *     and the stored entry set; `cwd`, `program` and `passEnv` only while the
  *     stored binding exists. A provider approval gives its deployment,
- *     principal, capability, category, target and release entry. Prefill
+ *     principal, capability, category, target and release entry; a site
+ *     release set approval (#72, SR10) its `site` target and each stored
+ *     set entry as `standingSetHost<i>`, `standingSetRef<i>` and, when it
+ *     has one, `standingSetVersion<i>` (i from 0, in stored order). Prefill
  *     binds nothing: the server validates whatever is posted.
  *
- * `configuredSpecFromForm(form, { now, ceilings })` is the pure, Worker-side
+ * Signing rows (plan P10; SB17, SB19, SB20): a spec whose matcher is
+ * `callerKind: "sign"` is validated, created and listed under SB20's
+ * ceilings (`signCeilingsOf`: `sign.usesPerHour` with the standing
+ * section's `maxDays` and `minNotify`), never the standing rate; it needs
+ * `sign.enabled` (else `invalid_spec` at begin, `rejected` at finish) and
+ * names this user's own active device, checked at begin like a device spec.
+ *
+ * `configuredSpecFromForm(form, { now, ceilings, signCeilings? })` is the pure, Worker-side
  * conversion of the posted `/grants` form into a raw configured spec (each
  * string field exact or regex per its toggle; conditions; the narrowing
  * controls; local times through B2's `localToUtc` with the posted zone,
- * refusing a malformed, out-of-range, gap or repeated time). It reports
+ * refusing a malformed, out-of-range, gap or repeated time). A device form's
+ * no-masking box (`standingNoMasking`, #77) gives `masking: "off"`; the box
+ * on another kind, or a value other than a checkbox's, is `invalid`. A provider
+ * form whose target kind is `site` (SR10) names a site release set in the
+ * editor's repeated fields (`standingSetHost`, `standingSetRef`,
+ * `standingSetRefMode`, `standingSetVersion`, each an array, one item per
+ * row): the non-blank rows become `releases` in posted order, never sorted
+ * (fewer than two rows is `out_of_range`, hosts not in strictly ascending
+ * UTF-8 byte order `order`, both on `standingSetHost`; a version outside
+ * the version grammar `invalid` on `standingSetVersion`), with no single
+ * release and the site exact; a non-blank row under another target kind is
+ * refused. A Signing form (`standingCallerKind` `sign`, only with
+ * `signCeilings`) gives SB17's matcher: device, entry ref, key fingerprint
+ * and purpose; for a login the user, the destination host keys one per line
+ * (a set: sorted and made unique) and the hops one per line in order
+ * (none: direct only); for git the repo root (absolute) and the origin when
+ * given; its rate defaults to and is bounded by `sign.usesPerHour`. It reports
  * per-field problems by field NAME and fixed code only (a regex as
  * `invalid` or `too_complex` through `patternProblem`), never the value.
  * It decides nothing: `beginStandingCreate` validates its output again.
@@ -59,7 +87,7 @@
  * line is the only line this ceremony writes.
  */
 import type { AuthenticationResponseJSON, PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/server";
-import { isDeviceId, PP_DEPLOYMENT } from "@papers-please/contract";
+import { compareUtf8, isDeviceId, isReleaseVersion, PP_DEPLOYMENT, RELEASE_SET_LIMITS, SIGN_LIMITS, SITE_TARGET_KIND } from "@papers-please/contract";
 import { readDeviceBinding } from "../device/binding-state";
 import { isDigestHex } from "../passkeys/challenge";
 import { authenticationOptions } from "../passkeys/webauthn";
@@ -72,6 +100,8 @@ import {
   MIN_INTERVAL_MAX_SECONDS,
   NOT_BEFORE_PAST_SLACK_SECONDS,
   NOTIFY_LEVELS,
+  SIGN_DESTINATIONS_MAX,
+  SIGN_HOPS_MAX,
   specDigest,
   validateSpec,
   WEEKDAYS,
@@ -80,18 +110,20 @@ import {
 } from "../standing/spec";
 import { stagedDigest, stageSpecInTx, takeStagedSpecInTx } from "../standing/staging";
 import { isZoneName, localToUtc } from "../standing/time";
-import { resolveStandingPolicy, type StandingPolicy, type TenantPolicy } from "../tenant/policy";
+import { resolveSignPolicy, resolveStandingPolicy, type StandingPolicy, type TenantPolicy } from "../tenant/policy";
 import { isRefusal, refusal } from "../util/errors";
 import { isId, isToken } from "../util/ids";
 import { ref12 } from "../util/lp";
 import { deviceColumnsOf, effects, publish, rowById, type ServiceDeps } from "./approvals";
 import { commitAssertionInTx, countUsable, usableCredentialIds, verifyUserAssertion, type AssertionRefusal } from "./credentials";
 import { getDevice, isActive } from "./devices";
+import { signCeilingsOf } from "./sign-service";
 import { bindWho } from "./meta";
 import { challengeFor, mint, type NonceBinding } from "./nonces";
 import { armStandingAlarm, createStandingInTx, isLabel, liveCount, MAX_LIVE_STANDING } from "./standing";
 import { listSubscriptions } from "./subscriptions";
 import { ensureUserSchema } from "../storage/migrate";
+import { readReview } from "./review-store";
 import type { UserState } from "./state";
 
 // ---------------------------------------------------------------------------
@@ -184,12 +216,45 @@ export function subscriptionNeeded(state: UserState, spec: StandingSpec, ceiling
   return listSubscriptions(state).length === 0;
 }
 
-/** A device spec's device must be this user's own active device (the store enforces it again at create). */
+/**
+ * A device or signing spec's device must be this user's own active device
+ * (the store enforces it again at create); a provider spec names none.
+ */
 function deviceOk(state: UserState, spec: StandingSpec, now: number): boolean {
   const m = spec.matcher;
-  if (m.callerKind !== "device") return true;
+  if (m.callerKind !== "device" && m.callerKind !== "sign") return true;
   const d = getDevice(state, m.deviceId);
   return d !== null && isActive(d, now);
+}
+
+/** Whether the posted raw spec names a signing matcher (`matcher.callerKind === "sign"`), read without calling an accessor. */
+function rawIsSign(raw: unknown): boolean {
+  if (raw === null || typeof raw !== "object") return false;
+  const d = Object.getOwnPropertyDescriptor(raw, "matcher");
+  const m: unknown = d !== undefined && "value" in d ? d.value : undefined;
+  if (m === null || typeof m !== "object") return false;
+  const k = Object.getOwnPropertyDescriptor(m, "callerKind");
+  return k !== undefined && "value" in k && k.value === "sign";
+}
+
+/**
+ * The ceilings a spec is validated, created and listed under: the standing
+ * section's (`ceilingsOf`), or for a signing spec SB20's (`signCeilingsOf`:
+ * `sign.usesPerHour` with the standing section's `maxDays` and `minNotify`),
+ * never the standing rate. A signing spec needs `sign.enabled`
+ * (`disabled`); a sign section that does not validate is `unavailable`.
+ */
+function ceilingsFor(policy: unknown, section: StandingPolicy, sign: boolean): { ok: true; ceilings: StandingCeilings } | { ok: false; reason: "disabled" | "unavailable" } {
+  if (!sign) return { ok: true, ceilings: ceilingsOf(section) };
+  let enabled: boolean;
+  try {
+    enabled = resolveSignPolicy(policy as TenantPolicy).enabled === true;
+  } catch {
+    return { ok: false, reason: "unavailable" };
+  }
+  if (!enabled) return { ok: false, reason: "disabled" };
+  const ceilings = signCeilingsOf(policy as TenantPolicy);
+  return ceilings === null ? { ok: false, reason: "unavailable" } : { ok: true, ceilings };
 }
 
 // ---------------------------------------------------------------------------
@@ -200,17 +265,23 @@ export async function beginStandingCreate(state: UserState, p: BeginStandingInpu
   const sec = sectionOf(p.policy);
   if (!sec.ok) return { ok: false, reason: sec.reason };
   const now = state.now();
+  const sign = rawIsSign(p.spec);
+  const limits = ceilingsFor(p.policy, sec.section, sign);
+  // a signing spec with signing off is a spec the policy refuses (the route's "standing approvals are off" would mislead)
+  if (!limits.ok) return { ok: false, reason: limits.reason === "disabled" ? "invalid_spec" : "unavailable" };
   let spec: StandingSpec;
   try {
-    spec = validateSpec(p.spec, ceilingsOf(sec.section), now);
+    spec = validateSpec(p.spec, limits.ceilings, now);
   } catch {
     return { ok: false, reason: "invalid_spec" };
   }
+  // the ceilings were chosen from the raw spec: the validated one must be of the same kind (fail closed)
+  if ((spec.matcher.callerKind === "sign") !== sign) return { ok: false, reason: "invalid_spec" };
   if (spec.kind !== "configured" || !deviceOk(state, spec, now)) return { ok: false, reason: "invalid_spec" };
   const allow = usableCredentialIds(state);
   if (allow.length === 0) return { ok: false, reason: "no_passkey" };
   // S16: before any nonce or staging (create checks again in its transaction)
-  if (subscriptionNeeded(state, spec, ceilingsOf(sec.section))) return { ok: false, reason: "no_subscription" };
+  if (subscriptionNeeded(state, spec, limits.ceilings)) return { ok: false, reason: "no_subscription" };
   // SA-R34: at the 50-row cap, refuse before any nonce or staging (create checks again in its transaction)
   ensureUserSchema(state.storage.sql);
   if (liveCount(state.storage.sql, now) >= MAX_LIVE_STANDING) return { ok: false, reason: "too_many" };
@@ -232,6 +303,27 @@ export async function beginStandingCreate(state: UserState, p: BeginStandingInpu
   const c = await challengeFor(state, binding, nonce);
   const options = await authenticationOptions({ rpID: p.rpID, challenge: c.bytes, allowCredentialIds: allow });
   return { ok: true, nonce, options, specDigest: digest };
+}
+
+// ---------------------------------------------------------------------------
+// Script review (SR-D23)
+
+/**
+ * Whether `approvalId`'s review keeps any standing approval from being made
+ * from it: still running, or finished red (`incomplete`, `contradicts`) or
+ * dangerous. No review row: false. A row that cannot be read: true (fail
+ * closed). The page hides the offer for the same states (`review-box.ts`).
+ */
+export function reviewBlocksStanding(sql: SqlStorage, approvalId: string): boolean {
+  try {
+    const r = readReview(sql, approvalId);
+    if (r === null) return false;
+    if (r.state === "reviewing") return true;
+    if (r.state !== "done") return false;
+    return r.dangerous === true || r.accuracy === "incomplete" || r.accuracy === "contradicts";
+  } catch {
+    return true;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -274,13 +366,18 @@ export async function finishStandingCreate(state: UserState, p: FinishStandingIn
         const a = isId(fromApprovalId) ? rowById(sql, fromApprovalId) : null;
         // SA-R46: the owner's own approval, and only one that was approved; any other state is an unknown id
         if (a === null || a.approverUserId !== state.who.userId || a.state !== "approved") throw refusal("invalid_request");
+        // SR-D23: never from an approval whose review is running, red or dangerous
+        if (reviewBlocksStanding(sql, a.approvalId)) throw refusal("invalid_request");
       }
+      // the CURRENT ceilings of the staged spec's kind: SB20's for a signing spec (signing off since begin: rejected)
+      const c = ceilingsFor(p.policy, sec.section, staged.spec.matcher.callerKind === "sign");
+      if (!c.ok) throw refusal("invalid_request");
       // S16: the subscription may have been removed since begin
-      if (subscriptionNeeded(state, staged.spec, ceilingsOf(sec.section))) throw NO_SUBSCRIPTION;
+      if (subscriptionNeeded(state, staged.spec, c.ceilings)) throw NO_SUBSCRIPTION;
       const r = createStandingInTx(state, fx, {
         spec: staged.spec,
         specDigest: staged.specDigest,
-        ceilings: ceilingsOf(sec.section),
+        ceilings: c.ceilings,
         now,
         credentialRef,
         policyVersion: sec.version,
@@ -326,14 +423,18 @@ export function standingPrefill(state: UserState, approvalId: string): StandingP
     const a = rowById(sql, approvalId);
     // SA-R46: "from a past approval": the owner's own, approved (an auto-approved one included); any other state is the one 404
     if (a === null || a.approverUserId !== state.who.userId || a.state !== "approved") return null;
+    // SR-D23: nothing is prefilled from an approval whose review is running, red or dangerous (the same 404)
+    if (reviewBlocksStanding(sql, approvalId)) return null;
     const cols = deviceColumnsOf(sql, approvalId);
     if (cols !== null) {
       const out: StandingPrefill = { standingCallerKind: "device", standingDeviceId: cols.deviceId, standingEnv: envLines(cols.entries) };
       const requestLine = (a.display as { requestLine?: unknown }).requestLine;
       if (typeof requestLine === "string") out.standingRequestLine = requestLine;
-      const binding = readDeviceBinding(sql, approvalId) as { cwd?: unknown; program?: unknown; passEnv?: unknown } | null;
+      const binding = readDeviceBinding(sql, approvalId) as { cwd?: unknown; program?: unknown; passEnv?: unknown; masking?: unknown } | null;
       if (binding !== null && typeof binding === "object") {
         if (typeof binding.cwd === "string") out.standingCwd = binding.cwd;
+        // #77 NM9: only the one unmasked value checks the box, and only when the stored column (what the page showed) agrees
+        if (Object.hasOwn(binding, "masking") && binding.masking === "off" && cols.masking === "off") out.standingNoMasking = "on";
         if (typeof binding.program === "string") out.standingProgram = binding.program;
         if (Array.isArray(binding.passEnv) && binding.passEnv.every((x) => typeof x === "string")) out.standingPassEnv = (binding.passEnv as string[]).join(" ");
       }
@@ -349,6 +450,14 @@ export function standingPrefill(state: UserState, approvalId: string): StandingP
       standingTargetValue: a.targetValue,
     };
     if (typeof a.category === "string") out.standingCategory = a.category;
+    // SR10: a set's entries as numbered string keys, in stored order (the page cleans each with `pre`)
+    if (a.siteEntries !== undefined) {
+      a.siteEntries.forEach((e, i) => {
+        out[`standingSetHost${i}`] = e.host;
+        out[`standingSetRef${i}`] = e.ref;
+        if (typeof e.version === "string") out[`standingSetVersion${i}`] = e.version;
+      });
+    }
     if (a.releaseEntry !== undefined) {
       out.standingReleaseRef = a.releaseEntry.ref;
       if (typeof a.releaseEntry.version === "string") out.standingReleaseVersion = a.releaseEntry.version;
@@ -364,7 +473,7 @@ export function standingPrefill(state: UserState, approvalId: string): StandingP
 // The form (Worker side, pure)
 
 /** A field's problem, by fixed code; never the value. */
-export type FormProblem = "required" | "invalid" | "too_complex" | "out_of_range" | "malformed" | "gap" | "repeated" | "zone";
+export type FormProblem = "required" | "invalid" | "too_complex" | "out_of_range" | "malformed" | "gap" | "repeated" | "zone" | "order";
 
 export type FormResult =
   | { ok: true; spec: Record<string, unknown>; label: string }
@@ -382,13 +491,156 @@ function str(form: Record<string, unknown>, k: string): string | null {
   return typeof v === "string" ? v : null;
 }
 
+/** SR10: the set editor's four repeated fields, one item per rendered row (16, `RELEASE_SET_LIMITS.maxEntries`). */
+const SET_HOST = "standingSetHost";
+const SET_REF = "standingSetRef";
+const SET_REF_MODE = "standingSetRefMode";
+const SET_VERSION = "standingSetVersion";
+const SET_FIELDS = [SET_HOST, SET_REF, SET_REF_MODE, SET_VERSION] as const;
+
+interface SetRow {
+  host: string;
+  ref: string;
+  mode: string;
+  version: string;
+  /** The row's first non-empty field of host, ref and version: where a row that may not be there is reported. */
+  firstFilled: string;
+}
+
+/**
+ * The set editor's non-blank rows, in posted order (never sorted), or null
+ * after a problem: each of the four fields absent or an array of strings,
+ * all four of one length, at most 16 (checked before any item is read). A
+ * row with host, ref and version all empty is blank and skipped (its mode
+ * is ignored). Whether the rows are complete is the caller's to check.
+ */
+function setRows(form: Record<string, unknown>, fail: (k: string, p: FormProblem) => undefined): SetRow[] | null {
+  const lists: Record<string, readonly unknown[]> = {};
+  let ok = true;
+  for (const k of SET_FIELDS) {
+    const v = Object.hasOwn(form, k) ? form[k] : undefined;
+    if (v === undefined || v === null) lists[k] = [];
+    else if (!Array.isArray(v)) {
+      fail(k, "invalid");
+      ok = false;
+    } else lists[k] = v;
+  }
+  if (!ok) return null;
+  const n = lists[SET_HOST]!.length;
+  if (n > RELEASE_SET_LIMITS.maxEntries) {
+    fail(SET_HOST, "out_of_range");
+    return null;
+  }
+  for (const k of SET_FIELDS) {
+    const list = lists[k]!;
+    // an absent field counts as all rows empty; a present one must have one item per row
+    if (list.length !== n && !(list.length === 0 && !Object.hasOwn(form, k))) {
+      fail(k, "invalid");
+      ok = false;
+    }
+  }
+  if (!ok) return null;
+  const item = (k: string, i: number): string | null => {
+    const list = lists[k]!;
+    if (list.length === 0) return "";
+    const v: unknown = Object.hasOwn(list, i) ? list[i] : undefined;
+    return typeof v === "string" ? v : null;
+  };
+  const rows: SetRow[] = [];
+  for (let i = 0; i < n; i++) {
+    const read = (k: string): string | null => {
+      const v = item(k, i);
+      if (v === null) {
+        fail(k, "invalid");
+        ok = false;
+      }
+      return v;
+    };
+    const host = read(SET_HOST);
+    const ref = read(SET_REF);
+    const mode = read(SET_REF_MODE);
+    const version = read(SET_VERSION);
+    if (!ok || host === null || ref === null || mode === null || version === null) continue;
+    if (host === "" && ref === "" && version === "") continue;
+    rows.push({ host, ref, mode, version, firstFilled: host !== "" ? SET_HOST : ref !== "" ? SET_REF : SET_VERSION });
+  }
+  return ok ? rows : null;
+}
+
+/** OpenSSH's fingerprint form (`SHA256:` and 43 characters of unpadded base64), as the spec requires. */
+const SIGN_FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
+/** The sign request's entry ref grammar (PROTOCOL.md §4.2), as the spec requires. */
+const SIGN_ENTRY_REF = /^[A-Za-z0-9._~-]{1,128}$/;
+/** C0 and C1 controls and DEL: never in a user name, repo root or origin. */
+const SIGN_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+const SIGN_USER_MAX_BYTES = SIGN_LIMITS.user;
+const SIGN_REPO_MAX_BYTES = SIGN_LIMITS.repoText;
+
+function utf8Length(v: string): number {
+  return new TextEncoder().encode(v).length;
+}
+
+/**
+ * The signing matcher of the `/grants` form (plan SB17, SB19): device, entry
+ * ref, key fingerprint, purpose; for a login the user, the destination host
+ * keys (one per line: a set, sorted and made unique here, 1..16) and the hop
+ * chain (one per line, in order; none: direct only); for git signing the
+ * repo root (absolute) and the origin when given. Every problem is a field
+ * name and a fixed code; `validateSpec` checks the result again.
+ */
+function signMatcherFromForm(
+  form: Record<string, unknown>,
+  required: (k: string) => string | undefined,
+  optional: (k: string) => string | undefined,
+  fail: (k: string, p: FormProblem) => undefined,
+): Record<string, unknown> {
+  const deviceId = required("standingSignDeviceId");
+  if (deviceId !== undefined && !isDeviceId(deviceId)) fail("standingSignDeviceId", "invalid");
+  const entryRef = required("standingSignEntryRef");
+  if (entryRef !== undefined && (!SIGN_ENTRY_REF.test(entryRef) || entryRef === "." || entryRef === "..")) fail("standingSignEntryRef", "invalid");
+  const keyFingerprint = required("standingSignKeyFingerprint");
+  if (keyFingerprint !== undefined && !SIGN_FINGERPRINT.test(keyFingerprint)) fail("standingSignKeyFingerprint", "invalid");
+  const lines = (k: string, v: string | undefined): string[] | undefined => {
+    if (v === undefined) return undefined;
+    const out = v.split(/\r?\n/).map((x) => x.trim()).filter((x) => x !== "");
+    if (out.some((x) => !SIGN_FINGERPRINT.test(x))) return fail(k, "invalid");
+    return out;
+  };
+  const purpose = required("standingSignPurpose");
+  const base = { callerKind: "sign", deviceId, entryRef, keyFingerprint };
+  if (purpose === "login") {
+    const user = required("standingSignUser");
+    if (user !== undefined && SIGN_CONTROL.test(user)) fail("standingSignUser", "invalid");
+    else if (user !== undefined && utf8Length(user) > SIGN_USER_MAX_BYTES) fail("standingSignUser", "out_of_range");
+    const dest = lines("standingSignDestinations", required("standingSignDestinations"));
+    // a set: sorted (code-unit order is byte order for these ASCII names) and unique
+    const destinations = dest === undefined ? undefined : [...new Set(dest)].sort();
+    if (destinations !== undefined && destinations.length === 0) fail("standingSignDestinations", "required");
+    else if (destinations !== undefined && destinations.length > SIGN_DESTINATIONS_MAX) fail("standingSignDestinations", "out_of_range");
+    const hops = lines("standingSignHops", optional("standingSignHops") ?? "");
+    if (hops !== undefined && hops.length > SIGN_HOPS_MAX) fail("standingSignHops", "out_of_range");
+    return { ...base, purpose, login: { user, destinations, hops } };
+  }
+  if (purpose === "sshsig") {
+    const root = required("standingSignRepoRoot");
+    if (root !== undefined && (!root.startsWith("/") || SIGN_CONTROL.test(root))) fail("standingSignRepoRoot", "invalid");
+    else if (root !== undefined && utf8Length(root) > SIGN_REPO_MAX_BYTES) fail("standingSignRepoRoot", "out_of_range");
+    const origin = optional("standingSignRepoOrigin");
+    if (origin !== undefined && SIGN_CONTROL.test(origin)) fail("standingSignRepoOrigin", "invalid");
+    else if (origin !== undefined && utf8Length(origin) > SIGN_REPO_MAX_BYTES) fail("standingSignRepoOrigin", "out_of_range");
+    return { ...base, purpose, sshsig: { namespace: "git", repo: { root, ...(origin !== undefined ? { origin } : {}) } } };
+  }
+  if (purpose !== undefined) fail("standingSignPurpose", "invalid");
+  return base;
+}
+
 /**
  * The posted `/grants` form as a raw configured spec, or the problems by
  * field name. See the module comment. `now` is the server clock; `ceilings`
  * the current policy's (defaults: `usesPerHour` the ceiling, `notify` the
  * tenant minimum).
  */
-export function configuredSpecFromForm(raw: unknown, ctx: { now: number; ceilings: StandingCeilings }): FormResult {
+export function configuredSpecFromForm(raw: unknown, ctx: { now: number; ceilings: StandingCeilings; signCeilings?: StandingCeilings | null }): FormResult {
   const problems: Record<string, FormProblem> = {};
   const form: Record<string, unknown> = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const fail = (k: string, p: FormProblem): undefined => {
@@ -432,6 +684,13 @@ export function configuredSpecFromForm(raw: unknown, ctx: { now: number; ceiling
   const label = required("standingLabel");
   if (label !== undefined && !isLabel(label)) fail("standingLabel", "invalid");
   const kind = str(form, "standingCallerKind");
+  // #77 NM9: the no-masking box (a checkbox: "on" when ticked, the one spelling admin-js posts; absent, blank or "off"
+  // when not; anything else is invalid, SEC N2), device rows only
+  const noMasking = form.standingNoMasking;
+  let unmasked = false;
+  if (noMasking === "on") unmasked = true;
+  else if (noMasking !== undefined && noMasking !== "" && noMasking !== "off") fail("standingNoMasking", "invalid");
+  if (unmasked && kind !== "device") fail("standingNoMasking", "invalid");
   let matcher: Record<string, unknown> | undefined;
   if (kind === "device") {
     const deviceId = required("standingDeviceId");
@@ -472,7 +731,7 @@ export function configuredSpecFromForm(raw: unknown, ctx: { now: number; ceiling
       if (conditions.some((c) => c.label === "git tree")) fail("standingGitClean", "invalid");
       else conditions.push({ label: "git tree", re: "clean" });
     }
-    matcher = { callerKind: "device", deviceId, cwd, program, requestLine, env, passEnv, conditions };
+    matcher = { callerKind: "device", deviceId, cwd, program, requestLine, env, passEnv, conditions, ...(unmasked ? { masking: "off" } : {}) };
   } else if (kind === "provider") {
     const deployment = required("standingDeployment");
     const principal = required("standingPrincipal");
@@ -483,6 +742,35 @@ export function configuredSpecFromForm(raw: unknown, ctx: { now: number; ceiling
     const ref = field("standingReleaseRef", false);
     const version = optional("standingReleaseVersion");
     if (version !== undefined && ref === undefined) fail("standingReleaseVersion", "invalid");
+    const rows = setRows(form, fail);
+    let releases: Record<string, unknown>[] | undefined;
+    if (targetKind === SITE_TARGET_KIND) {
+      // SR10: a set spec names its hosts in the rows, never a single release, and its site exactly
+      if (str(form, "standingReleaseRef") !== "") fail("standingReleaseRef", "invalid");
+      if (str(form, "standingReleaseVersion") !== "") fail("standingReleaseVersion", "invalid");
+      if (str(form, "standingTargetValueMode") === "regex") fail("standingTargetValueMode", "invalid");
+      if (rows !== null && rows.length === 0) fail(SET_HOST, "required");
+      else if (rows !== null && rows.length < RELEASE_SET_LIMITS.minEntries) fail(SET_HOST, "out_of_range");
+      // posted order, never sorted: hosts out of strictly ascending byte order (or repeated) are the owner's to fix
+      releases = [];
+      let prevHost: string | undefined;
+      for (const r of rows ?? []) {
+        if (r.host === "") fail(SET_HOST, "required");
+        else {
+          if (prevHost !== undefined && compareUtf8(prevHost, r.host) >= 0) fail(SET_HOST, "order");
+          prevHost = r.host;
+        }
+        if (r.ref === "") fail(SET_REF, "required");
+        if (r.version !== "" && !isReleaseVersion(r.version)) fail(SET_VERSION, "invalid");
+        let refMatcher: Record<string, string> | undefined;
+        if (r.mode === "regex") refMatcher = r.ref === "" || pattern(SET_REF, r.ref) === undefined ? undefined : { re: r.ref };
+        else if (r.mode === "" || r.mode === "exact") refMatcher = { eq: r.ref };
+        else fail(SET_REF_MODE, "invalid");
+        if (r.host !== "" && r.ref !== "" && refMatcher !== undefined) releases.push({ host: r.host, ref: refMatcher, ...(r.version !== "" ? { version: r.version } : {}) });
+      }
+    } else if (rows !== null && rows.length > 0) {
+      fail(rows[0]!.firstFilled, "invalid");
+    }
     matcher = {
       callerKind: "provider",
       deployment,
@@ -492,16 +780,24 @@ export function configuredSpecFromForm(raw: unknown, ctx: { now: number; ceiling
       targetKind,
       targetValue,
       ...(ref !== undefined ? { release: { ref, ...(version !== undefined ? { version } : {}) } } : {}),
+      ...(releases !== undefined ? { releases } : {}),
     };
+  } else if (kind === "sign") {
+    // SB19: a signing row is offered only with SB20's ceilings (signing on and readable); otherwise the kind is refused
+    if (ctx.signCeilings === undefined || ctx.signCeilings === null) fail("standingCallerKind", "invalid");
+    matcher = signMatcherFromForm(form, required, optional, fail);
   } else {
     fail("standingCallerKind", "required");
   }
 
-  // The narrowing controls (§3.5): defaults are the tenant's ceilings; each only narrows.
-  const c = ctx.ceilings;
+  // The narrowing controls (§3.5): defaults are the tenant's ceilings (a signing row's: SB20's); each only narrows.
+  const c = kind === "sign" && ctx.signCeilings !== undefined && ctx.signCeilings !== null ? ctx.signCeilings : ctx.ceilings;
   const days = count("standingLifeDays", 1, c.maxDays);
   if (days === undefined && problems.standingLifeDays === undefined) fail("standingLifeDays", "required");
-  const usesPerHour = count("standingUsesPerHour", 1, c.usesPerHour) ?? c.usesPerHour;
+  // a signing row's rate is its own box (D16: sign.usesPerHour is its ceiling and default); the standing box,
+  // which the page always posts, is not read for it
+  const rateField = kind === "sign" ? "standingSignUsesPerHour" : "standingUsesPerHour";
+  const usesPerHour = count(rateField, 1, c.usesPerHour) ?? c.usesPerHour;
   const maxUses = count("standingMaxUses", 1, MAX_USES_MAX);
   const minInterval = count("standingMinInterval", 1, MIN_INTERVAL_MAX_SECONDS);
   const notifyRaw = optional("standingNotify") ?? c.minNotify;

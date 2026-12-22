@@ -661,6 +661,7 @@ dependencies = [
  "pp-hpke",
  "pp-mask",
  "pp-sign",
+ "pp-ssh",
  "serde",
  "serde_json",
  "signal-hook",
@@ -729,6 +730,16 @@ dependencies = [
  "sha2",
  "tempfile",
  "zeroize",
+]
+
+[[package]]
+name = "pp-ssh"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "pp-core",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

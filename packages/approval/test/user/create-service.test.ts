@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { applyDecision } from "../../src/user/decide-service";
 import { deviceColumnsOf, getForOwner, listPending, rowById } from "../../src/user/approvals";
-import { approvalsRpc, createApproval, createApprovalFor, recordTierRefusal } from "../../src/user/create-service";
+import { approvalsRpc, createApproval, createApprovalFor, recordTierRefusal, standingFactsOf, standingPreExclusionOf } from "../../src/user/create-service";
 import { insertDevice, revokeDevice } from "../../src/user/devices";
 import { listHistory, outboxRows, recordEvent } from "../../src/user/history";
 import { listSubscriptions } from "../../src/user/subscriptions";
@@ -43,7 +43,10 @@ import {
   releaseSetRefOf,
   requestDigestHex,
   sessionRefOf,
+  SITE_TARGET_KIND,
+  siteReleaseSetRefOf,
   validateBinding,
+  type SiteReleaseEntry,
 } from "@papers-please/contract";
 import type { CreateApprovalInput } from "../../src/user/create-service";
 import type { ContextState, ScriptState } from "../../src/device/states";
@@ -1056,7 +1059,7 @@ describe("createApproval: device approvals (P4B-09)", () => {
 
   /** A create input as createDeviceApproval builds it (D9), for a fresh device and process key. */
   async function deviceInput(
-    o: { contextState?: ContextState; script?: string; env?: { name: string; ref: string; field: string; version?: string }[]; deviceId?: string; recipientKey?: string; seed?: UserState } = {},
+    o: { contextState?: ContextState; script?: string; env?: { name: string; ref: string; field: string; version?: string }[]; deviceId?: string; recipientKey?: string; seed?: UserState; masking?: "off" } = {},
   ): Promise<CreateApprovalInput> {
     const point = await newPoint();
     const deviceId = o.deviceId ?? (await deviceIdOf(point));
@@ -1078,6 +1081,7 @@ describe("createApproval: device approvals (P4B-09)", () => {
       ],
       passEnv: [],
       context: o.script === undefined ? [] : [{ name: "script", status: "collected", digestInput: b64urlEncode(new Uint8Array(32).fill(5)), facts: [["script files", o.script]] }],
+      ...(o.masking !== undefined ? { masking: o.masking } : {}),
     });
     if (!v.ok) throw new Error(v.code);
     const shown = await buildDeviceDisplay(v.binding, { name: "laptop-name-marker", assurance: "tpm" });
@@ -1220,6 +1224,24 @@ describe("createApproval: device approvals (P4B-09)", () => {
     );
   });
 
+  it("an idempotent retry identical but for the masking flag is not the same device request (sameDevice compares masking)", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const input = await deviceInput({ seed: s });
+        const first = (await createApproval(s, input, deps())) as { approvalId: string };
+        // the open row's flag differs from the retry's binding (the digest binds it, so only a damaged row can get here)
+        s.storage.sql.exec("UPDATE approval SET masking = 'off' WHERE approvalId = ?", first.approvalId);
+        await expectInvalid(createApproval(s, input, deps()));
+        expect(s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM approval").one().n).toBe(1);
+        // the flag back as the binding says: the retry is the same request again
+        s.storage.sql.exec("UPDATE approval SET masking = NULL WHERE approvalId = ?", first.approvalId);
+        expect(((await createApproval(s, input, deps())) as { approvalId: string }).approvalId).toBe(first.approvalId);
+      },
+      { clock: clock() },
+    );
+  });
+
   it("the ProviderApi path can never create a pp-device row or a row with a deviceId (D47)", async () => {
     await inUserDo(
       async (s) => {
@@ -1235,6 +1257,14 @@ describe("createApproval: device approvals (P4B-09)", () => {
         const rpc = approvalsRpc(s, deps());
         await expectInvalid(rpc.createApproval(dev));
         await expectInvalid(rpc.createApproval({ ...plain, deployment: "pp-device" }));
+        // P6: nor does it take a signing request, whatever else the input says
+        const signLike = { deviceId: dev.deviceRelease!.binding.deviceId, facts: {} as never, publicKey: "AAAA" };
+        await expectInvalid(rpc.createApproval({ ...plain, signRequest: signLike }));
+        const { deviceRelease: _release, ...devNoRelease } = dev;
+        await expectInvalid(rpc.createApproval({ ...devNoRelease, signRequest: signLike }));
+        // a release set and a signing request together, or facts that are not the contract's checked facts: invalid_request
+        await expectInvalid(createApproval(s, { ...dev, signRequest: signLike }, deps()));
+        await expectInvalid(createApproval(s, { ...plain, signRequest: signLike }, deps()));
         // a provider caller presenting the pp provider, capability and a device target gets a plain row
         const lookalike = await makeInput({ capability: "pp:run" });
         const r = (await createApproval(s, { ...lookalike, provider: "pp", request: { ...lookalike.request, target: { kind: "device", value: dev.deviceRelease!.binding.deviceId } } }, deps())) as { approvalId: string };
@@ -1304,6 +1334,7 @@ describe("createApproval: device approvals (P4B-09)", () => {
         expect(view!.device).toStrictEqual({
           contextState: "unbound-special",
           scriptState: "unbound-2",
+          masking: "on",
           entries: [
             { name: "ACCOUNT", ref: "cf-acct", version: "3", field: "account id", label: null },
             { name: "TOKEN", ref: "cf-prod-ref-marker", field: "credential", label: null },
@@ -1330,6 +1361,163 @@ describe("createApproval: device approvals (P4B-09)", () => {
         // a device row whose scriptState is missing (written before D65's column) is half set: unavailable, fail closed
         s.storage.sql.exec("UPDATE approval SET scriptState = NULL WHERE approvalId = ?", bound.approvalId);
         expect(() => deviceColumnsOf(s.storage.sql, bound.approvalId)).toThrow("papers-please: unavailable");
+      },
+      { clock: clock() },
+    );
+  });
+
+  // --- pp run --no-masking (NM4, NM8, NM10)
+
+  const maskingOf = (s: UserState, id: string) => s.storage.sql.exec<{ masking: string | null }>("SELECT masking FROM approval WHERE approvalId = ?", id).one().masking;
+  const ONE_ENV = [{ name: "TOKEN", ref: "cf-prod-ref-marker", field: "credential" }];
+  const STANDING_ON = { enabled: true, maxDays: 90, minNotify: "history" as const, minAssurance: "tpm" as const, usesPerHour: 30, neverEntries: [] as string[] };
+
+  /** A configured device row matching `input`'s binding exactly, with `masking: "off"` when asked. */
+  async function deviceRowFor(s: UserState, input: CreateApprovalInput, masking?: "off"): Promise<string> {
+    const { validateSpec, specDigest } = await import("../../src/standing/spec");
+    const { createStandingInTx } = await import("../../src/user/standing");
+    const { effects } = await import("../../src/user/approvals");
+    const b = input.deviceRelease!.binding;
+    const matcher = {
+      callerKind: "device",
+      deviceId: b.deviceId,
+      cwd: { eq: b.cwd },
+      program: { eq: b.program },
+      requestLine: { eq: (input.request.display as { requestLine: string }).requestLine },
+      env: b.env.map((e) => ({ ...e })),
+      passEnv: [],
+      conditions: [],
+      ...(masking !== undefined ? { masking } : {}),
+    };
+    const ceilings = { maxDays: 90, minNotify: "history" as const, usesPerHour: 30 };
+    const spec = validateSpec({ kind: "configured", matcher, life: { days: 7 }, limits: { usesPerHour: 10, notify: "push" } }, ceilings, s.now());
+    const digest = await specDigest(spec);
+    const credentialRef = (await import("../../src/util/lp")).ref12Sync("Y3JlZC0x");
+    const r = s.storage.transactionSync(() => createStandingInTx(s, effects(), { spec, specDigest: digest, ceilings, now: s.now(), credentialRef, policyVersion: 1 }));
+    if (!r.ok) throw new Error(r.reason);
+    return r.standingId;
+  }
+  const withStanding = (i: CreateApprovalInput): CreateApprovalInput => ({ ...i, standing: { policy: STANDING_ON, alwaysAsk: false, device: { assurance: "tpm" } } });
+
+  it("deviceReleaseOf takes masking from the validated binding into the columns, never from the input around it", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const off = (await createApproval(s, await deviceInput({ seed: s, masking: "off" }), deps())) as { status: string; approvalId: string };
+        expect(off.status).toBe("pending");
+        expect(maskingOf(s, off.approvalId)).toBe("off");
+        expect(deviceColumnsOf(s.storage.sql, off.approvalId)!.masking).toBe("off");
+        // the stored binding keeps its own member, so it re-validates unchanged at release
+        expect(readDeviceBinding(s.storage.sql, off.approvalId)).toMatchObject({ masking: "off" });
+        const onInput = await deviceInput({ seed: s });
+        // a masking member anywhere but the validated binding is never read
+        (onInput.deviceRelease as unknown as Record<string, unknown>).masking = "off";
+        (onInput.request as unknown as Record<string, unknown>).masking = "off";
+        const on = (await createApproval(s, onInput, deps())) as { status: string; approvalId: string };
+        expect(on.status).toBe("pending");
+        expect(maskingOf(s, on.approvalId)).toBeNull();
+        expect(deviceColumnsOf(s.storage.sql, on.approvalId)!.masking).toBe("on");
+        // an unmasked binding carried under a masked request digest is refused (the flag is bound into requestDigest)
+        const masked = await deviceInput({ seed: s });
+        const unmasked = await deviceInput({ deviceId: masked.deviceRelease!.binding.deviceId, recipientKey: masked.deviceRelease!.binding.recipientKey, masking: "off" });
+        await expectInvalid(createApproval(s, { ...unmasked, request: { ...unmasked.request, requestDigest: masked.request.requestDigest } }, deps()));
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("standingFactsOf of a device request carries masking on or off from the binding, never from input", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        for (const masking of [undefined, "off"] as const) {
+          const input = await deviceInput({ seed: s, ...(masking !== undefined ? { masking } : {}) });
+          const b = input.deviceRelease!.binding;
+          // the input says the opposite, and so do the columns: only the binding counts
+          (input.request as unknown as Record<string, unknown>).masking = masking === "off" ? "on" : "off";
+          (input.deviceRelease as unknown as Record<string, unknown>).masking = masking === "off" ? "on" : "off";
+          const device = { columns: { deviceId: b.deviceId, entries: [], recipientKey: b.recipientKey, contextState: "none", scriptState: "none", masking: masking === "off" ? "on" : "off" }, releaseRef: "r", binding: b } as unknown as Parameters<typeof standingFactsOf>[2];
+          const rec = { approvalId: "x" } as unknown as Parameters<typeof standingFactsOf>[1];
+          const facts = standingFactsOf(input, rec, device) as unknown as Record<string, unknown>;
+          expect(facts.callerKind).toBe("device");
+          expect(facts.masking).toBe(masking ?? "on");
+        }
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("an unmasked request is decided by an off row and not by a masked row; a masked request is not decided by an off row", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        // a masked row: an unmasked request of the same command goes to push
+        const first = await deviceInput({ seed: s, env: ONE_ENV, masking: "off" });
+        const deviceId = first.deviceRelease!.binding.deviceId;
+        const maskedRow = await deviceRowFor(s, await deviceInput({ deviceId, env: ONE_ENV }));
+        const r1 = (await createApprovalFor(s, withStanding(first), deps())) as { status: string; approvalId: string };
+        expect(r1.status).toBe("pending");
+        expect(rowById(s.storage.sql, r1.approvalId)).toMatchObject({ state: "pending", decidedBy: null });
+        // the masked row still decides a masked request
+        const r2 = (await createApprovalFor(s, withStanding(await deviceInput({ deviceId, env: ONE_ENV })), deps())) as { status: string; approvalId: string };
+        expect(rowById(s.storage.sql, r2.approvalId)).toMatchObject({ state: "approved", decidedBy: { subject: maskedRow } });
+        s.storage.sql.exec("DELETE FROM standing WHERE standingId = ?", maskedRow);
+        // an off row: an unmasked request is decided, a masked one goes to push
+        const offRow = await deviceRowFor(s, await deviceInput({ deviceId, env: ONE_ENV }), "off");
+        const r3 = (await createApprovalFor(s, withStanding(await deviceInput({ deviceId, env: ONE_ENV, masking: "off" })), deps())) as { status: string; approvalId: string };
+        expect(rowById(s.storage.sql, r3.approvalId)).toMatchObject({ state: "approved", decidedBy: { subject: offRow } });
+        const r4 = (await createApprovalFor(s, withStanding(await deviceInput({ deviceId, env: ONE_ENV })), deps())) as { status: string; approvalId: string };
+        expect(r4.status).toBe("pending");
+        expect(rowById(s.storage.sql, r4.approvalId)).toMatchObject({ state: "pending", decidedBy: null });
+      },
+      { clock: clock() },
+    );
+  });
+
+  it('the auto-approval of an unmasked request writes approval.approved with displaySnapshot { standingId, useNumber, usesInLastHour, notify, masking: "off" }; a masked one\'s snapshot has no masking key', async () => {
+    await inUserDo(
+      async (s, t) => {
+        await enrolled(s);
+        const port = recordingPort();
+        const first = await deviceInput({ seed: s, env: ONE_ENV, masking: "off" });
+        const deviceId = first.deviceRelease!.binding.deviceId;
+        const offRow = await deviceRowFor(s, first, "off");
+        const maskedRow = await deviceRowFor(s, await deviceInput({ deviceId, env: ONE_ENV }));
+        const off = (await createApprovalFor(s, withStanding(first), { fetch: fakePush().fetch, auditPort: port })) as { approvalId: string };
+        const on = (await createApprovalFor(s, withStanding(await deviceInput({ deviceId, env: ONE_ENV })), { fetch: fakePush().fetch, auditPort: port })) as { approvalId: string };
+        const approvedOf = (id: string) => listHistory(s, 100).find((h) => h.event === "approval.approved" && h.entry.approvalId === id)!.entry;
+        expect(approvedOf(off.approvalId).displaySnapshot).toStrictEqual({ standingId: offRow, useNumber: 1, usesInLastHour: 1, notify: "push", masking: "off" });
+        expect(approvedOf(on.approvalId).displaySnapshot).toStrictEqual({ standingId: maskedRow, useNumber: 1, usesInLastHour: 1, notify: "push" });
+        // the created rows: the fixed flag only, no Display (B7)
+        const createdOf = (id: string) => listHistory(s, 100).find((h) => h.event === "approval.created" && h.entry.approvalId === id)!.entry;
+        expect(createdOf(off.approvalId).displaySnapshot).toStrictEqual({ masking: "off" });
+        expect(createdOf(on.approvalId)).not.toHaveProperty("displaySnapshot");
+        // the chain rows (forwarded to the tenant after the commit, named by approvalRef) carry the same
+        await t.settle();
+        const chain = (ev: string, id: string) => {
+          const ref = rowById(s.storage.sql, id)!.approvalRef;
+          const r = (port.rows as { event: string; approvalRef?: string; displaySnapshot?: unknown }[]).filter((e) => e.event === ev && e.approvalRef === ref);
+          expect(r, `${ev} ${id}`).toHaveLength(1);
+          return r[0]!;
+        };
+        expect(chain("approval.created", off.approvalId).displaySnapshot).toStrictEqual({ masking: "off" });
+        expect(chain("approval.created", on.approvalId)).not.toHaveProperty("displaySnapshot");
+        expect(chain("approval.approved", off.approvalId).displaySnapshot).toStrictEqual({ standingId: offRow, useNumber: 1, usesInLastHour: 1, notify: "push", masking: "off" });
+        expect(chain("approval.approved", on.approvalId).displaySnapshot).toStrictEqual({ standingId: maskedRow, useNumber: 1, usesInLastHour: 1, notify: "push" });
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("ownerViewOf gives device.masking", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const rpc = approvalsRpc(s, deps());
+        const off = (await createApproval(s, await deviceInput({ seed: s, masking: "off" }), deps())) as { approvalId: string };
+        const on = (await createApproval(s, await deviceInput({ seed: s }), deps())) as { approvalId: string };
+        expect((await rpc.viewApproval(off.approvalId))!.device!.masking).toBe("off");
+        expect((await rpc.viewApproval(on.approvalId))!.device!.masking).toBe("on");
       },
       { clock: clock() },
     );
@@ -1393,6 +1581,571 @@ describe("createApproval: standing approvals (Card E)", () => {
         expect(g.releaseRef).toBe(await releaseRefOf("vault-ref-1", "3"));
         expect(g.releaseNotAfter).toBe(g.createdAt + 600_000);
         expect(g.expiresAt).toBe(g.createdAt + 300_000);
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("the single release is read once: a caller that changes its release after the call is matched on the one stored (SEC F1)", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        // never auto-approve entry A; a row names entry B
+        const id = await row(s, { ...PM, release: { ref: { eq: "vault-ref-b" } } });
+        const release = { ref: "vault-ref-a" };
+        const pending = createApproval(s, { ...(await makeInput({ release })), standing: { policy: { ...ON, neverEntries: ["vault-ref-a"] }, alwaysAsk: false } }, deps());
+        // after the synchronous prologue: the caller's release now names B
+        await Promise.resolve();
+        release.ref = "vault-ref-b";
+        const r = (await pending) as { status: string; approvalId: string };
+        expect(r.status).toBe("pending");
+        const rec = rowById(s.storage.sql, r.approvalId)!;
+        expect(rec).toMatchObject({ state: "pending", decidedBy: null });
+        expect(rec.releaseEntry).toEqual({ ref: "vault-ref-a" });
+        expect(rec.release!.releaseRef).toBe(await releaseRefOf("vault-ref-a", undefined));
+        expect(s.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM "grant"').one().n).toBe(0);
+        expect(s.storage.sql.exec<{ uses: number }>("SELECT uses FROM standing WHERE standingId = ?", id).one().uses).toBe(0);
+      },
+      { clock: clock() },
+    );
+  });
+});
+
+describe("createApproval: site release sets (RS-08)", () => {
+  const SITE = "example.com";
+  const ENTRIES: SiteReleaseEntry[] = [
+    { host: "example.com", ref: "ppdevitem00000000000000001" },
+    { host: "login.example.com", ref: "ppdevitem00000000000000002", version: "3" },
+  ];
+  /** A set request as `validateRequest` would pass it: target kind `site`, one Display item per entry host, in entry order. */
+  async function setInput(o: Parameters<typeof makeInput>[0] = {}, releases: SiteReleaseEntry[] = ENTRIES, target: { kind: string; value: string } = { kind: SITE_TARGET_KIND, value: SITE }): Promise<CreateApprovalInput> {
+    const base = await makeInput(o);
+    return { ...base, request: { ...base.request, target, display: { headline: `Sign in to ${SITE}`, facts: {}, items: releases.map((e) => e.host) }, releases } };
+  }
+  const denied = (s: UserState) => ({
+    outcome: "denied" as const,
+    actor: { issuer: "https://idp.example", subject: "alice" },
+    assurance: { userVerified: false, authTime: Math.floor(s.now() / 1000), method: "session" as const },
+    evidence: null,
+  });
+  const siteRows = (s: UserState) => {
+    try {
+      return s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM approval WHERE siteEntries IS NOT NULL").one().n;
+    } catch {
+      return 0;
+    }
+  };
+
+  it("a set approval stores its entries and its set ref", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const r = (await createApproval(s, await setInput({ releaseWindowSeconds: 300 }), deps())) as { status: string; approvalId: string };
+        expect(r.status).toBe("pending");
+        const rec = rowById(s.storage.sql, r.approvalId)!;
+        expect(rec.targetKind).toBe(SITE_TARGET_KIND);
+        expect(rec.targetValue).toBe(SITE);
+        expect(rec.release).toEqual({ releaseRef: await siteReleaseSetRefOf(SITE, ENTRIES), windowMs: 300_000 });
+        expect(rec.siteEntries).toEqual(ENTRIES);
+        expect(rec.releaseEntry).toBeUndefined();
+        expect(rec.grantSpec).toEqual({ mode: "once" });
+        expect(siteRows(s)).toBe(1);
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("the same set retried with the same idempotency key returns the same approval; a changed set with the same key is refused", async () => {
+    await inUserDo(
+      async (s, t) => {
+        await enrolled(s);
+        const push = fakePush();
+        const first = (await createApproval(s, await setInput(), deps(push))) as { approvalId: string };
+        const again = (await createApproval(s, await setInput(), deps(push))) as { approvalId: string };
+        expect(again.approvalId).toBe(first.approvalId);
+        await t.settle();
+        expect(push.requests).toHaveLength(1);
+        const changed: SiteReleaseEntry[][] = [
+          [ENTRIES[0]!, { ...ENTRIES[1]!, version: "4" }],
+          [ENTRIES[0]!, { host: "login.example.com", ref: "ppdevitem00000000000000002" }],
+          [{ host: "example.com", ref: "ppdevitem00000000000000009" }, ENTRIES[1]!],
+          [ENTRIES[0]!, { host: "auth.example.com", ref: "ppdevitem00000000000000002", version: "3" }].sort((a, b) => (a.host < b.host ? -1 : 1)),
+          [...ENTRIES, { host: "www.example.com", ref: "ppdevitem00000000000000003" }],
+        ];
+        for (const releases of changed) {
+          const e = await createApproval(s, await setInput({}, releases), deps(push)).catch((x: unknown) => x);
+          expect(isRefusal(e, "invalid_request"), JSON.stringify(releases)).toBe(true);
+        }
+        // a single release (or none) under the same key is refused too: another target and another releaseRef
+        for (const o of [{ release: { ref: ENTRIES[0]!.ref } }, {}]) {
+          const e = await createApproval(s, await makeInput(o), deps(push)).catch((x: unknown) => x);
+          expect(isRefusal(e, "invalid_request"), JSON.stringify(o)).toBe(true);
+        }
+        expect(listPending(s).map((p) => p.approvalId)).toEqual([first.approvalId]);
+        // the key covers the hosts (through the Display) but not the refs or versions: the replays above share it,
+        // and none of them mixed into or replaced the first set (rev-rs06 O1)
+        expect(rowById(s.storage.sql, first.approvalId)!.siteEntries).toEqual(ENTRIES);
+        expect(rowById(s.storage.sql, first.approvalId)!.release).toEqual({ releaseRef: await siteReleaseSetRefOf(SITE, ENTRIES), windowMs: 600_000 });
+        expect(s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM approval").one().n).toBe(1);
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("the stored entries are the ones the stored set ref digests, even when the caller changes its entries after the call (rev-rs08 F1)", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const releases: SiteReleaseEntry[] = ENTRIES.map((e) => ({ ...e }));
+        const i = await setInput({}, releases);
+        const target = i.request.target as { kind: string; value: string };
+        const pending = createApproval(s, i, deps());
+        // after the synchronous prologue: another valid set on the same site, and another site
+        await Promise.resolve();
+        releases[1] = { host: "login.example.com", ref: "ppdevitem00000000000000099" };
+        releases[0]!.ref = "ppdevitem00000000000000098";
+        target.value = "example.org";
+        const r = (await pending) as { status: string; approvalId: string };
+        expect(r.status).toBe("pending");
+        const rec = rowById(s.storage.sql, r.approvalId)!;
+        expect(rec.targetValue).toBe(SITE);
+        expect(rec.siteEntries).toEqual(ENTRIES);
+        expect(rec.release!.releaseRef).toBe(await siteReleaseSetRefOf(rec.targetValue, rec.siteEntries!));
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("a set counts once towards createdPer10Min, createdPerDay, createdPerDeploymentPer10Min and openPerUser", async () => {
+    for (const key of ["openPerUser", "createdPer10Min", "createdPerDay", "createdPerDeploymentPer10Min"] as const) {
+      await inUserDo(
+        async (s) => {
+          await enrolled(s);
+          const limits = { [key]: 2 };
+          // a set of three hosts is one request
+          const three: SiteReleaseEntry[] = [...ENTRIES, { host: "www.example.com", ref: "ppdevitem00000000000000003" }];
+          expect((await createApproval(s, await setInput({ limits }, three), deps())).status, key).toBe("pending");
+          expect((await createApproval(s, await makeInput({ limits, targetValue: "m1" }), deps())).status, key).toBe("pending");
+          expect(await createApproval(s, await makeInput({ limits, targetValue: "m2" }), deps()), key).toMatchObject({ status: "rate_limited" });
+          expect(s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM approval").one().n, key).toBe(2);
+        },
+        { clock: clock() },
+      );
+    }
+  });
+
+  it("a declined set is one denial: one cool-down on its site target and one count towards the session lock", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const limits = { sessionLockAfterDenials: 2 };
+        const set = (await createApproval(s, await setInput({ limits }), deps())) as { approvalId: string };
+        expect(applyDecision(s, { approvalId: set.approvalId, decision: denied(s), actorUserId: s.who.userId })).toMatchObject({ ok: true, state: "denied" });
+        // the set is cooling down; another request of the session is not locked
+        expect(await createApproval(s, await setInput({ limits, requestDigest: "c".repeat(64) }), deps())).toMatchObject({ status: "cooling_down" });
+        const plain = (await createApproval(s, await makeInput({ limits, targetValue: "m1" }), deps())) as { status: string; approvalId: string };
+        expect(plain.status).toBe("pending");
+        // the second denial locks the session: the set counted exactly one
+        expect(applyDecision(s, { approvalId: plain.approvalId, decision: denied(s), actorUserId: s.who.userId })).toMatchObject({ ok: true });
+        expect(await createApproval(s, await makeInput({ limits, targetValue: "m2" }), deps())).toMatchObject({ status: "session_locked" });
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("a malformed set, or a set without a site target, a once grant, tier 2 or its Display items, is invalid_request and stores nothing", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const cases: [string, () => Promise<CreateApprovalInput>][] = [
+          ["host target", () => setInput({}, ENTRIES, { kind: "host", value: SITE })],
+          ["message target", () => setInput({}, ENTRIES, { kind: "message", value: SITE })],
+          ["site target without releases", async () => {
+            const i = await makeInput();
+            return { ...i, request: { ...i.request, target: { kind: SITE_TARGET_KIND, value: SITE } } };
+          }],
+          ["release and releases", async () => {
+            const i = await setInput();
+            return { ...i, request: { ...i.request, release: { ref: "ppdevitem00000000000000001" } } };
+          }],
+          ["one entry", () => setInput({}, [ENTRIES[0]!])],
+          ["unsorted", () => setInput({}, [ENTRIES[1]!, ENTRIES[0]!])],
+          ["host outside the site", () => setInput({}, [ENTRIES[0]!, { host: "example.org", ref: "ppdevitem00000000000000002" }])],
+          ["public suffix site", () => setInput({}, [{ host: "a.github.io", ref: "r1" }, { host: "b.github.io", ref: "r2" }], { kind: SITE_TARGET_KIND, value: "github.io" })],
+          ["reusable grant", () => setInput({ grant: { reuseSeconds: 3600 } })],
+          // the request's own grant offer, with once terms (rev-rs08 F5)
+          ["reusable request grant", async () => {
+            const i = await setInput();
+            return { ...i, request: { ...i.request, grant: { maxReuseSeconds: 3600 } } };
+          }],
+          ["tier 1", () => setInput({ tier: 1 })],
+          ["release window", () => setInput({ releaseWindowSeconds: 59 })],
+          ["Display items", async () => {
+            const i = await setInput();
+            return { ...i, request: { ...i.request, display: { headline: "x", facts: {}, items: [ENTRIES[0]!.host] } } };
+          }],
+        ];
+        for (const [name, make] of cases) {
+          const e = await createApproval(s, await make(), deps()).catch((x: unknown) => x);
+          expect(isRefusal(e, "invalid_request"), name).toBe(true);
+        }
+        expect(siteRows(s)).toBe(0);
+        expect(listPending(s)).toEqual([]);
+      },
+      { clock: clock() },
+    );
+  });
+
+  describe("standing approvals", () => {
+    const ON = { enabled: true, maxDays: 90, minNotify: "history" as const, minAssurance: "tpm" as const, usesPerHour: 30, neverEntries: [] as string[] };
+    const CEILINGS = { maxDays: 90, minNotify: "history" as const, usesPerHour: 30 };
+    /** A host-kind standing row matching any host on the deployment, principal and capability, without a release. */
+    const HOST_ROW = { callerKind: "provider", deployment: "gmail-test", principal: PRINCIPAL, capability: { eq: "gmail.messages.delete" }, targetKind: "host", targetValue: { re: ".*" } };
+
+    async function hostRow(s: UserState, matcher: Record<string, unknown> = HOST_ROW): Promise<string> {
+      const { validateSpec, specDigest } = await import("../../src/standing/spec");
+      const { createStandingInTx } = await import("../../src/user/standing");
+      const { effects } = await import("../../src/user/approvals");
+      const spec = validateSpec({ kind: "configured", matcher, life: { days: 7 }, limits: { usesPerHour: 10, notify: "push" } }, CEILINGS, s.now());
+      const digest = await specDigest(spec);
+      const credentialRef = (await import("../../src/util/lp")).ref12Sync("Y3JlZC0x");
+      const r = s.storage.transactionSync(() => createStandingInTx(s, effects(), { spec, specDigest: digest, ceilings: CEILINGS, now: s.now(), credentialRef, policyVersion: 1 }));
+      if (!r.ok) throw new Error(r.reason);
+      return r.standingId;
+    }
+    const hostInput = async (o: Parameters<typeof makeInput>[0] = {}) => {
+      const i = await makeInput(o);
+      return { ...i, request: { ...i.request, target: { kind: "host", value: SITE } } };
+    };
+
+    /** A set row naming exactly ENTRIES on SITE (SR1): eq refs, the second entry's version pinned. */
+    const SET_ROW = {
+      ...HOST_ROW,
+      targetKind: SITE_TARGET_KIND,
+      targetValue: { eq: SITE },
+      releases: [
+        { host: "example.com", ref: { eq: "ppdevitem00000000000000001" } },
+        { host: "login.example.com", ref: { eq: "ppdevitem00000000000000002" }, version: "3" },
+      ],
+    };
+    const standingOf = (s: UserState) => listHistory(s, 200).filter((h) => h.event.startsWith("standing."));
+    const usesOf = (s: UserState, id: string) => s.storage.sql.exec<{ uses: number }>("SELECT uses FROM standing WHERE standingId = ?", id).one().uses;
+    const on = { policy: ON, alwaysAsk: false };
+
+    it("standingPreExclusionOf: a set is no longer pre-excluded; a stale owner, then a credential change, still are", async () => {
+      const plain = (await hostInput()).request;
+      const set = (await setInput()).request;
+      expect(standingPreExclusionOf(plain, false)).toBeUndefined();
+      // SR5: neither signal of a set excludes it any more; the matcher decides it
+      expect(standingPreExclusionOf(set, false)).toBeUndefined();
+      const { releases: _r, ...siteOnly } = set;
+      expect(standingPreExclusionOf(siteOnly, false)).toBeUndefined();
+      // order: approverStale, then credentialChange
+      expect(standingPreExclusionOf(set, true)).toBe("approverStale");
+      expect(standingPreExclusionOf({ ...set, category: "credential_change" }, true)).toBe("approverStale");
+      expect(standingPreExclusionOf({ ...set, category: "credential_change" }, false)).toBe("credentialChange");
+      expect(standingPreExclusionOf({ ...plain, category: "credential_change" }, false)).toBe("credentialChange");
+    });
+
+    it("a set is decided by a standing row that names exactly that set: approved, one once grant carrying the set's releaseRef and hosts, one use counted, approval.created and approval.approved recorded once", async () => {
+      await inUserDo(
+        async (s, t) => {
+          await enrolled(s);
+          const push = fakePush();
+          const port = recordingPort();
+          const id = await hostRow(s, SET_ROW);
+          const r = (await createApproval(s, { ...(await setInput()), standing: on }, { fetch: push.fetch, auditPort: port })) as { status: string; approvalId: string; notified: number };
+          // today's pending answer with no approval push (the row's own notice of the use is its notify level, push)
+          expect(r).toMatchObject({ status: "pending", notified: 0 });
+          await t.settle();
+          // the row's notify level is push (above the tenant's history floor): exactly one push, the use notice
+          expect(push.requests).toHaveLength(1);
+          const sent = (await decryptJson(push.requests[0]!)) as { notification: { title: string; navigate: string } };
+          expect(sent.notification.title).toBe("Approved by a standing approval");
+          expect(sent.notification.title).not.toBe("Approval pending");
+          expect(sent.notification.navigate).toBe(`https://${HOST}/r/${r.approvalId}`);
+          expect(rowById(s.storage.sql, r.approvalId)).toMatchObject({ state: "approved", decidedBy: { subject: id }, siteEntries: ENTRIES });
+          const grants = s.storage.sql.exec<{ mode: string; releaseRef: string; releaseHosts: string }>('SELECT mode, releaseRef, releaseHosts FROM "grant" WHERE approvalId = ?', r.approvalId).toArray();
+          expect(grants).toEqual([{ mode: "once", releaseRef: await siteReleaseSetRefOf(SITE, ENTRIES), releaseHosts: JSON.stringify(ENTRIES.map((e) => e.host)) }]);
+          expect(s.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM "grant"').one().n).toBe(1);
+          // one use for the whole set, not one per host
+          expect(usesOf(s, id)).toBe(1);
+          expect(s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM standing_use WHERE standingId = ?", id).one().n).toBe(1);
+          const events = listHistory(s, 50).filter((h) => h.approvalId === r.approvalId).map((h) => h.event);
+          expect(events.filter((e) => e === "approval.created")).toHaveLength(1);
+          expect(events.filter((e) => e === "approval.approved")).toHaveLength(1);
+          expect(port.rows.filter((x) => x.event === "approval.approved")).toHaveLength(1);
+          expect(standingOf(s).filter((h) => h.event === "standing.excluded" || h.event === "standing.limited")).toHaveLength(0);
+        },
+        { clock: clock() },
+      );
+    });
+
+    it("a set is not decided by a host-kind row without releases, by a row with release, or by a set row that differs in one host, ref or version: pending, no standing line", async () => {
+      const [first, second] = SET_ROW.releases;
+      const rows: [string, Record<string, unknown>][] = [
+        ["host-kind row without releases", HOST_ROW],
+        ["host-kind row with release", { ...HOST_ROW, release: { ref: { eq: "ppdevitem00000000000000001" } } }],
+        ["another host", { ...SET_ROW, releases: [first, { ...second, host: "www.example.com" }] }],
+        ["another ref", { ...SET_ROW, releases: [first, { ...second, ref: { eq: "ppdevitem00000000000000009" } }] }],
+        ["another version", { ...SET_ROW, releases: [first, { ...second, version: "4" }] }],
+        ["a host more", { ...SET_ROW, releases: [first, second, { host: "www.example.com", ref: { eq: "ppdevitem00000000000000003" } }] }],
+      ];
+      for (const [name, matcher] of rows) {
+        await inUserDo(
+          async (s) => {
+            await enrolled(s);
+            const id = await hostRow(s, matcher);
+            const r = (await createApproval(s, { ...(await setInput()), standing: on }, deps())) as { status: string; approvalId: string };
+            expect(r.status, name).toBe("pending");
+            expect(rowById(s.storage.sql, r.approvalId), name).toMatchObject({ state: "pending", decidedBy: null });
+            expect(s.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM "grant"').one().n, name).toBe(0);
+            expect(usesOf(s, id), name).toBe(0);
+            expect(standingOf(s).filter((h) => h.event !== "standing.created"), name).toEqual([]);
+          },
+          { clock: clock() },
+        );
+      }
+    });
+
+    it("a credential_change set is excluded with credentialChange against the matching row", async () => {
+      await inUserDo(
+        async (s) => {
+          await enrolled(s);
+          const id = await hostRow(s, SET_ROW);
+          const i = await setInput();
+          const r = (await createApproval(s, { ...i, request: { ...i.request, category: "credential_change" }, standing: on }, deps())) as { status: string; approvalId: string };
+          expect(r.status).toBe("pending");
+          expect(rowById(s.storage.sql, r.approvalId)).toMatchObject({ state: "pending", decidedBy: null });
+          expect(usesOf(s, id)).toBe(0);
+          const excluded = standingOf(s).filter((h) => h.event === "standing.excluded");
+          expect(excluded.map((h) => h.entry.state)).toEqual(["credentialChange"]);
+        },
+        { clock: clock() },
+      );
+    });
+
+    it("the facts come from the stored record: a request whose input releases differ from the stored siteEntries is matched on the stored ones", async () => {
+      // the row names the stored set; the caller changes its input after the call (as rev-rs08 F1)
+      await inUserDo(
+        async (s) => {
+          await enrolled(s);
+          const id = await hostRow(s, SET_ROW);
+          const releases: SiteReleaseEntry[] = ENTRIES.map((e) => ({ ...e }));
+          const i = await setInput({}, releases);
+          const target = i.request.target as { kind: string; value: string };
+          const pending = createApproval(s, { ...i, standing: on }, deps());
+          await Promise.resolve();
+          releases[0]!.ref = "ppdevitem00000000000000098";
+          releases[1] = { host: "www.example.com", ref: "ppdevitem00000000000000099" };
+          target.value = "example.org";
+          const r = (await pending) as { approvalId: string };
+          expect(rowById(s.storage.sql, r.approvalId)).toMatchObject({ state: "approved", decidedBy: { subject: id }, siteEntries: ENTRIES, targetValue: SITE });
+        },
+        { clock: clock() },
+      );
+      // and the other way: a row naming the changed set does not decide the stored one
+      await inUserDo(
+        async (s) => {
+          await enrolled(s);
+          const id = await hostRow(s, { ...SET_ROW, releases: [{ host: "example.com", ref: { eq: "ppdevitem00000000000000098" } }, SET_ROW.releases[1]] });
+          const releases: SiteReleaseEntry[] = ENTRIES.map((e) => ({ ...e }));
+          const pending = createApproval(s, { ...(await setInput({}, releases)), standing: on }, deps());
+          await Promise.resolve();
+          releases[0]!.ref = "ppdevitem00000000000000098";
+          const r = (await pending) as { approvalId: string };
+          expect(rowById(s.storage.sql, r.approvalId)).toMatchObject({ state: "pending", siteEntries: ENTRIES });
+          expect(usesOf(s, id)).toBe(0);
+        },
+        { clock: clock() },
+      );
+    });
+
+    it("standingFactsOf: a record whose set and target kind disagree has no facts (the step's fault branch)", async () => {
+      // createApproval never builds such a record (check() ties a set to the site kind, and the step reads only the
+      // record it built), so the step cannot be driven with one; the defence of standingFactsOf is pinned here: an
+      // inconsistent record has no facts, on which the standing step ends as a fault
+      await inUserDo(
+        async (s) => {
+          await enrolled(s);
+          const id = await hostRow(s, SET_ROW);
+          const r = (await createApproval(s, { ...(await setInput()), standing: on }, deps())) as { approvalId: string };
+          const rec = rowById(s.storage.sql, r.approvalId)!;
+          const input = await setInput();
+          const facts = standingFactsOf(input, rec, null);
+          expect(facts).toMatchObject({ callerKind: "provider", targetKind: SITE_TARGET_KIND, targetValue: SITE, releases: ENTRIES });
+          // fresh copies, never the stored or input objects
+          const got = (facts as { releases: readonly SiteReleaseEntry[] }).releases;
+          expect(got).not.toBe(rec.siteEntries);
+          for (const [k, e] of got.entries()) expect(e).not.toBe(rec.siteEntries![k]);
+          expect(standingFactsOf(input, { ...rec, targetKind: "host" }, null)).toBeNull();
+          const { siteEntries: _e, ...noSet } = rec;
+          expect(standingFactsOf(input, noSet, null)).toBeNull();
+          expect(usesOf(s, id)).toBe(1);
+        },
+        { clock: clock() },
+      );
+    });
+
+    it("a stored standing row that names the site kind is read as damaged, so it decides no set (rev-rs08 F3)", async () => {
+      await inUserDo(
+        async (s) => {
+          await enrolled(s);
+          const id = await hostRow(s);
+          // a row written by SQL (as before RS-05, or damaged) whose matcher names the site kind
+          const stored = s.storage.sql.exec<{ spec: string }>("SELECT spec FROM standing WHERE standingId = ?", id).one().spec;
+          const site = JSON.stringify({ ...JSON.parse(stored), matcher: { ...JSON.parse(stored).matcher, targetKind: SITE_TARGET_KIND, targetValue: { eq: SITE } } });
+          s.storage.sql.exec("UPDATE standing SET spec = ? WHERE standingId = ?", site, id);
+          const { liveRowsInTx, isDamaged } = await import("../../src/user/standing");
+          const rows = liveRowsInTx(s.storage.sql, "provider", s.now(), CEILINGS as never);
+          expect(rows).toHaveLength(1);
+          expect(isDamaged(rows[0]!)).toBe(true);
+          // so the set is never decided by it; the row is reported unavailable (spec.ts refuses the site kind
+          // without releases, SR2)
+          const r = (await createApproval(s, { ...(await setInput()), standing: { policy: ON, alwaysAsk: false } }, deps())) as { status: string; approvalId: string };
+          expect(r.status).toBe("pending");
+          expect(rowById(s.storage.sql, r.approvalId)).toMatchObject({ state: "pending", decidedBy: null });
+          expect(s.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM "grant"').one().n).toBe(0);
+          expect(s.storage.sql.exec<{ uses: number }>("SELECT uses FROM standing WHERE standingId = ?", id).one().uses).toBe(0);
+        },
+        { clock: clock() },
+      );
+    });
+
+    it("a host-kind single release decided by a standing approval gets the target host as its release hosts", async () => {
+      await inUserDo(
+        async (s) => {
+          await enrolled(s);
+          await hostRow(s, { ...HOST_ROW, release: { ref: { eq: "vault-ref-1" }, version: "3" } });
+          const r = (await createApproval(s, { ...(await hostInput({ release: { ref: "vault-ref-1", version: "3" } })), standing: { policy: ON, alwaysAsk: false } }, deps())) as { approvalId: string };
+          const g = s.storage.sql.exec<{ releaseRef: string; releaseHosts: string | null }>('SELECT releaseRef, releaseHosts FROM "grant" WHERE approvalId = ?', r.approvalId).one();
+          expect(g).toEqual({ releaseRef: await releaseRefOf("vault-ref-1", "3"), releaseHosts: JSON.stringify([SITE]) });
+        },
+        { clock: clock() },
+      );
+    });
+  });
+});
+
+describe("the owner's view of a signing approval carries no key label (final reviews: item 4 and sec-final L3)", async () => {
+  const { ownerViewOf } = await import("../../src/user/create-service");
+  const { storeEntryLabels } = await import("../../src/user/entry-labels");
+  const { ensureUserSchema } = await import("../../src/storage/migrate");
+  const { sshSign, stored } = await import("../site/approval-views");
+
+  it("a label stored for the key's entry ref is not shown: nothing binds an entry title to the verified public key", async () => {
+    await inUserDo(async (s) => {
+      const sql = s.storage.sql;
+      ensureUserSchema(sql);
+      const signRequest = sshSign("login").sign!;
+      const rec = stored({ deployment: "pp-device", provider: "pp", capability: "pp:ssh-sign", targetKind: "ssh-sign", targetValue: signRequest.key.fingerprint, signRequest });
+      storeEntryLabels(sql, [{ ref: signRequest.entryRef, label: "Work laptop key" }], 2);
+      const view = ownerViewOf(sql, rec);
+      expect(Object.keys(view)).not.toContain("signKeyLabel");
+      expect(JSON.stringify(view)).not.toContain("Work laptop key");
+      expect(view.sign).toEqual(signRequest);
+    });
+  });
+});
+
+describe("a signing approval's vault key title (plan 2026-12-18 ssh key title)", async () => {
+  const { buildSignDisplay, checkSignRequest, readSignRequest, PP_SIGN_CAPABILITY, SSH_SIGN_TARGET_KIND } = await import("@papers-please/contract");
+  const { storedSignRequestOf, signSessionRefOf } = await import("../../src/user/create-service");
+  const { readStoredSignRequest } = await import("../../src/user/approvals");
+  const { loginWire, signBody } = await import("../support/ssh-sign");
+
+  async function newPoint(): Promise<Uint8Array> {
+    const kp = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
+    return new Uint8Array((await crypto.subtle.exportKey("raw", kp.publicKey)) as ArrayBuffer);
+  }
+
+  /** A signing create input as `createSignApproval` builds it, with `keyLabel` in its sign part when given (`display` from `displayLabel`). */
+  async function signInput(s: UserState, o: { keyLabel?: unknown; displayLabel?: string } = {}): Promise<CreateApprovalInput> {
+    const point = await newPoint();
+    const deviceId = await deviceIdOf(point);
+    const r = insertDevice(s, { deviceId, publicKey: b64urlEncode(point), name: "laptop-name-marker", assurance: "tpm", platform: "macos", assertionRef: "Y3JlZC0x", expiryDays: null, allowedRefs: ["*"] });
+    if (!r.ok) throw new Error(r.code);
+    const { wire } = await loginWire();
+    const body = await signBody(deviceId, wire);
+    const read = readSignRequest(wire);
+    if (!read.ok) throw new Error(read.code);
+    const checked = await checkSignRequest(read.sign, ["ssh-ed25519"]);
+    if (!checked.ok) throw new Error(checked.code);
+    const facts = checked.facts;
+    const shown = await buildSignDisplay(facts, { name: "laptop-name-marker", assurance: "tpm" }, o.displayLabel);
+    const sessionRef = await signSessionRefOf(deviceId, body.requestDigest);
+    return {
+      request: {
+        caller: { principal: deviceId, sessionRef },
+        capability: PP_SIGN_CAPABILITY,
+        target: { kind: SSH_SIGN_TARGET_KIND, value: facts.key.fingerprint },
+        display: shown.display,
+        requestDigest: body.requestDigest,
+        displayDigest: shown.displayDigest,
+        tier: 2,
+        minTier: 2,
+        grant: "once",
+        channel: "push",
+        action: shown.action,
+        idempotencyKey: body.requestDigest + shown.displayDigest + sessionRef,
+      },
+      deployment: PP_DEPLOYMENT,
+      provider: PP_PROVIDER,
+      terms: { tier: 2, approvalTtlSeconds: 120, grant: "once", policyVersion: 1, releaseWindowSeconds: 600, onceGrantSeconds: 300, alwaysAsk: false },
+      limits: { ...(await makeInput()).limits },
+      approver: APPROVER,
+      approverStale: false,
+      tenant: { slug: "acme", host: HOST },
+      signRequest: { deviceId, facts, publicKey: wire.publicKey as string, ...(Object.hasOwn(o, "keyLabel") ? { keyLabel: o.keyLabel as string } : {}) },
+    };
+  }
+
+  function expectInvalid(p: Promise<unknown>): Promise<void> {
+    return p.then(
+      (r) => {
+        throw new Error(`expected invalid_request, got ${JSON.stringify(r)}`);
+      },
+      (e: unknown) => {
+        expect(isRefusal(e, "invalid_request"), String(e)).toBe(true);
+      },
+    );
+  }
+
+  it("storedSignRequestOf keeps keyLabel only when given; checkSign refuses a keyLabel that is not a usable label", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const titled = await signInput(s, { keyLabel: "SSH Proxymoxy root key pair", displayLabel: "SSH Proxymoxy root key pair" });
+        const g = titled.signRequest!;
+        expect(Object.hasOwn(storedSignRequestOf(g.facts, g.publicKey), "keyLabel")).toBe(false);
+        expect(Object.hasOwn(storedSignRequestOf(g.facts, g.publicKey, undefined), "keyLabel")).toBe(false);
+        expect(storedSignRequestOf(g.facts, g.publicKey, "SSH Proxymoxy root key pair").keyLabel).toBe("SSH Proxymoxy root key pair");
+        // created with the title: the row keeps it; without: the row has no keyLabel member
+        const a = (await createApproval(s, titled, deps())) as { approvalId: string };
+        expect(rowById(s.storage.sql, a.approvalId)!.signRequest!.keyLabel).toBe("SSH Proxymoxy root key pair");
+        const plain = (await createApproval(s, await signInput(s), deps())) as { approvalId: string };
+        expect(Object.hasOwn(rowById(s.storage.sql, plain.approvalId)!.signRequest!, "keyLabel")).toBe(false);
+        for (const bad of ["", " ", "͏", "x".repeat(201), "bidi ‮ override", "zero​width", "line\nbreak", "lone \ud800 surrogate", 7, null]) {
+          await expectInvalid(createApproval(s, await signInput(s, { keyLabel: bad }), deps()));
+        }
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("readStoredSignRequest reads keyLabel, and a stored keyLabel that is blank, unclean or over 200 units is damaged", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const g = (await signInput(s)).signRequest!;
+        const base = storedSignRequestOf(g.facts, g.publicKey);
+        expect(readStoredSignRequest(JSON.stringify(base))).toEqual(base);
+        expect(Object.hasOwn(readStoredSignRequest(JSON.stringify(base))!, "keyLabel")).toBe(false);
+        const withLabel = { ...base, keyLabel: "x".repeat(200) };
+        expect(readStoredSignRequest(JSON.stringify(withLabel))).toEqual(withLabel);
+        for (const bad of ["", " ", "͏", "x".repeat(201), "bidi ‮ override", "zero​width", "two  spaces", "line\nbreak", 7, null, ["x"]]) {
+          expect(readStoredSignRequest(JSON.stringify({ ...base, keyLabel: bad })), JSON.stringify(bad)).toBeNull();
+        }
       },
       { clock: clock() },
     );

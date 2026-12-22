@@ -33,6 +33,7 @@ pp-core = { workspace = true }
 pp-hpke = { workspace = true }
 pp-mask = { workspace = true }
 pp-sign = { workspace = true }
+pp-ssh = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 signal-hook = { workspace = true }

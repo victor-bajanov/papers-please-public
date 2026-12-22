@@ -12,6 +12,7 @@ import {
   BINDING_LIMITS,
   DISPLAY_REFUSAL_CODES,
   LIMITS,
+  UNMASKED_HEADLINE_SUFFIX,
   buildDeviceDisplay,
   canonicalDisplayBytes,
   displayDigestHex,
@@ -103,7 +104,7 @@ describe("the device Display and action (PROTOCOL.md §8)", () => {
       expect([0, 2, 4], c.name).toContain([...r.action].filter((ch) => ch === "`").length);
       built++;
     }
-    expect([built, anchors]).toEqual([23, 1]);
+    expect([built, anchors]).toEqual([25, 1]);
   });
 
   it("every display refusal gives its code", async () => {
@@ -115,7 +116,7 @@ describe("the device Display and action (PROTOCOL.md §8)", () => {
       ran++;
     }
     expect(ran).toBe(10);
-    expect(ran + 24).toBe(v.cases.length);
+    expect(ran + 26).toBe(v.cases.length);
   });
 
   it("reads the device label once, so a getter cannot swap the name or assurance after its check (review 4)", async () => {
@@ -270,5 +271,39 @@ describe("the device Display bounds come from LIMITS (S7 alt-1)", () => {
     expect(r.display.headline.length).toBeLessThan(LIMITS.display.headline);
     expect(r.action.endsWith(`with ${BINDING_LIMITS.variables} secrets`)).toBe(true);
     expect(r.action.length).toBeLessThanOrEqual(LIMITS.action);
+  });
+});
+
+describe("the unmasked headline (PROTOCOL.md §8.2 revision 2; plan NM3)", () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const byName = (name: string): any => vector("display.json").cases.find((c: { name: string }) => c.name === name);
+
+  it("the unmasked headline has the suffix, the action and facts are unchanged, displayDigest differs from the masked twin", async () => {
+    expect(UNMASKED_HEADLINE_SUFFIX).toBe(", output not masked");
+    const masked = byName("git provider, two variables (main scenario)");
+    const off = byName("git provider, two variables (main scenario), masking off");
+    expect(off.binding.masking).toBe("off");
+    const { masking: _, ...stripped } = off.binding;
+    expect(stripped).toEqual(masked.binding);
+    const m = await buildDeviceDisplay(valid(structuredClone(masked.binding)), masked.device);
+    const o = await buildDeviceDisplay(valid(structuredClone(off.binding)), off.device);
+    if (!m.ok || !o.ok) throw new Error("refused");
+    expect(o.display.headline).toBe(m.display.headline + UNMASKED_HEADLINE_SUFFIX);
+    expect(o.action).toBe(m.action);
+    expect(o.display.items).toEqual(m.display.items);
+    expect(o.display.requestLine).toBe(m.display.requestLine);
+    expect(Object.entries(o.display.facts)).toEqual(Object.entries(m.display.facts));
+    expect(o.displayDigest).not.toBe(m.displayDigest);
+    expect(m.displayDigest).toBe(masked.expect.displayDigest);
+    expect(o.displayDigest).toBe(off.expect.displayDigest);
+  });
+
+  it("the worst-case unmasked headline is 145 and passes the LIMITS bound", async () => {
+    const c = byName("worst case headline: 64-character device name, 25 variables, enclave-app-bound, masking off");
+    const r = await buildDeviceDisplay(valid(structuredClone(c.binding)), c.device);
+    if (!r.ok) throw new Error(`refused ${r.code}`);
+    expect(r.display.headline.length).toBe(145);
+    expect(r.display.headline.endsWith(UNMASKED_HEADLINE_SUFFIX)).toBe(true);
+    expect(r.display.headline.length).toBeLessThanOrEqual(LIMITS.display.headline);
   });
 });

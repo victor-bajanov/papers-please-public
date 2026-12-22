@@ -11,9 +11,11 @@ import { canonicalSpec, effectiveLimits, notAfterOf, specDigest, specDigestSync,
 import { effects, publish } from "../../src/user/approvals";
 import { flushOutbox, listHistory, outboxRows, tidy as tidyHistory } from "../../src/user/history";
 import { ensureUserSchema } from "../../src/storage/migrate";
+import { completeReviewInTx, insertReviewInTx, type ReviewOutcome } from "../../src/user/review-store";
 import {
   MAX_LIVE_STANDING,
   ROLLING_HOUR_MS,
+  EXCLUSION_REASONS,
   STANDING_ISSUER,
   STANDING_KEEP_MS,
   STANDING_USE_KEEP_MS,
@@ -28,6 +30,7 @@ import {
   recordSkipInTx,
   recordUseInTx,
   revokeAllInTx,
+  revokeForDeviceInTx,
   revokeInTx,
   standingRpc,
   tidy,
@@ -39,8 +42,10 @@ import type { UserState } from "../../src/user/state";
 import { isRefusal } from "../../src/util/errors";
 import { newId } from "../../src/util/ids";
 import { ref12 } from "../../src/util/lp";
-import { clock, newPending, recordingPort } from "./approval-fixtures";
-import { CEIL, CRED_REF, MARKERS, TEST_DEVICE, ensureTestDevice, insertDeviceRow, configuredRaw, deviceMatcher, makeRow, newDeviceKey, providerMatcher, timedRaw } from "./standing-fixtures";
+import { clock, enrolled, fakePush, makeInput, newPending, recordingPort } from "./approval-fixtures";
+import { createApproval } from "../../src/user/create-service";
+import { SITE_TARGET_KIND, type SiteReleaseEntry } from "@papers-please/contract";
+import { CEIL, CRED_REF, FAKE_DEVICE_ID, MARKERS, TEST_DEVICE, ensureTestDevice, insertDeviceRow, configuredRaw, deviceMatcher, makeRow, newDeviceKey, providerMatcher, timedRaw } from "./standing-fixtures";
 import { revokeDevice } from "../../src/user/devices";
 import { inUserDo, newHarnessStub } from "./support";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
@@ -465,6 +470,47 @@ describe("live rows", () => {
       { clock: clock() },
     );
   });
+
+  it("signing rows (SB17): stored as device with matcherKind sign, read only as sign rows; a kind column that disagrees with the spec is damaged", async () => {
+    await inUserDo(
+      async (s) => {
+        const sql = s.storage.sql;
+        const signMatcher = {
+          callerKind: "sign",
+          deviceId: FAKE_DEVICE_ID,
+          entryRef: "ssh-key-ref",
+          keyFingerprint: "SHA256:" + "A".repeat(43),
+          purpose: "login",
+          login: { user: "git", destinations: ["SHA256:" + "B".repeat(42) + "A"], hops: [] },
+        };
+        ensureTestDevice(s);
+        const sign = (await makeRow(s, configuredRaw(signMatcher))).standingId;
+        const device = (await makeRow(s, configuredRaw())).standingId;
+        expect(rowOf(s, sign)).toMatchObject({ callerKind: "device", matcherKind: "sign", deviceId: FAKE_DEVICE_ID });
+        expect(rowOf(s, device)).toMatchObject({ callerKind: "device", matcherKind: null });
+        const read = (kind: "sign" | "device" | "provider") => split(s.storage.transactionSync(() => liveRowsInTx(sql, kind, s.now(), CEIL)));
+        expect(read("sign").live.map((x) => [x.standingId, x.spec.matcher.callerKind])).toStrictEqual([[sign, "sign"]]);
+        expect(read("device").live.map((x) => x.standingId)).toStrictEqual([device]);
+        expect(read("provider").live).toStrictEqual([]);
+
+        // a device row marked sign is read with the sign rows, damaged; a sign row unmarked is read with the device rows, damaged
+        sql.exec("UPDATE standing SET matcherKind = 'sign' WHERE standingId = ?", device);
+        sql.exec("UPDATE standing SET matcherKind = NULL WHERE standingId = ?", sign);
+        expect(read("sign")).toMatchObject({ live: [], damaged: [{ standingId: device }] });
+        expect(read("device")).toMatchObject({ live: [], damaged: [{ standingId: sign }] });
+        // the column's CHECK admits only NULL or 'sign'
+        expect(() => sql.exec("UPDATE standing SET matcherKind = 'device' WHERE standingId = ?", sign)).toThrow();
+        // revoking the device ends a sign row by the existing cascade
+        sql.exec("UPDATE standing SET matcherKind = 'sign' WHERE standingId = ?", sign);
+        sql.exec("UPDATE standing SET matcherKind = NULL WHERE standingId = ?", device);
+        expect(read("sign").live.map((x) => x.standingId)).toStrictEqual([sign]);
+        s.storage.transactionSync(() => revokeForDeviceInTx(s, effects(), FAKE_DEVICE_ID, "device", s.now()));
+        expect(rowOf(s, sign)).toMatchObject({ revokedBy: "device" });
+        expect(read("sign").live).toStrictEqual([]);
+      },
+      { clock: clock() },
+    );
+  });
 });
 
 describe("uses and skips", () => {
@@ -569,6 +615,71 @@ describe("uses and skips", () => {
         for (const b of bad) expect(refusalOf(() => inTx(s, (fx) => recordSkipInTx(s, fx, { standingId: id, now: s.now(), policyVersion: 4, ...b } as never))), JSON.stringify(b)).toBe("invalid_request");
         // an unknown id writes nothing
         expect(inTx(s, (fx) => recordSkipInTx(s, fx, { standingId: newId(), now: s.now(), policyVersion: 4, outcome: "limited", reason: "maxUses" }))).toBe(false);
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("EXCLUSION_REASONS no longer holds releaseSet: recordSkipInTx refuses it", async () => {
+    // SR5: nothing produces the reason any more, so the store writes no new line with it
+    expect(EXCLUSION_REASONS).not.toContain("releaseSet");
+    await inUserDo(
+      async (s) => {
+        const { standingId: id } = await makeRow(s, configuredRaw(deviceMatcher()));
+        for (const outcome of ["excluded", "limited"]) {
+          expect(refusalOf(() => inTx(s, (fx) => recordSkipInTx(s, fx, { standingId: id, now: s.now(), policyVersion: 4, outcome, reason: "releaseSet" } as never))), outcome).toBe("invalid_request");
+        }
+        expect(standingEvents(s).filter((h) => h.event === "standing.excluded")).toHaveLength(0);
+        // the other pre-exclusions are still written
+        expect(inTx(s, (fx) => recordSkipInTx(s, fx, { standingId: id, now: s.now(), policyVersion: 4, outcome: "excluded", reason: "credentialChange" }))).toBe(true);
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("the review gate states (SR-D14) are exclusion reasons: recordSkipInTx writes each as a standing.excluded line, never as a limit; an unknown review state is refused", async () => {
+    const review = ["reviewMismatch", "reviewDangerous", "reviewUnavailable", "reviewMissing"] as const;
+    for (const r of review) expect(EXCLUSION_REASONS).toContain(r);
+    await inUserDo(
+      async (s) => {
+        const { standingId: id } = await makeRow(s, configuredRaw(deviceMatcher()));
+        const before = rowOf(s, id);
+        for (const reason of review) expect(inTx(s, (fx) => recordSkipInTx(s, fx, { standingId: id, now: s.now(), policyVersion: 4, outcome: "excluded", reason })), reason).toBe(true);
+        expect(rowOf(s, id)).toStrictEqual(before);
+        const ev = standingEvents(s).reverse().filter((h) => h.event === "standing.excluded");
+        expect(ev.map((h) => h.entry.state)).toStrictEqual([...review]);
+        expect(ev.map((h) => h.entry.displaySnapshot)).toStrictEqual(review.map((reason) => ({ reason })));
+        for (const reason of review) {
+          expect(refusalOf(() => inTx(s, (fx) => recordSkipInTx(s, fx, { standingId: id, now: s.now(), policyVersion: 4, outcome: "limited", reason } as never))), reason).toBe("invalid_request");
+        }
+        for (const reason of ["reviewed", "reviewTimeout", "ReviewMismatch", "review", "not-reviewed", "matches"]) {
+          expect(refusalOf(() => inTx(s, (fx) => recordSkipInTx(s, fx, { standingId: id, now: s.now(), policyVersion: 4, outcome: "excluded", reason } as never))), reason).toBe("invalid_request");
+        }
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("reviewUnavailable carries its why (SR-D14) on the history row and the AUDIT line; a why on any other reason, or outside REVIEW_WHY, is refused", async () => {
+    await inUserDo(
+      async (s) => {
+        const lines = captureLog();
+        const { standingId: id } = await makeRow(s, configuredRaw(deviceMatcher()));
+        const fx = effects();
+        expect(s.storage.transactionSync(() => recordSkipInTx(s, fx, { standingId: id, now: s.now(), policyVersion: 4, outcome: "excluded", reason: "reviewUnavailable", why: "timeout" }))).toBe(true);
+        publish(s, fx, { auditPort: recordingPort() });
+        const ev = standingEvents(s).filter((h) => h.event === "standing.excluded");
+        expect(ev[0]!.entry.displaySnapshot).toStrictEqual({ reason: "reviewUnavailable", why: "timeout" });
+        await new Promise((r) => setTimeout(r, 0));
+        const line = lines.find((l) => l.includes('"standing.excluded"'));
+        expect(line).toContain('"why":"timeout"');
+        for (const b of [
+          { reason: "reviewMismatch", why: "timeout" },
+          { reason: "reviewUnavailable", why: "MARKWHY" },
+          { reason: "reviewUnavailable", why: 1 },
+        ]) {
+          expect(refusalOf(() => inTx(s, (f) => recordSkipInTx(s, f, { standingId: id, now: s.now(), policyVersion: 4, outcome: "excluded", ...b } as never))), JSON.stringify(b)).toBe("invalid_request");
+        }
       },
       { clock: clock() },
     );
@@ -1088,6 +1199,7 @@ describe("RPC surface", () => {
           assurance: null,
           entryRefs: [],
           releaseRef: "ppdevitem00000000000000001",
+          releaseSet: false,
           gitCollected: false,
           fieldsFit: true,
         });
@@ -1096,6 +1208,144 @@ describe("RPC surface", () => {
         expect(await rpc.standingOffer(id)).toBeNull();
         const plain = await newPending(s, { sessionRef: "fedcba9876543210" });
         expect(await rpc.standingOffer(plain)).toMatchObject({ callerKind: "provider", releaseRef: null, fieldsFit: true });
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("standingOffer for a set approval: releaseSet true, entryRefs every ref, releaseRef null, fieldsFit", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const rpc = standingRpc(s, { auditPort: recordingPort() });
+        const entries: SiteReleaseEntry[] = [
+          { host: "example.com", ref: "ppdevitem00000000000000001" },
+          { host: "login.example.com", ref: "ppdevitem00000000000000002", version: "3" },
+          { host: "www.example.com", ref: "ppdevitem00000000000000003" },
+        ];
+        const base = await makeInput({ sessionRef: "0123456789abcdee" });
+        const r = await createApproval(
+          s,
+          { ...base, request: { ...base.request, target: { kind: SITE_TARGET_KIND, value: "example.com" }, display: { headline: "Sign in", facts: {}, items: entries.map((e) => e.host) }, releases: entries } },
+          { fetch: fakePush().fetch, auditPort: recordingPort() },
+        );
+        if (r.status !== "pending") throw new Error(r.status);
+        expect(await rpc.standingOffer(r.approvalId)).toStrictEqual({
+          callerKind: "provider",
+          assurance: null,
+          entryRefs: entries.map((e) => e.ref),
+          releaseRef: null,
+          releaseSet: true,
+          gitCollected: false,
+          fieldsFit: true,
+        });
+        // a plain provider approval is not a set
+        const plain = await newPending(s, { sessionRef: "fedcba9876543210" });
+        expect(await rpc.standingOffer(plain)).toMatchObject({ releaseSet: false, entryRefs: [] });
+      },
+      { clock: clock() },
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// allowUnusedSecrets (script review: the amber caution box)
+
+/** A finished review of `approvalId` with `outcome` (a provider review row, no files). */
+function storeReview(s: UserState, approvalId: string, outcome: ReviewOutcome | null): void {
+  const sql = s.storage.sql;
+  ensureUserSchema(sql);
+  s.storage.transactionSync(() => {
+    insertReviewInTx(sql, {
+      approvalId,
+      kind: "provider",
+      state: "reviewing",
+      intentDigest: null,
+      files: [],
+      inline: [],
+      unresolved: [],
+      remote: [],
+      contents: [],
+      inputBytes: 0,
+      deviceId: null,
+      standingHold: null,
+      deadline: s.now() + MIN,
+      createdAt: s.now(),
+    });
+    if (outcome !== null) completeReviewInTx(sql, approvalId, outcome, s.now());
+  });
+}
+
+const REVIEWED = { status: "reviewed", description: "Lists the releases", accuracy: "matches", dangerous: false, reasons: [], remoteSeen: [], model: "m", promptVersion: "rv4", cacheHit: false } as const;
+const UNUSED = { code: "unused-secret", text: "GH_TOKEN is released but nothing reads it" } as const;
+const CAUTION: ReviewOutcome = { ...REVIEWED, reasons: [UNUSED] };
+
+describe("allowUnusedSecrets", () => {
+  it("a timed row made from an approval whose finished review matched with an unused-secret note allows unused secrets; every other row does not", async () => {
+    await inUserDo(
+      async (s, t) => {
+        const cases: [string, ReviewOutcome | null | "none", "timed" | "configured" | "timed-no-from", number][] = [
+          ["caution", CAUTION, "timed", 1],
+          ["green", REVIEWED, "timed", 0],
+          ["incomplete with the note", { ...REVIEWED, accuracy: "incomplete", reasons: [UNUSED, { code: "undisclosed-action", text: "x" }] }, "timed", 0],
+          ["contradicts with the note", { ...REVIEWED, accuracy: "contradicts", reasons: [UNUSED] }, "timed", 0],
+          ["dangerous with the note", { ...REVIEWED, dangerous: true, reasons: [UNUSED, { code: "persistence", text: "x" }] }, "timed", 0],
+          ["not reviewed", { status: "not-reviewed", why: "timeout" }, "timed", 0],
+          ["still reviewing", null, "timed", 0],
+          ["no review row", "none", "timed", 0],
+          ["a timed row with no approval", CAUTION, "timed-no-from", 0],
+          ["a configured row from a caution approval", CAUTION, "configured", 0],
+        ];
+        for (const [what, outcome, kind, want] of cases) {
+          t.clock.advance(1000);
+          const fromApprovalId = newId();
+          if (outcome !== "none") storeReview(s, fromApprovalId, outcome);
+          const raw = kind === "configured" ? configuredRaw(providerMatcher()) : timedRaw({}, 15);
+          const made = await makeRow(s, raw, kind === "timed-no-from" ? {} : { fromApprovalId });
+          expect(rowOf(s, made.standingId)!.allowUnusedSecrets, what).toBe(want);
+        }
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("a review table that cannot be read allows nothing (fail closed), and the row is still made", async () => {
+    await inUserDo(
+      async (s) => {
+        const fromApprovalId = newId();
+        storeReview(s, fromApprovalId, CAUTION);
+        s.storage.sql.exec("ALTER TABLE review RENAME TO review_gone");
+        const made = await makeRow(s, timedRaw({}, 15), { fromApprovalId });
+        expect(rowOf(s, made.standingId)!.allowUnusedSecrets).toBe(0);
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("live rows and the /grants list carry the flag; the creation line's summary says so only when it is on", async () => {
+    await inUserDo(
+      async (s, t) => {
+        const port = recordingPort();
+        const caution = newId();
+        storeReview(s, caution, CAUTION);
+        const on = await makeRow(s, timedRaw({}, 60), { fromApprovalId: caution }, { auditPort: port });
+        t.clock.advance(1000);
+        const off = await makeRow(s, timedRaw({}, 60), {}, { auditPort: port });
+        const live = split(s.storage.transactionSync(() => liveRowsInTx(s.storage.sql, "device", s.now(), CEIL))).live;
+        expect(live.map((x) => [x.standingId, x.allowUnusedSecrets])).toStrictEqual([
+          [on.standingId, true],
+          [off.standingId, false],
+        ]);
+        const list = await standingRpc(s, { auditPort: port }).listStanding(CEIL);
+        expect(list.map((x) => [x.standingId, x.allowUnusedSecrets])).toStrictEqual([
+          [on.standingId, true],
+          [off.standingId, false],
+        ]);
+        await flushOutbox(s, port);
+        await new Promise((r) => setTimeout(r, 0));
+        const created = port.rows.filter((r) => r.event === "standing.created");
+        expect(created.find((r) => r.actor?.subject === on.standingId)!.displaySnapshot).toMatchObject({ allowUnusedSecrets: true });
+        expect(created.find((r) => r.actor?.subject === off.standingId)!.displaySnapshot).not.toHaveProperty("allowUnusedSecrets");
       },
       { clock: clock() },
     );

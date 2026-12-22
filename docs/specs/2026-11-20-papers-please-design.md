@@ -1,12 +1,18 @@
 # Papers Please — Design
 
-**Name:** Papers Please (`papers-please`), a nod to the 2013 game. Renamed from "Countersign" on 2026-11-20 after a name scan found several AI-agent approval products already using that name.
+**Name:** Papers Please (`papers-please`), a nod to the 2013 game.
 
 **Date:** 2026-11-20
-**Status:** Accepted, and built through phase 4 (status 2026-12-08). In
+**Status:** Accepted, and built through phase 5 (status 2026-12-19). In
 production for one tenant since 2026-11-27 (approvals) and
-2026-12-03 (vault, `pp` releases only). Phase 5 (browser provider) is not
-started. Per-phase status is in §11.
+2026-12-03 (vault, `pp` releases only). Phase 5 (browser provider) is built
+as a consumer in the Codemode scaffold and registered as a provider and vault
+consumer in dev and production (papers-please #49, #50). Merged to `main`
+since 2026-12-08: standing approvals (#58), site release sets (#71, #73),
+SSH signing with `pp` (#78) and unmasked output (#79). Built since, not
+deployed: script review and stated intent (`pp run --intent`, the review
+Worker; its gate on standing approvals ships off). Per-phase status is
+in §11.
 **Scope:** out-of-band human approval and approval-gated secret release for
 any Worker in the same Cloudflare account; the first caller is the Codemode
 MCP scaffold
@@ -19,7 +25,22 @@ integration is `docs/specs/2026-11-20-papers-please-integration-design.md` in
 dropped), the phase-0 spike findings (§5.6, §5.8, §9.1, §10, §11), and the
 planned `pp` command-line caller with a Secure Enclave device key (D20, §5.13);
 2026-12-09, standing approvals (D21, §5.14; plan
-`docs/plans/2026-12-08-standing-approvals.md`, cited as SA-Rn for its rulings)
+`docs/plans/2026-12-08-standing-approvals.md`, cited as SA-Rn for its rulings);
+2026-12-13, site release sets and the cap on live released hosts
+(papers-please #70, §5.10 "Site release sets"; plan
+`docs/plans/2026-12-13-provider-release-set.md`, cited as RSn for its
+decisions; contract 0.6.0); 2026-12-14, standing approvals for site
+release sets (papers-please #72, §5.14; plan
+`docs/plans/2026-12-14-standing-release-sets.md`, cited as SRn for its
+decisions; no contract change); 2026-12-16, SSH signing with `pp`
+(papers-please #46, #78; §5.10 "SSH signing"; plan
+`docs/plans/2026-11-29-pp-ssh-agent.md`; contract 0.7.0); 2026-12-17,
+unmasked output with `pp run --no-masking` (papers-please #77, #79; §5.13,
+§15; `DEVICE_CONTRACT` 2); 2026-12-19, script review and stated intent
+(`docs/specs/2026-12-19-script-review-and-intent-design.md`, cited as
+"review spec §n", decisions D22–D30; D2's stated exceptions, §2.2, §3.5,
+§5.3, §5.9, §5.10, §5.13, §5.14, §7.2 threats 34–39, §7.3 R-R1 to R-R6;
+`DEVICE_CONTRACT` 3, contract 0.8.0)
 **Visual companion:** published separately as an artifact ("Papers Please
 Design"). An older one ("Approval Module Design") predates the split and
 shows the vault inside the consumer
@@ -97,7 +118,7 @@ Twenty-one decisions carry the design:
 | # | Decision | Why |
 |---|---|---|
 | D1 | The caller decides *what* needs approval; Papers Please decides *how* it is approved. In the Codemode scaffold, `decision: "elicit"` stays the only trigger, with no new classification. | Every existing `elicit` entry and inspector becomes approvable with no provider change. |
-| D2 | **Replay, not resume.** A gated call returns `pending`; after approval the model re-sends the *same* request and a digest-bound grant lets it through. | Keeps "inspected == approved == sent" **[code: `SurfaceReviewEntry.normalizeBody` contract]**; no request bodies stored. |
+| D2 | **Replay, not resume.** A gated call returns `pending`; after approval the model re-sends the *same* request and a digest-bound grant lets it through. | Keeps "inspected == approved == sent" **[code: `SurfaceReviewEntry.normalizeBody` contract]**; no request bodies stored. Stated exceptions (review spec §5.7): the script, argument and import text a revision 3 `pp run` sends, and the model's review text, kept in the owner's `UserDO` for 30 days; a signed git object's message, display-only, kept 30 days after its approval ends (§5.10). |
 | D3 | A grant is bound to `requestDigest` **and** `displayDigest`. | If upstream state changes between approval and replay (the stored contact, the stored event), the re-rendered dialog differs and a new approval is needed. |
 | D4 | One origin per tenant (`approve-<tenant>.<domain>`), each with its own Access application, WebAuthn RP ID and push scope. | Tenant isolation is carried by the browser's own origin model and by the Access `aud`, not by a filter. |
 | D5 | Durable Objects are named from server-derived identity only: `u:<tenant>:<userId>` and `t:<tenant>`. No handler takes tenant or user from request input. | Cross-tenant and cross-user access has no code path, not a guarded one. |
@@ -117,6 +138,9 @@ Twenty-one decisions carry the design:
 | D19 | **Push is the delivery channel for every caller and client.** An approval is delivered by Web Push to every device the approver enrolled; the caller gets `pending` with the approval page `url` as a convenience link. URL-mode MCP elicitation is not used (dropped 2026-11-20, §6.3, §12). `ApprovalRequest.channel` stays in the contract with `"push"` the only accepted value and `"url"` reserved, so URL mode could return without a contract version bump. (§2.6.) | URL mode puts the prompt wherever the client runs, not on the devices the approver chose, which fails unattended, cloud and Cowork sessions; push reaches phone and laptop alike (first decision wins) and is out of band from the client the model drives. The first caller's spike A3 showed codemode 0.4.2 loses a `-32042` thrown during a tool call (A3). |
 | D20 | **A command-line caller with a device key in the Secure Enclave is built for macOS (`pp-agent`, 2026-11-27).** `pp run -- <command>` asks for approval, then injects released secrets into one child process. The device key is non-exportable and meant to be used only through Papers Please's signed helper (the team's signing identity is the boundary: anything it signs can reach the key; §5.13); requests are signed per device (RFC 9421); `pp` waits for the decision rather than replaying; grants bind the exact argv, directory, variable mapping and device, plus facts from optional context providers (git first). (§5.13) | Lets a remotely driven agent use a secret when the owner is reachable only by phone, without a credential any shell can read from the keychain. |
 | D21 | **Standing approvals: a decision without a human, created by the owner (2026-12-08).** A standing approval is a record in the user's own `UserDO`, created with a fresh T2 passkey assertion over its spec digest: **timed**, from the approval page (this request's fields, exact; life 15 m, 1 h, 4 h, 12 h or 24 h), or **configured**, on `/grants` (each string field exact or an RE2 pattern; life 1..90 days). On a matching request it is a decision source, not a grant: the approval is inserted already `approved` with the standing actor, a `once` grant is minted, and the grant, redeem and release path is unchanged. The caller still sees `pending` first (no wire change). Tenant policy sets ceilings only, re-applied at every use; off by default; an admin can revoke but never create one. (§5.14.) | Repeated work (a nightly `pp run`, ten deploys in an afternoon) should not need a tap each time. Reusable grants cannot span `pp` runs or sessions without dropping the `recipientKey` binding (§12), so reuse happens one step earlier, at the decision. |
+
+Decisions D22 to D30 (script review and stated intent) are in the review
+spec §1.
 
 ---
 
@@ -242,7 +266,7 @@ The vault Worker exports:
 
 | Export | Kind | Reached by | Purpose |
 |---|---|---|---|
-| `default` | `fetch` handler | `pp` devices only, through one zone route per tenant host (dev, and prod from the vault-backend plan's phase C, C19); no custom domain | Serves only `POST /device/v1/release` on a host `DEVICE_RELEASE` names (§5.13, phase 4b D2). 404 (empty body) for anything on a host `DEVICE_RELEASE` does not name; on a named host, `not_found` for every other path and the PROTOCOL §13.9 errors (405, 400, 413) on the release path; with `DEVICE_RELEASE` absent or `"{}"`, 404 for everything |
+| `default` | `fetch` handler | `pp` devices only, through two zone routes per tenant host (dev, and prod from the vault-backend plan's phase C, C19); no custom domain | Serves only `POST /device/v1/release` and `POST /device/v1/sign` on a host `DEVICE_RELEASE` names (§5.13, phase 4b D2; §5.10 "SSH signing"). 404 (empty body) for anything on a host `DEVICE_RELEASE` does not name; on a named host, `not_found` for every other path and the PROTOCOL §13.9 errors (405, 400, 413) on those two paths; with `DEVICE_RELEASE` absent or `"{}"`, 404 for everything |
 | `ConsumerApi` | `WorkerEntrypoint<Env, BindingProps>` | Consumer Workers, service binding only | List entry metadata for a host; release an entry's value against a grant (§5.10) |
 | `ConnectContainer` | Durable Object class with a Cloudflare Container (dev; prod from the vault-backend plan's phase C) | The vault Worker's own `CONNECT` binding, one instance named `connect` | Runs 1Password Connect (§5.10). Forwards only `GET /v1/vaults/<id>/items`, `GET /v1/vaults/<id>/items/<id>` and the readiness priming `GET /v1/vaults` to the container's port 8080, and has `ready()`; 404 for anything else, without starting the container |
 
@@ -278,6 +302,7 @@ Workers, as on `optical-trial`.
 | `DEVICE_SERVER_KEYS` | var (JSON) | `tenant → { serverKey, serverKeyId }`: the public point of each tenant's `pp` release-signing key, handed to devices in `enrol/status` and shown as a fingerprint on `/devices` (§5.13). The private key is a vault Worker secret and never comes here. Absent or `"{}"`: no tenant serves `pp`; malformed stops the Worker, like the other registries |
 | `SITE_RATE_LIMIT` | Rate Limiting binding | Per-IP limit on site routes and, under a `device:` key, on each `/device/v1/` request that passes the target, method, query and size checks, before any key lookup (on `release`, inside `verifyDeviceRelease`); approximate by design **[doc]** |
 | `DEPLOYMENT_NAME` | var | `approvals` / `approvals-dev`, as in every app |
+| `REVIEW` | service binding (optional) | The review Worker's `ReviewApi` entrypoint (review spec D22). Bound to `review` in production and to `review-dev` in the dev env; deploy that Worker first. Absent: every in-scope request is `not-reviewed` / `disabled` |
 
 Per-user limits are *not* on the Rate Limiting binding: its counters are
 per-location and eventually consistent **[doc]**. They live in `UserDO`.
@@ -303,8 +328,8 @@ All routes are on a tenant hostname. Tenant is resolved from `Host` through
 | `/link` | GET, POST | required + CSRF | Link a provider principal by user code (§3.3) |
 | `/admin/*` | GET, POST | required + CSRF + admin role + fresh assertion | Policy, directory, tickets, tenant audit; `standing-revoke-all` revokes every standing approval of one user (no admin action creates one, §3.5) |
 | `/sw.js`, `/manifest.webmanifest`, `/icons/*` | GET | **bypass** | Static, identical for everyone, no cookies read |
-| `/device/v1/{hello,enrol,enrol/status,approvals,approvals/get,approvals/cancel}` | POST | **bypass** | The `pp` `DeviceApi` (§5.13). Authenticated by the device key's request signature, not by Access; `hello` is unsigned |
-| `/device/v1/release` | POST | **bypass** | Served by the vault Worker, not this one: a zone route on the tenant host takes precedence over this Worker's custom domain for that one path (§5.13, phase 4b D2) |
+| `/device/v1/{hello,enrol,enrol/status,approvals,approvals/get,approvals/cancel,approvals/sign}` | POST | **bypass** | The `pp` `DeviceApi` (§5.13; `approvals/sign` for SSH signing, §5.10). Authenticated by the device key's request signature, not by Access; `hello` is unsigned |
+| `/device/v1/release`, `/device/v1/sign` | POST | **bypass** | Served by the vault Worker, not this one: a zone route on the tenant host takes precedence over this Worker's custom domain for each of these paths (§5.13, phase 4b D2; §5.10 "SSH signing") |
 
 A raw path under `/device/v1/` goes to the device handler ahead of the site
 pipeline, so no site route is reachable there and no device request reaches
@@ -573,7 +598,8 @@ interface TenantPolicy {
     coApprover?: "any_admin" | { userIds: string[] };   // T3
   }>;
   limits: { openPerUser: 3; createdPer10Min: 10; createdPerDay: 60;
-            denyCoolDownSeconds: 600; sessionLockAfterDenials: 3; sessionLockSeconds: 3600 };
+            denyCoolDownSeconds: 600; sessionLockAfterDenials: 3; sessionLockSeconds: 3600;
+            liveReleasedHostsPerSession?: 5 };   // 1..100; provider API only (§5.10 "Site release sets")
   linking: { byEmail: false };
   inBandFormAllowedForTier1: true;
   standing: {                        // §5.14; ceilings only, applied at creation and again at every use
@@ -584,6 +610,26 @@ interface TenantPolicy {
     usesPerHour: 30;                 // 1..3600: ceiling and default of each row's rolling hourly rate
     neverEntries: string[];          // ≤ 64 vault refs (VAULT_LIMITS grammar), never auto-approved
   };
+  sign: {                            // §5.10 "SSH signing"; ceilings only, applied at every sign
+    enabled: false;                  // off unless the tenant turns it on
+    algorithms: ["ssh-ed25519", "ssh-mldsa44-ed25519"];   // a subset of the contract's list, narrows only
+    usesPerHour: 60;                 // 1..3600: ceiling and default of a signing standing approval
+    allowForwarded: true;            // a forwarded login, or a bound forwarded SSHSIG, may be signed
+    minAssurance: "enclave-app-bound";   // devices below it may not ask to sign
+  };
+  review: {                          // review spec §5–§7
+    enabled: false;                  // sending code to the review Worker: opt-in
+    standingGate: false;             // wait for a passing review (review spec §6)
+    requireIntent: { provider: false };  // refuse in-scope provider requests without a reason
+    providerCapabilities: string[];  // ≤ 128 patterns (exact, or one trailing *); default:
+                                     // mail sends; Xero invoice, contact, bank, employee writes
+    budget: { perDevicePerHour: 30;  // 1..3600 reviews per rolling hour
+              perUserPerHour: 60;    // 1..3600
+              inputBytesPerUserPerDay: 33554432 };   // 1..1073741824 bytes per rolling day
+  };
+  audit: {
+    adminCanReadReview: false;       // read flagged review text (review spec §7)
+  };
 }
 ```
 
@@ -593,6 +639,40 @@ refused at validation, and one that cannot be read at use excludes the
 request (`unavailable`, §5.14). The resolved terms report a matching rule's
 `alwaysAsk` separately (it already forces `once`), so that a standing
 approval never decides such a request.
+
+A stored document without `review` or `audit` reads as their defaults
+(off). As for `sign`, every key of a present section is required and
+unknown keys are refused; each section is stored only when it differs from
+its default (`providerCapabilities` compared as a set), so a policy at the
+defaults still reads in a build that predates them, and a tenant that sets
+either cannot roll back to such a build. A `review` section that cannot be
+read at use is a fault: no review is called and the gate is treated as on,
+so no standing approval decides a request the review would cover. Turn
+`review.enabled` on only once the review Worker is deployed and bound
+(review spec §5.7 says what is sent), `review.requireIntent.provider` only
+once the scaffold that sends reasons is deployed, and `review.standingGate`
+only once the evaluation set has been run against the configured model.
+
+A stored document without `sign` reads as its defaults (disabled), as for
+`standing`. Every key of the section is required when it is present, and
+unknown keys are refused; `algorithms` is 1 or 2 names of the contract's
+`SSH_SIGN_ALGORITHMS`, without repeats. The section is read again, and
+refused as `unavailable` if it does not validate, on every `approvals/sign`
+and again when the vault asks to sign, so a change applies to the next
+signature. Lifetimes, `minNotify` and `neverEntries` of signing standing
+approvals come from `standing`; their hourly rate from `sign.usesPerHour`,
+which does not draw on `standing.usesPerHour`.
+
+`limits.liveReleasedHostsPerSession` (#70 D3, RS19) is optional on input:
+stored policies predate it, so a document without it validates and reads
+5. When present it must be an integer from 1 to 100; anything else is
+refused at validation (`invalid_request`). It is not a creation limit; at
+create it refuses only a set with more entries than the cap (§5.10 "Site
+release sets"), and the approvals Worker reads it from the current policy
+on every release verify. It is stored only when it differs from the
+default: a policy saved at the default is still readable by a build that
+predates the key, so a rollback keeps working; a tenant that sets another
+value cannot roll back to such a build.
 
 ### 3.6 Onboarding and offboarding
 
@@ -835,6 +915,60 @@ export interface ProviderApi {
 "another session's" and "another provider's", matching staging's "file not
 found or not yours" **[code]**.
 
+**Site release sets** (contract 0.6.0, #70; details in §5.10 "Site release
+sets"). `ApprovalRequest` and the other frozen types above are unchanged
+(RS1). A request that releases the sign-in entries of several hosts on one
+site is a `SiteReleaseApprovalRequest`, from `release-set.ts` in the
+contract. It is an exclusive union, and both arms are `ApprovalRequest`s,
+so `requestApproval` takes either:
+
+```ts
+export type SiteReleaseApprovalRequest =
+  | (ApprovalRequest & { releases?: never })
+  | (Omit<ApprovalRequest, "release" | "target"> & {
+      release?: never;
+      target: { kind: "site"; value: string };   // the site: one registrable domain
+      releases: SiteReleaseEntry[];               // 2..16, strict host byte order
+    });
+export interface SiteReleaseEntry { host: string; ref: string; version?: string }
+```
+
+The approvals Worker enforces the union at run time as well, because RPC
+callers are untyped: `release` and `releases` together, `releases` with a
+target kind other than `site`, or a `site` target without `releases` are
+`invalid_request`. Target kind `site` is therefore reserved: an earlier
+build accepted a plain request on it, so this is not a purely additive
+change for a caller that used the kind for ordinary approvals. A plain
+approval an earlier build stored on kind `site` (every release column
+NULL) still reads as a plain approval, so it lists, expires and fails as
+before; only a `site` row that carries a release binding without its
+entries is damaged (`unavailable`). The expiry sweep and `failAll` end a
+pending row they cannot read by id, with its own history line, rather than
+stopping at it. A set asks for `grant: "once"` only, resolves to tier 2
+(the release tier floor of §5.10 applies, `release_tier_floor`), and comes
+only from a tenant a `VERIFIERS` entry serves (`release_not_served`). Each
+entry has exactly the keys `host`, `ref` and an optional `version` (an own
+`version: undefined` is refused, not read as absent). Hosts are
+`normaliseHost`-stable and in strictly ascending UTF-8 byte order, so a
+duplicate is refused and a set is never re-sorted. The site is the target
+value, and every host's registrable domain under the public-suffix list
+must equal it, so a public-suffix host (`github.io`) cannot be in a set
+and `a.github.io` with `b.github.io` is two sites (#70 D1, RS5, RS6).
+
+**The Display rule for a set** (RS10): `display.items` holds exactly one
+item per entry, in entry order, and item *i* is `host_i` or starts with
+`host_i + " "`. Anything else is `invalid_request`. Since an item is at
+most 200 characters and is refused rather than cut, a client cannot hide a
+host by truncation or by a misleading item. So set hosts are limited to 200
+characters (`LIMITS.display.item`), below the 253 the contract's
+`checkSiteReleaseSet` accepts for a host: a set with a longer host passes
+that check but is refused `invalid_request` at create. Use the single-host
+release for such a host.
+
+A set is one request for every rate limit (#70 D2). A standing approval
+decides a set only when its spec names exactly that set (`releases`,
+§5.14; #72).
+
 ### 4.3 Versioning
 
 - `props.contract` states the version the provider was built against;
@@ -853,6 +987,16 @@ found or not yours" **[code]**.
   package version it was built against and states the same number in
   `props.contract`. The vault release contract (§5.10) follows the same
   rules with its own `VAULT_CONTRACT` constant and `hello()`.
+- Contract 0.6.0 is such an additive minor: `APPROVAL_CONTRACT` stays 1 and
+  `VAULT_CONTRACT` stays 2. The approvals Worker's `hello().features` lists
+  `"release"` and `"release-set"` for a tenant a `VERIFIERS` entry serves
+  and neither otherwise; the vault Worker's `hello().features` lists
+  `"release-set"`. A caller sends `releases`, or calls
+  `ConsumerApi.releaseSet`, only after the matching `hello()` has listed
+  `"release-set"`. A consumer built on an older contract that meets the new
+  refusal code `too_many_live_hosts` must treat the unknown code as a
+  refusal; the Codemode client and `apps/stub-consumer` map it to
+  `unavailable`, which fails closed.
 
 ### 4.4 Failure behaviour (caller obligations)
 
@@ -868,7 +1012,7 @@ implementation of them is in its integration design.
 | `getApproval` long-poll fails | The caller reports `{ status: "pending" }` with `retryAfterSeconds`; nothing is granted | none |
 | Approved but `redeemGrant` fails at replay | Deny; the once-grant stays unconsumed until its TTL | `approval: { state: "unavailable" }` |
 | Push send fails for every device | Approval is still created; result carries `notified: 0`; the caller tells the model to ask the user to open the approval site | `approval: { notified: 0 }` |
-| `ConsumerApi.release` throws, times out or refuses | No value; the action that needed it is refused | `release: { state: "unavailable" \| "refused" }` |
+| `ConsumerApi.release` or `releaseSet` throws, times out or refuses | No value; the action that needed it is refused. On `too_many_live_hosts`, nothing is released and the caller may retry after `retryAfterSeconds` | `release: { state: "unavailable" \| "refused" }` |
 
 There is no configuration under which a present binding is skipped. A caller
 that already has an in-band approval path (the scaffold's form dialog) must
@@ -1042,9 +1186,9 @@ passed to `storage`, KV, R2, D1 or a log call.
 
 | Table | Key | Fields | Lifetime |
 |---|---|---|---|
-| `approval` | `approvalId` (22 chars, 128-bit random) | `deployment, provider, capability, category, targetKind, targetValue, targetKey, sessionRef, principal, clientLabel, display (JSON), reason, requestDigest, displayDigest, tier, policyVersion, grantSpec, channel, state, createdAt, expiresAt, decidedAt, decidedBy {issuer, subject, credentialRef}, coApproval {userId, state}, displaySnapshotDigest`; for a release (§5.10) also `releaseRef?, releaseWindowMs?` and the plain entry `releaseEntryRef?, releaseEntryVersion?` (shown on the approval page only) | Row kept 90 days after a terminal state, then deleted; the audit entry outlives it |
+| `approval` | `approvalId` (22 chars, 128-bit random) | `deployment, provider, capability, category, targetKind, targetValue, targetKey, sessionRef, principal, clientLabel, display (JSON), reason, requestDigest, displayDigest, tier, policyVersion, grantSpec, channel, state, createdAt, expiresAt, decidedAt, decidedBy {issuer, subject, credentialRef}, coApproval {userId, state}, displaySnapshotDigest`; for a release (§5.10) also `releaseRef?, releaseWindowMs?` and the plain entry `releaseEntryRef?, releaseEntryVersion?` (shown on the approval page only); for a site release set (§5.10) `releaseRef` holds the set ref and `siteEntries?` the entries (JSON, in entry order; from schema step 6) | Row kept 90 days after a terminal state, then deleted; the audit entry outlives it |
 | `nonce` | `nonce` (32 bytes) | `approvalId` or `purpose`, `identityRef`, `expiresAt` (60 s), `usedAt` | Deleted when used or expired |
-| `grant` | `grantId` | `approvalId, deployment, capability, targetKey, sessionRef, mode, requestDigest?, displayDigest?, releaseRef?, releaseNotAfter? (the release window end), releasedAt?, createdAt, expiresAt, consumedAt, revokedAt, lastCheckedAt` | Deleted 24 h after expiry |
+| `grant` | `grantId` | `approvalId, deployment, capability, targetKey, sessionRef, mode, requestDigest?, displayDigest?, releaseRef?, releaseNotAfter? (the release window end), releasedAt?, releaseHosts?, createdAt, expiresAt, consumedAt, revokedAt, lastCheckedAt`. `releaseHosts` (schema step 6) is the sorted JSON list of hosts the live-hosts cap counts: the target host of a single release on a `normaliseHost`-stable host target, every host of a set, NULL otherwise (device grants, and a single release on any other target, which the cap counts as one host) | Deleted 24 h after expiry |
 | `credential` | `credentialId` | `publicKey (COSE), signCount, transports, aaguid, backupEligible, backupState, label, createdAt, lastUsedAt, enrolledVia` | Until removed |
 | `push_subscription` | `endpoint` hash | `endpoint, p256dh, auth, vapidKeyId, userAgentLabel, createdAt, lastOkAt, failures` | Deleted on 404/410 from the push service or by the user |
 | `counter` | `(scope, window)` | Rate-limit and cool-down state | Rolling |
@@ -1065,6 +1209,9 @@ behind, runs the missing ordered steps (`ALTER TABLE … ADD COLUMN` and the
 like) in the caller's transaction. New fields are columns, never side tables.
 Step 5 creates the four standing tables, and nothing else: no existing row
 changes, and an older build never names them.
+Step 6 adds two nullable columns, `approval.siteEntries` and
+`grant.releaseHosts` (site release sets, §5.10); rows written before it
+read NULL.
 A version newer than the build's own steps is refused (`unavailable`), so
 rolling back to an older build that shares the schema but lacks a shipped
 step leaves migrated objects refusing until roll-forward.
@@ -1127,8 +1274,38 @@ headline; numbered items; request line and query; facts;
 attachments; target; session reference and the client's self-declared name
 (as a quoted claim, cut at 64 characters, like the consent page **[code]**);
 created and expires times; tier; what approving grants (once, or reusable for
-N minutes for this target in this session); then, in a visibly separate box
-titled "The assistant's stated reason (not verified)", the model's reason.
+N minutes for this target in this session).
+
+**The review box** (review spec §2.3) sits directly under the action
+description, above the request details. It replaces the earlier box "The
+assistant's stated reason (not verified)". It shows the agent's stated
+reason or intent as a quoted claim ("Agent says") and, where the request
+was reviewed, the model's description beside it ("Independent review (by a
+model, not by Papers Please)"), coloured by the verdict: green for
+`matches`, red for `incomplete`, `contradicts` or dangerous (with the
+model's reasons and a fixed line), amber for `not-reviewed` with a fixed
+reason, grey "Agent says (not checked)" for a request outside the review's
+scope, and "Reviewing… Reload to see the result." with a plain link while
+the review runs. Below it, for a `pp run`: the files sent for review (as
+sent, never comment-stripped, each in a closed block), "Not followed" (code
+pp could not follow) and the heuristic remote-code list. A finished red or
+dangerous review, or a review row that cannot be read, hides the timed
+standing offer and needs an "I have read the warning" tick, which the server
+checks, before the passkey prompt. Everything in the box is fixed text or a
+quoted literal; the box adds no script.
+
+A site release set (§5.10) has its own page kind, `site-release`. The page
+writes its own headline, "Release sign-in for N hosts on <site>", and one
+numbered row per **stored** entry (the host, then the client's item text
+for it, or "(empty item)"), so the rows come from what the grant will
+release, never from `display.items`: an item can neither add a host nor
+hide one, and a 16-entry set shows 16 rows with no "more" marker. The
+page checks the Display rule again on the stored data and shows a warning
+outside every collapsed block when the items do not match the entries.
+The grant text reads "Approving releases the sign-in entries of the N
+hosts above to <deployment>. One use; every host above is released
+together, for up to <window>." Request details list each entry as host,
+vault ref and version.
 
 All strings pass through `cleanDialogText` again on arrival and are
 HTML-escaped; fact values are rendered as quoted literals as in
@@ -1233,8 +1410,17 @@ All counters are in the requester's `UserDO`, so they are exact.
 | Consecutive `expired` for a user | 3 → pushes paused for 15 min; approvals still appear on `/` | `notified: 0` |
 | Identical request while one is open | Returns the open approval | `pending` (same id) |
 | Auto-approvals by one standing approval in a rolling 60 minutes (§5.14) | `min(row usesPerHour, tenant standing.usesPerHour)`; tenant default 30 | Skipped (`standing.limited`); the request goes on as an ordinary one |
+| Distinct hosts with a live release in one provider session (§5.10 "Site release sets") | `limits.liveReleasedHostsPerSession`, 5 (1..100) | Checked at release: the release answers `too_many_live_hosts` with `retryAfterSeconds`. At create, only a set with more entries than the cap is refused (`invalid_request`) |
 
 No push is sent for a request that is refused by a limit.
+
+A site release set is **one request** for every row above (#70 D2): it
+counts once towards the open, created and per-deployment counts, and a
+declined set is one denial, with one cool-down on its `site` target and
+one count towards the session lock. Because the cool-down key is the
+target key, a declined set does not cool down a single-host release of
+one of its hosts, nor the reverse; the session lock bounds the repeats
+(backlog, `docs/plans/2026-12-13-provider-release-set.md` §10).
 
 **Auto-approvals are not counted** toward the human-facing rows above
 (S12): an auto-approved request is not open, is not counted as created, and
@@ -1509,8 +1695,8 @@ Two sinks, both written for every event:
    reproduced, not imported), with ids as 12-hex digests and no display
    content, so Workers Logs, Logpush or a Tail Worker see the same shape as
    provider lines. The vault Worker writes the same kind of line for every
-   `listEntries` and `release` (`deployment: "vault"`, entry `ref` as a
-   digest, never a label, host list or value).
+   `listEntries`, `release` and `releaseSet` (`deployment: "vault"`, entry
+   `ref` as a digest, never a label, host list or value).
 2. An append-only row in `TenantDO.audit` holding the full entry: `seq, ts,
    tenant, userId, actor { issuer, subject, email, credentialRef, ip /64 }, event,
    approvalRef, deployment, capability, targetKey, sessionRef, tier,
@@ -1525,7 +1711,7 @@ removed | suspended`, `subscription.added | removed`, `ticket.issued |
 redeemed`, `link.created | removed`, `policy.changed`, `user.deprovisioned`,
 `provider.registry-mismatch`, `verifier.registry-mismatch`, `limit.hit`,
 `standing.created | limited | excluded | exhausted | expired | revoked |
-revoked-all | notice-undelivered`.
+revoked-all | notice-undelivered`, `review.completed | admin-read`.
 
 **Standing approval events** (§5.14, S14). Every event in a standing
 approval's life (all rows below but `standing.revoked-all`) writes a line
@@ -1547,7 +1733,7 @@ B-SA12).
 | `standing.created` | Timed or configured creation | `timed` / `configured` | kind, caller kind, device as a 12-hex ref (device rows), life, `notAfter`, effective limits, `specDigest`, `fromApprovalRef?`, `credentialRef` |
 | `approval.approved` (standing actor) | Each auto-approved use | `approved` | `standingId`, the use number, uses in the last hour, the notify level in force; the grant's own `grant.redeemed` / `grant.verified-for-release` lines follow as today |
 | `standing.limited` | A match skipped by one of its limits | `usesPerHour` / `maxUses` / `notBefore` / `window` / `minIntervalSeconds` | the limit and its effective value; for `window`, the local time evaluated and the row's zone (no weekday, so a skip caused only by `days` shows a time inside the hours; backlog B-SA9); for `minIntervalSeconds`, when the next use is allowed |
-| `standing.excluded` | A match blocked by policy or damage (§5.14) | `disabled` / `alwaysAsk` / `neverEntries` / `minAssurance` / `approverStale` / `credentialChange` / `maxDays` / `unavailable` | the reason (and, for `maxDays`, the current ceiling) |
+| `standing.excluded` | A match blocked by policy or damage (§5.14) | `disabled` / `alwaysAsk` / `neverEntries` / `minAssurance` / `approverStale` / `credentialChange` / `maxDays` / `unavailable`; `releaseSet` is historical (0.6.0 builds, #70): still a valid state of a stored line, never written since #72 | the reason (and, for `maxDays`, the current ceiling) |
 | `standing.exhausted` | The use that reaches `maxUses` | `maxUses` | `maxUses`, uses |
 | `standing.expired` | `notAfter` passed; written by the `UserDO` alarm, whose deadline includes the earliest unexpired `notAfter` | `expired` | `notAfter`, total uses; `ts` is the write time, so a late alarm is visible |
 | `standing.revoked` | By the owner, an admin, a device revocation or expiry, deprovisioning or recovery | `user` / `admin` / `device` / `device-expired` / `deprovisioned` / `recovered` | `revokedBy`, total uses |
@@ -1578,6 +1764,75 @@ Tenant admins read `TenantDO.audit` on `/admin/audit`; a user reads their own
 which for Gmail or Xero is personal or financial data; it stays in the tenant
 object and never goes to the log stream, matching the scaffold's default
 redaction **[code: `redactAuditEntry`]**.
+
+**Release sets and the live-hosts cap** (#70 D7, RS27, RS28): one line per
+operation, success or refusal, on each side.
+
+- Approvals Worker: every verify, single or set, writes exactly one line.
+  A success writes the existing `grant.verified-for-release` history row
+  and line. A refusal by the live-hosts cap writes one `verifier.refused`
+  line with code `live_hosts` and nothing else: the user object's
+  transaction rolls back and writes no history row. Other refusals are
+  audited as before.
+- Vault Worker: every `releaseSet` call writes exactly one
+  `vault.release-set` line, success or refusal. Once the arguments are
+  valid it carries `setRef` (the set ref) and `siteRef` (the site), each as
+  a 12-hex digest like every other ref, `count` (the number of hosts), the
+  caller's refs, `code` on a refusal, and `connect` and `readyMs` once
+  `ready` was reached. No host appears, in clear or as a digest. A call
+  refused as `invalid_request` has no set ref yet, so its line carries only
+  `consumer` and `code`, as `vault.release` does. A props or config refusal
+  before identification writes `consumer.registry-mismatch` or
+  `config.invalid` instead of a `vault.release-set` line, as for `release`.
+- The vault's sink fails open, as for `release`: a log write that throws is
+  swallowed and does not stop the release (backlog, plan
+  `2026-12-13-provider-release-set.md` §10).
+
+**SSH signing** (§5.10 "SSH signing"): one line per operation on each side,
+and never the signed data, the message, a signature, the SSH user name or a
+repository path.
+
+- Approvals Worker: a signing approval writes the ordinary `approval.*` and
+  `standing.*` lines, and its `once` grant a `grant.redeemed` line when
+  `verifyDeviceSign` consumes it. A policy refusal on `approvals/sign` or at
+  sign writes one `device.refused` line with the rule: `sign_disabled`,
+  `assurance`, `allow_list`, `sign_algorithm` or `sign_forwarded`, and
+  nothing from the request. The approval record keeps the derived facts
+  (`signRequest`, §5.10) and the Display as for any approval, never the
+  data or a signature. A git commit or tag's message is kept in a
+  display-only column, never in the facts or a line, and deleted 30 days
+  after the approval ends (review spec §9).
+- Vault Worker: one `vault.device-sign` line per answered `POST
+  /device/v1/sign`, success or refusal: `tenant`, `deviceRef`,
+  `approvalRef`, `entryRef`, `keyFingerprint` (OpenSSH `SHA256:` form),
+  `algorithm`, `purpose`; for a login `hostKeyRef` (the destination host
+  key's fingerprint) and `hops` (a count); for an SSHSIG `namespace` and,
+  with a repository, `repoRef` (the first 16 hex of SHA-256 over
+  `LP(root) ‖ OPT(origin)`, since a path can name a person), never the
+  hash of a hash-only request; then `code`, `ms` and the readiness keys.
+
+**Script review** (review spec §7): fixed vocabularies only, never the
+intent, code, a path or the model's text.
+
+- The chain facts ride in the `displaySnapshot` of `approval.approved`,
+  `approval.denied`, `approval.expired`, `approval.cancelled` and the new
+  `review.completed`: `{ review: { result, dangerous, reasonCodes, path,
+  model, promptVersion, intentDigest } }`, with `result` one of `matches`,
+  `incomplete`, `contradicts`, `not-reviewed`, `out-of-scope`, `path` how
+  the request was decided (`standing-decided`, `standing-fell-back`,
+  `human-approved`, `human-approved-red`, `human-approved-dangerous`,
+  `human-declined`), and `intentDigest` the hex SHA-256 of the intent. The
+  `AUDIT` line of `review.completed` carries the result, the danger flag
+  and, when there is no verdict, its fixed `why`.
+- An approval with a review row writes no `reason` into the owner's history
+  or the chain: the intent stays on the approval row and is purged with the
+  review text after 30 days (review spec §5.7). The owner's pages read the
+  review record while it is retained.
+- `standing.excluded` gains the states `reviewMismatch`, `reviewDangerous`,
+  `reviewUnavailable` and `reviewMissing` (§5.14).
+- `review.admin-read`: an admin read a flagged review's text (review spec
+  §7). One chain row with the admin as actor and the facts above; the user
+  gets the fixed push "An admin read a review of your request".
 
 The caller writes its own line for the same request with
 `approval: { ref, state, tier, channel }`, so the logs join on `ref`; the
@@ -1647,9 +1902,18 @@ export interface ConsumerApi {
               locators: Array<{ host: string; match: "exact" | "subdomains" }>;   // as read with the value; the consumer re-checks them
               leaseSeconds: number; notAfter?: number }
           | { ok: false; code: "no_grant" | "not_found" | "locator_mismatch" | "entry_inactive"
-                              | "too_short" | "unavailable"; retryAfterSeconds?: number }>;
+                              | "too_short" | "unavailable"; retryAfterSeconds?: number }
+          | { ok: false; code: "too_many_live_hosts"; retryAfterSeconds: number /* 1..3600 */ }>;
   /** Give back a dynamic vault lease early (purge, revoke, session end). */
   releaseLease?(a: { caller: Caller; grantId: string }): Promise<void>;
+  /** Contract 0.6.0, feature "release-set": a site release set under one grant, all or nothing. */
+  releaseSet?(a: { caller: Caller; grantId: string; capability: string;
+                   target: { kind: "site"; value: string }; entries: SiteReleaseEntry[] }):
+    Promise<{ ok: true; entries: Array<{ host: string; ref: string; fields: /* as release */ ReleasedField[];
+                                         locators: Locator[] }>;          // in the request's entry order
+              leaseSeconds: number; notAfter?: number }
+          | /* either refusal arm of release above, one code for the whole set */
+            Extract<Awaited<ReturnType<ConsumerApi["release"]>>, { ok: false }>>;
 }
 
 /** Approvals Worker entrypoint for the vault Worker only. Identity from
@@ -1660,8 +1924,19 @@ export interface GrantVerifierApi {
                         grantId: string; capability: string; target: { kind: string; value: string };
                         ref: string; version?: string;
                         approverRef: string /* the user the consumer's SCOPES entry pins (P3-14) */ }):
-    Promise<{ ok: true; leaseSeconds: number; expiresAt: string } | { ok: false }>;
+    Promise<VerifyForReleaseResult>;
+  /** Contract 0.6.0: the same arguments with the site as target and the entries in place of ref and version. */
+  verifySiteRelease(a: Omit<VerifyForReleaseArgs, "target" | "ref" | "version">
+                       & { target: { kind: "site"; value: string }; entries: SiteReleaseEntry[] }):
+    Promise<VerifyForReleaseResult>;
+  // also verifyDeviceRelease, checkDeviceRequest and noteEntryLabels (§5.13)
 }
+
+/** Every refusal is exactly { ok: false } (G6), except the live-hosts cap. */
+type VerifyForReleaseResult =
+  | { ok: true; leaseSeconds: number; expiresAt: string }
+  | { ok: false }
+  | { ok: false; code: "too_many_live_hosts"; retryAfterSeconds: number };
 ```
 
 `tenant` and `deployment` in `verifyForRelease` are not the vault Worker's
@@ -1729,12 +2004,13 @@ The vault Worker then performs its own checks (entry enabled and within its
 validity window, locators read **with** the value still match the target,
 value at least 8 characters so it can be scrubbed) and refuses on any
 failure. It returns a consumer's values only over the `ConsumerApi`
-binding. Its one route, `POST /device/v1/release` on the hosts
-`DEVICE_RELEASE` names (phase 4b), releases values to `pp` devices only after the
+binding. Its route `POST /device/v1/release` on the hosts
+`DEVICE_RELEASE` names (phase 4b) releases values to `pp` devices only after the
 approvals Worker has verified the signed request and redeemed its grant
 (`verifyDeviceRelease`), and only with values sealed to the requesting
-process and signed by the tenant's release key (§5.13). There is no other
-way out.
+process and signed by the tenant's release key (§5.13). Its second route,
+`POST /device/v1/sign`, returns only SSH signatures, never a value or a key
+(§5.10 "SSH signing"). There is no other way out.
 
 **First adapter: 1Password Connect.** The contract every adapter meets is in
 §5.11; this is how the first one meets it.
@@ -1970,8 +2246,10 @@ scaffold provider; specified in full in its own design when it is built.)
 - Engine: Chromium only. Kitesurf is documented as stateless, without session
   reuse, and not for "a long-running, authenticated session" **[doc]**, which
   rules it out for this use regardless of its CDP coverage. Whether Browser
-  Run's Chromium exposes the `Fetch` domain was not found stated
-  **[unverified]**; it is the first thing phase 5 (browser provider) must test.
+  Run's Chromium exposes the `Fetch` domain is **verified [test]
+  2026-11-24** (A4): `Fetch.requestPaused` with `Fetch.continueRequest`
+  adding a header was seen on the wire, and `Network.setCookies` sets
+  `httpOnly` cookies (`docs/spikes/2026-11-24-passkey-browser-signin.md`).
 - Browser Run's Outbound Workers are not a substitute: they route HTTP only
   ("HTTPS requests do not use the outbound Worker") and work with binding
   methods only **[doc]**.
@@ -1979,6 +2257,282 @@ scaffold provider; specified in full in its own design when it is built.)
   `target` host only, GET-only navigation unless a separate capability
   (`browser:submit`) is approved, a per-grant request budget. These are
   consumer policy; the approval record shows them on the page.
+
+**Site release sets** (papers-please #70, contract 0.6.0; plan
+`docs/plans/2026-12-13-provider-release-set.md`, RSn). One approval on the
+provider API can release the sign-in entries of several hosts on **one
+site**, and the approvals Worker caps how many hosts a provider session
+holds live at once. The request shape and its Display rule are in §4.2.
+
+- *Site.* The site is one registrable domain under the public-suffix list
+  (#70 D1). The approvals Worker is the authority: it holds a copy of the
+  list (`packages/approval/src/psl/`, the same rules as codemode-mcp's
+  copy, whose rules body is byte-identical, Chromium's at Chrome tag 152.0.7977.64, pinned by sha256) and, at
+  create, requires every host's registrable domain to equal the target
+  value. The vault and the verify check only the suffix rule (each host is
+  the site or ends with `"." + site`, the site has more than one label);
+  site membership is then bound by the set ref, which the approvals Worker
+  computed from the hosts it validated (RS5).
+- *Set ref* (RS4). `siteReleaseSetRefOf(site, entries)` = hex SHA-256 of
+  `LP("papers-please-site-release-set-v1") ‖ LP(site) ‖ U32(n) ‖` then for
+  each entry `LP(host) ‖ LP(ref) ‖ OPT(version)`. It refuses (throws
+  `invalid_request`) fewer than 2 or more than 16 entries (the length is
+  checked before the array is copied), a host that is not
+  `normaliseHost`-stable or not under the site, hosts not in strictly
+  ascending byte order, and a ref or version outside the `VAULT_LIMITS`
+  grammar. Its own domain label keeps it apart from a single release's
+  `releaseRef` and from the `pp` device set's ref. A reordered, changed,
+  added or removed entry gives no match: the set is never re-sorted.
+- *Create and decide.* The approval stores the set ref in `releaseRef`
+  and the entries in `siteEntries`; the release window and once life are a
+  single release's. An idempotent retry with the same key and a different
+  set (another host, ref or version, an added entry, or a single release)
+  is refused `invalid_request`; the first approval is unchanged. Approving
+  writes a `once` grant with the set ref and every entry host in
+  `releaseHosts`. A `site` approval whose stored entries are missing is not
+  approved (`unavailable`). A standing approval decides a set only when
+  its spec's `releases` names exactly that set (§5.14 "Site release sets
+  are matched exactly"); the grant it writes is the same `once` set grant.
+- *Verify.* `GrantVerifierApi.verifySiteRelease` runs the steps of
+  `verifyForRelease` (props, tenant, consumer, principal, approver pin)
+  with strict argument checks of its own: the target is exactly
+  `{ kind: "site", value }`, the entries exactly `{ host, ref, version? }`
+  read as own data properties (an unknown key is refused), the count
+  checked before any entry is read. It recomputes the set ref and matches
+  the grant on that ref and the site's target key in the user object's
+  existing release transaction, so a set grant is released only by the
+  exact set approved, and a single release ref for one of its hosts never
+  matches it. A once set grant releases once; reuse is refused.
+- *Vault `releaseSet`* (RS24), in order: props; the arguments
+  (`invalid_request`: shape, kind `site`, length caps before any
+  normalisation, the suffix rule and strict order, the set ref); the
+  caller's scope; the adapter; `canServe` for **every** entry; `ready`;
+  `verifySiteRelease` (a verifier without it, a throw or a timeout:
+  `unavailable`); every entry fetched, one at a time, stopping at the first
+  failure; then every entry checked against its **own** host
+  (`locator_mismatch` for any one), entry state and size. The value checks
+  and the grant's expiry are read at one instant after the last fetch, so
+  a grant that expires while the vault is fetching releases nothing
+  (`no_grant`, unless an entry check refuses first). It is all or nothing: any refusal drops every value read
+  and answers one code for the whole set. On success it returns every
+  entry's fields and locators in the request's order, one `leaseSeconds`,
+  and `notAfter` = the smallest of every entry's and the grant's. The same
+  one-instant rule now applies to the single `release`.
+
+**The cap on live released hosts** (#70 D3 to D5, RS13 to RS20). A
+provider session may hold at most `limits.liveReleasedHostsPerSession`
+distinct hosts live (tenant policy, default 5, 1..100, §3.5).
+
+- *Live.* A grant on the same binding (`deployment`, `principal`,
+  `sessionRef`) is live when it is released (`releasedAt` set), not
+  revoked, and `MAX(expiresAt, releaseNotAfter, releasedAt + leaseSeconds
+  × 1000) > now` (a NULL `releaseNotAfter` falls back to `expiresAt`). So a
+  once release counts until the `notAfter` answered to the vault, even
+  past the grant's own expiry, and at least one lease (15 s) after its
+  release. Approved but unreleased grants never count; revoking a grant
+  frees its hosts at once.
+- *Counted.* Distinct hosts: the union of the live grants' `releaseHosts`
+  and the hosts of the grant being released must not exceed the cap.
+  Releasing a host that is already live takes no second slot. A single
+  release grant with no readable `releaseHosts` (written before step 6, a
+  single release on a target that is not a normalised host, or a damaged
+  value) counts as one host of its own (fail closed). A set grant is
+  counted as the set's hosts, which the verifier passes bound by the set
+  ref: when its stored `releaseHosts` cannot be read or is not those hosts
+  (a rollback or damaged storage), the verify is `unavailable` and marks
+  nothing, rather than counting up to 16 hosts as one.
+- *Where.* At release, not at create (RS21; `RequestResult` is frozen, so
+  there is no early refusal on the session's live state; backlog). The one
+  check at create is static: a set with more entries than the tenant's cap
+  could never be released, so it is refused `invalid_request` with one
+  audit line, before any approval is created or the owner notified. The
+  release verify of the user
+  object, single and set alike, checks the cap inside the same
+  transaction as the update that marks the grant released: over the cap,
+  the transaction rolls back (no `releasedAt`, no history row, a once
+  grant not used up) and the verify answers
+  `{ ok: false, code: "too_many_live_hosts", retryAfterSeconds }`, the one
+  coded refusal the verifier gives. Durable Object transactions are
+  serial, so of two approvals that fit the cap alone but not together, the
+  first release wins and the second is refused (#70 D5; "redeem" there is
+  this release verify, RS30).
+- *The cap value.* The verifier reads it from the tenant's current policy
+  on every verify, after the approver check and before the user object,
+  so a policy change takes effect on the next release. A cap that is not
+  an own integer in 1..100, or a policy read that fails, is `unavailable`
+  and no user object is addressed: it never falls back to a default. The
+  user object refuses a missing or out-of-range cap with `{ ok: false }`.
+- *Retry-after.* `retryAfterSeconds` is always present:
+  `min(3600, max(1, ceil((T − now) / 1000)))`, where T is the earliest live
+  lease end after which enough of the other live grants have ended for this
+  grant's hosts to fit under the cap (hosts it shares with live grants
+  counted once). It is 3600 too when no T exists, because the grant's own
+  hosts alone exceed the cap (only a policy change can let it through). So
+  3600 means "not within the hour, or never". The retry-after is advice for
+  a new request, not a promise about the refused grant: the consumer
+  revokes the refused grant and asks again with a new approval after the
+  wait, so the grant's own release deadline (its `releaseNotAfter`) does
+  not bound it.
+  It is computed in the same transaction, and only after a matching grant
+  was found, so it tells a vault without one nothing. The vault passes the refusal through on
+  both `release` and `releaseSet`, rounding up and clamping the value to
+  1..3600; a cap refusal without a numeric retry-after is malformed and,
+  like every other non-ok verifier answer, `no_grant`.
+- *Device releases* (§5.13) are never counted and never refused by the
+  cap: their grants sit on the `pp-device` deployment's binding, never a
+  provider session's, and the device path does not run the cap (backlog:
+  a cap on device releases).
+
+**SSH signing** (`docs/plans/2026-11-29-pp-ssh-agent.md` D1-D20 and the
+build plan `docs/plans/2026-12-14-pp-ssh-agent-build.md`; wire in
+`clients/pp/PROTOCOL.md` §6.4, §13.10, §13.11, client in §14.4). `pp
+ssh-agent` serves `SSH_AUTH_SOCK`, and `pp ssh-sign` is git's
+`gpg.ssh.program`. Neither ever holds the private key: the vault Worker
+reads it, signs, and returns **only the signature**. Signing is its own
+operation end to end, never a release (D14):
+
+1. `pp` sends `POST /device/v1/approvals/sign` to the approvals Worker,
+   body exactly `{ sign, requestDigest }`. `sign` carries the entry ref and
+   optional version, the SSH public key blob, the OpenSSH algorithm name,
+   the purpose (`login` or `sshsig`), the exact bytes to sign, and either
+   every `session-bind@openssh.com` the agent received on the connection
+   (`login`) or the message and the repository `pp ssh-sign` collected
+   (`sshsig`). An SSHSIG that reached the agent's socket carries no message
+   (hash-only, below).
+2. The owner's `UserDO` reads it strictly (the contract's
+   `parseStrictJson`, which refuses a repeated member, a lone surrogate, or
+   nesting deeper than 32, the depth checked by one scan before anything is
+   parsed; then exact members at every level), recomputes `requestDigest` with
+   the device id, applies the tenant's `sign` policy (§3.5: on, the device's
+   assurance, the device's entry allow-list as for `pp run`, the algorithm
+   list, forwarding), re-derives every fact from the bytes with the
+   contract's checks, and creates an approval: deployment `pp-device`,
+   capability `pp:ssh-sign`, target kind `ssh-sign`, target value the key's
+   OpenSSH fingerprint, tier 2, a `once` grant. The derived facts are
+   stored in the approval's `signRequest` column (never the data, the
+   message or a signature). A standing approval may decide it (§5.14 "Sign
+   matcher").
+3. Once approved, `pp` sends `POST /device/v1/sign` to the vault Worker,
+   body exactly `{ approvalId, requestDigest, sign }`, on the tenant host's
+   second zone route next to `/device/v1/release`.
+4. The vault runs the release route's order (C6) with this path: host,
+   exact path, `POST`, no query, body at most 1 835 008 bytes; the config,
+   `DEVICE_SCOPES` and an adapter that can fetch signing keys, before
+   anything is asked; `checkDeviceRequest`; Connect `ready`; then
+   `GrantVerifierSignApi.verifyDeviceSign`, which verifies the device
+   request, re-runs the checks under the current policy and consumes the
+   `once` grant. A signing grant is refused by `verifyDeviceRelease` and a
+   release grant by `verifyDeviceSign` (`no_grant`). The vault trusts none
+   of it until it has re-derived it: the body read again, its digest, the
+   checks, equality with the verifier's answer; then the key read with the
+   signing-only reader (§5.11) through the owner's scope, its public half
+   equal to `publicKey` (`key_mismatch`), its type the request's algorithm;
+   then it signs `data` and answers `{ ok: true, signature }`, the SSH
+   signature blob. Refusals are the device release codes plus
+   `algorithm_not_allowed`, `key_mismatch`, `bad_data` and
+   `not_signing_key`.
+
+*Key types* (D2, D6): `ssh-ed25519` and `ssh-mldsa44-ed25519` (ML-DSA-44
+with Ed25519), by OpenSSH's own names; no RSA or ECDSA keys. ML-DSA is
+signed with Workers WebCrypto under the `webcrypto_modern_algorithms`
+flag, which only `apps/vault` carries (G11 as amended); the approvals
+Worker runs flag-free. Host keys a session bind may carry, which both
+Workers verify: `ssh-ed25519`, ECDSA P-256, P-384 and P-521, and `ssh-rsa`
+of 2048 to 8192 bits signed with SHA-256 or SHA-512; a hybrid host key
+cannot be verified flag-free, so a login to a server that offers only one
+cannot be signed.
+
+*What is checked.* A login: 1 to 8 binds, unique session ids, each host
+signature valid over its session id, the last bind not forwarding and
+every earlier one forwarding; the userauth request's session id is the
+last bind's, its method `publickey` or
+`publickey-hostbound-v00@openssh.com` (hostbound with more than one bind),
+its key and algorithm the request's. The destination is the last bind's
+host key, the hops the earlier ones; with more than one bind it is
+forwarded and needs `sign.allowForwarded`. A login without a bind is
+refused (D5). An SSHSIG: the blob parses with hash `sha256` or `sha512`,
+its hash equals that hash of the message, and a repository is accepted
+only for namespace `git`, whose page details (author, first line, parents,
+or tag name and object) are parsed from the message. Caps: data 64 KiB
+(login) or 1 KiB (SSHSIG), message 1 MiB, `repo.root` and `repo.origin`
+1024 UTF-8 bytes each without control characters (`root` absolute,
+`origin` without userinfo, query or fragment), every byte field's text
+length checked before it is decoded.
+
+*Hash-only SSHSIG.* `ssh-keygen -Y sign` through the agent's socket
+(direct, forwarded, or as git's default `gpg.ssh.program`) gives the agent
+only the signed-data blob, never the message, so the request has no
+message and no repository. The server checks the blob's shape, and any
+binds (every one forwarding); it shows first a fixed warning, "Only the
+hash of what will be signed is known. If you did not start this or do not
+recognise it, do not approve.", then the key, entry, device, namespace,
+hash algorithm, the full hash in groups of 8 hex digits, and the hops, or
+"no session bind (local, or forwarded by a client that does not bind)"
+when there are none. It is approved once and never matched or offered as a
+standing approval. The requester computes the hash from its own data before
+asking and shows it to the user, who compares it with the phone (recipes in
+the README and PROTOCOL §14.4); `pp ssh-agent pending` lets it confirm its
+hash is waiting, and is only as trustworthy as the socket it asks. A script
+or AI agent goes on only when `pending --check` exits 0 with no other
+request waiting; on any other exit, or with any other request waiting, it
+tells the user and does not ask them to approve.
+`sign.allowForwarded: false` stops only bound forwarding: a socket
+forwarded by a client that sends no session bind reaches the agent as an
+unbound connection, which neither the agent nor the server can tell from a
+local one.
+
+*The approval page* shows a signing request from the stored facts, never
+from the data, a message or a signature (none is stored), and names no
+host: host keys appear as fingerprints with their type, a hybrid key as
+"hybrid post-quantum". It shows the key (its fingerprint and type) and
+vault entry, and, once the vault has signed with that key for that entry,
+the entry's title: after each signature the vault reports the title from
+its own read of the item that signed (`noteSignKeyLabel`), and approvals
+stores it under that approval's own entry and key fingerprint, so a later
+request shows it only for the same entry and key; a note whose grant was
+consumed before the stored title's is ignored. It is quoted in the `key`
+fact (`, vault title '…'`), shortened by code point and ended in "…" when
+the fact would cut it, and shown, that same text quoted as a literal, in a
+"Key name" row as "the vault entry's title when this key last signed", display-only, and never in
+the action or headline; the first approval for a key has none. For a login
+it shows the user, the destination and, when forwarded, every hop in order
+("via …", then "to …"), followed by a warning outside every details block:
+"Forwarded: this login reaches its destination through other hosts. Every
+hop is listed above, in order."; a login signed with plain `publickey` (not
+hostbound) shows first, before every fact, the fixed warning "This login is
+not bound to the server's host key. A program on your device could use this
+approval at a different server than the one named. Approve only if you
+started this login yourself."; for an SSHSIG with a message the namespace, the message SHA-256, the
+repository and origin under the fixed label "Reported by your device", and
+the commit's author, first line and parents or the tag's name and object,
+each labelled with its source ("from the signed commit"), then the whole
+message, "Commit message" or "Tag message" ("Empty commit message" or
+"Empty tag message" when empty), drawn as a numbered literal block and cut
+at 4000 characters with a page-written line saying so (review spec
+§9). A value that cleaning changed carries "(contains hidden characters)".
+A hash-only SSHSIG shows its fixed warning first, before every fact, then the key and entry,
+the namespace, the hash algorithm, the full hash in groups of 8 hex digits
+and the forwarded fact; with binds it lists each hop and adds "This request
+came through forwarded connections. Every hop is listed above. If you do
+not recognise one, do not approve." A Display fact the hash-only page needs
+and does not find shows "(not available: do not approve)". What approving
+grants reads "Approving lets pp sign this one request with the key above."
+with the `once` grant's life.
+
+*Repository* (D12, D15). Only `pp ssh-sign` reports one, because git runs
+it in the repository: the top level and `remote.origin.url`, with userinfo,
+query and fragment removed. The page marks it as reported by the device: a
+local process running as the user can enter an approved repository and
+sign there, so it scopes standing approvals but is no defence against a
+local attacker.
+
+*Contract.* `VAULT_CONTRACT` is 3 (the approvals entrypoint implements
+`GrantVerifierSignApi`), the vault's verifier props say `contract: 3`, and
+`VERIFIER_MIN_CONTRACT` stays 2, so consumers keep their contracts. Deploy
+the approvals Worker first: a vault at 3 facing an approvals build at 2 is
+refused with `contract_mismatch`. Signing left `DEVICE_CONTRACT` at 1 (it
+is 2 since `--no-masking`, §5.13); a 404 on `approvals/sign` tells `pp`
+the server cannot sign.
 
 ### 5.11 Requirement: the secret store is a replaceable vault provider
 
@@ -2080,6 +2634,44 @@ class VaultError extends Error {
    error message, a log line or the model.
 7. **Nothing outside the adapter names the vault product.** A static test
    enforces it, as P9 does for Access.
+
+**SSH keys are read only for signing** (§5.10 "SSH signing"; card D9, D19).
+Release never returns an SSH key, and two readers keep it so:
+
+- *The release mapping* (`itemToSecretMaterial`) releases only `CONCEALED`
+  fields, so an `SSHKEY` field never passes. It also skips any field whose
+  label is, loosely, `ssh-private-key` (after NFKC, with control and format
+  characters, outer space and a `cookie:` or `header:` tag dropped, lower
+  case, and runs of space, `_` and dashes read as one `-`), whatever its
+  type or purpose; a released field's final name is checked the same way.
+  An item whose released value holds an OpenSSH private key (its armour
+  line, or that line's base64 at any alignment) is `malformed_entry`,
+  whatever the label.
+- *The signing reader* (`itemToSigningKey`, reached only from the sign
+  route through the adapter's optional `fetchSigningKey`) returns the one
+  key an item holds: an `SSHKEY` field (`private_key` of a 1Password SSH Key
+  item, a PKCS#8 PEM), or a `CONCEALED` field labelled exactly
+  `ssh-private-key` in any ASCII case (one base64 line of an OpenSSH private
+  key file, for the hybrid type, which SSH Key items do not hold), with an
+  optional public line (`public_key`, or a `STRING` field labelled
+  `ssh-public-key`). No key is `not_signing_key`; two keys, both kinds, a
+  loosely-but-not-exactly labelled field, or a field so labelled of another
+  type, is `malformed_entry`.
+- *Parsing.* PKCS#8 only in the exact 83-byte Ed25519 layout with the public
+  key attached, rebuilt as the seed-only form before import; OpenSSH files
+  only `openssh-key-v1`, unencrypted, one key, of type `ssh-ed25519` or
+  `ssh-mldsa44-ed25519`. The derived public key must equal every copy the
+  item states (the attached one, the file's, the public line; else
+  `key_mismatch`), and the signing key must equal the request's
+  `publicKey`. Seeds and key bytes are zeroed once imported, the imported
+  keys are not extractable and serve one signature, and no key is cached
+  across requests. The sign route calls the parsed key's `drop()` on every
+  path after the parse, refusals included, so the keys are let go at once
+  rather than when the collector runs.
+
+An adapter without `fetchSigningKey` cannot sign; the sign route answers
+`unavailable` for its tenant before the verifier is asked, so no grant is
+spent.
 
 **How the vault Worker uses the contract.**
 
@@ -2328,6 +2920,10 @@ The command:
    never written to disk or passed on the command line.
 5. Runs the child, masks every released value in its stdout and stderr (the
    agent reads that output), and purges the values when the child exits.
+   With `pp run --no-masking` the child inherits `pp`'s stdout and stderr
+   and nothing is masked. The flag is part of the request: bound into
+   `requestDigest`, shown on the approval page, matched exactly by standing
+   approvals, and allowed only by tenant policy ("Unmasked output", below).
 
 **Context providers (optional, pluggable).** Facts about *what* a command
 will act on depend on the tooling around it, so they are plugins, not part
@@ -2348,16 +2944,22 @@ interface ContextProvider {
   work tree. It reports the commit (`git rev-parse HEAD`), whether the tree
   is dirty, and a digest of `git status --porcelain=v2 -z` plus
   `git diff HEAD --binary`, which git computes from its own index without
-  rehashing unchanged files. Untracked files are listed by path and size,
-  not hashed.
-- **No provider applies → no context.** In a plain folder nothing is
-  hashed or walked: hashing an arbitrary directory is a performance risk
-  and is never done. The approval page shows "No repository context" in a
-  fixed line, so the owner knows the binding is the core only.
+  rehashing unchanged files. Untracked files are listed by path and size;
+  since card G2 their contents are bound too (PROTOCOL §10.2).
+- **The `script` provider always runs** (PROTOCOL §10.3). It binds the
+  contents of `program` and of every argument that names a regular file,
+  inside a repository or not, and they are re-checked before spawn. It
+  does not follow what those files load.
+- **No repository → no git context.** In a plain folder nothing is walked:
+  hashing an arbitrary directory is a performance risk and is never done.
+  The approval page shows "No repository context" in a fixed line; the
+  `script` provider still binds the files the command names.
 - **Budget, then degrade.** Each provider gets a time budget (default
-  2 s). Over budget, it returns `unavailable` with a reason ("diff too
-  large"), the page shows that, and the request goes ahead on the core
-  binding. A provider can never block a run or fail it.
+  2 s). Over budget, the git provider returns `unavailable` with a reason
+  ("diff too large"), the page shows that, and the request goes ahead
+  without it. The `script` provider is the exception: if it cannot bind
+  the files, `pp` refuses before any request (exit 65), because an
+  unbound script could be swapped after approval.
 - **The digest is per provider.** `requestDigest` covers the core binding
   plus each provider's name and `digestInput`, length-prefixed, so adding
   a provider later does not change what the core binds. Providers are
@@ -2373,7 +2975,7 @@ interface ContextProvider {
 | Entry point | `ProviderApi` / `ConsumerApi`, not reachable from the internet | A new `DeviceApi` HTTPS route on each tenant host, every request signed by the device key |
 | What the grant binds | `requestDigest` over the upstream request (§4.5) | `requestDigest` over argv, cwd, the variable mapping and the device id, plus whatever context providers added |
 | Waiting for the decision | Replay: return `pending`, re-send after approval (D2) | Wait in the same process, then redeem at once |
-| Where the secret ends up | Worker memory, injected by the host, never shown to the model | The child process's environment on the laptop, masked in output |
+| Where the secret ends up | Worker memory, injected by the host, never shown to the model | The child process's environment on the laptop, masked in output unless the request says `--no-masking` |
 
 This is the "callers outside the Cloudflare account" case that §12 named as
 the reopen condition for signed requests. It is met with per-device
@@ -2537,19 +3139,21 @@ The secret still ends up in a process the agent started, as it does with
 client's `PROTOCOL.md` is authoritative and unchanged on the wire. Where it
 refines the text above:
 
-- **Where each target runs.** The approvals Worker serves the six targets
-  other than `release` (§2.3). The vault Worker serves `release` through one
-  zone route on the tenant host, and does not verify the device itself: it
-  forwards the raw request to `GrantVerifierApi.verifyDeviceRelease` over its
-  existing `VERIFIER` binding (not `verifyForRelease`; after the read-only
-  `checkDeviceRequest` and the Connect `ready` step, §5.10), which verifies the
-  signature against the tenant's directory; the owner's `UserDO` then records
-  the nonce, checks ownership and policy and redeems the `once` grant in one
-  transaction (4b D2, D3, D26). The vault itself checks no approval, so a
-  compromised approvals Worker can release this tenant's `pp` entries (R15).
-  The vault then fetches through the owner's `DEVICE_SCOPES` entry, seals and
-  signs. The approvals Worker still has no `services` binding and no vault
-  credential; it holds only the release key's public point.
+- **Where each target runs.** The approvals Worker serves the seven targets
+  other than `release` and `sign` (§2.3; §5.10 "SSH signing" for `sign`).
+  The vault Worker serves `release` through one zone route on the tenant
+  host, and does not verify the device itself: it forwards the raw request
+  to `GrantVerifierApi.verifyDeviceRelease` over its existing `VERIFIER`
+  binding (not `verifyForRelease`; after the read-only `checkDeviceRequest`
+  and the Connect `ready` step, §5.10), which verifies the signature against
+  the tenant's directory; the owner's `UserDO` then records the nonce, checks
+  ownership and policy and redeems the `once` grant in one transaction
+  (4b D2, D3, D26). The vault itself checks no approval, so a compromised
+  approvals Worker can release this tenant's `pp` entries (R15). The vault
+  then fetches through the owner's `DEVICE_SCOPES` entry, seals and signs.
+  The approvals Worker still has no vault credential and no binding to the
+  vault (its one `services` binding, since script review, is `REVIEW`, the
+  review Worker); it holds only the release key's public point.
 - **Mapping and grant.** A device approval is an ordinary approval with
   deployment `pp-device`, capability `pp:run`, target kind `device`, tier 2
   and a `once` grant (a tenant rule that lowers either is clamped). One grant
@@ -2558,13 +3162,18 @@ refines the text above:
   redeemed, a failed fetch keeps it burned, and `pp` must ask again (4b D27).
 - **Serving `pp` is per tenant.** A tenant serves `pp` when a `VERIFIERS`
   entry lists it and `DEVICE_SERVER_KEYS` names it. Otherwise `hello` lists
-  no feature and the five signed targets answer 404. `release` answers 404
-  for a tenant without a `DEVICE_SERVER_KEYS` entry, `no_grant` if the
-  vault's `VERIFIERS` entry does not list the tenant, and `unavailable`,
-  before any verifier call, when the vault lacks the tenant's scopes, key or
-  adapter. `/devices` shows no enrol form and answers `pp_unavailable` for a
-  tenant that does not serve `pp` (4b D21, D53). Absent device vars read as
-  `"{}"`, which turns `pp` off and changes nothing else.
+  no feature and the approvals Worker's six signed targets answer 404.
+  On the vault, `release` and `sign` answer 404 with an empty body on a host
+  no `DEVICE_RELEASE` entry names, and pass on the verifier's 404 for a
+  tenant without a `DEVICE_SERVER_KEYS` entry; both answer `no_grant` if the
+  vault's `VERIFIERS` entry does not list the tenant. Before any verifier
+  call, `release` answers `unavailable` when the vault lacks the tenant's
+  scopes, release key or adapter. `sign` needs no release key: it answers
+  `unavailable` when the tenant's `DEVICE_SCOPES` entry is missing or empty
+  or a scope's adapter cannot fetch a signing key. `/devices` shows no enrol
+  form and answers `pp_unavailable` for a tenant that does not serve `pp`
+  (4b D21, D53). Absent device vars read as `"{}"`, which turns `pp` off and
+  changes nothing else.
 - **Enrolment.** A code lives 10 minutes and allows five lookups: each page
   lookup and each "Enrol with your passkey" press uses one, and the sixth
   kills the code. The page shows the device's self-reported assurance, its
@@ -2587,6 +3196,56 @@ refines the text above:
   (`make`, `npm run`); it also refuses some harmless commands, for which a
   script file (`bash deploy.sh`) is the workaround. `allowInlineInterpreters:
   true` switches the whole rule off, not one command (4b D25, D50, D51).
+  `device.noMasking` is `{ entries, minAssurance }`, default
+  `{ entries: [], minAssurance: "enclave-app-bound" }`: no entry may be
+  released to an unmasked run until the tenant lists it. `entries` is `[]`,
+  exactly `["*"]` (every entry), or 1 to 64 distinct vault refs of the
+  allow-list grammar; anything else is `invalid_request`. An unmasked
+  request is refused (`refusal` `masking`) unless every mapped ref is
+  listed and the device meets `noMasking.minAssurance`. That floor sits on
+  top of `device.minAssurance` and the entry's `entryMinAssurance`: the
+  device must meet all three. The section is optional in a stored
+  document; when present both keys are required and unknown keys refused.
+  It is stored only when it differs from the default, so a policy at the
+  default still reads in a build that predates it. A listed entry is listed
+  with all its fields: keep a secret that may be printed in its own entry.
+- **Unmasked output (#77).** `pp run --no-masking` adds `masking: "off"` to
+  the binding (absent means masked; any other value is `invalid_request`)
+  and the trailer `LP("masking-off")` after the providers in
+  `requestDigest`, so a grant for a masked run never releases to an
+  unmasked one; a masked request's digest is unchanged. The Display
+  headline gains `, output not masked`, so `displayDigest` differs too, and
+  the approval page shows the fixed line "Output is not masked: this
+  command can print the secret." The policy check above runs at
+  `approvals`, before any standing approval is considered, and again at
+  `release`; a refusal at create never prompts. History and tenant-chain
+  lines of such an approval, and of every standing use that decides one,
+  carry `masking: "off"` in `displaySnapshot`. `DEVICE_CONTRACT` is 2 with
+  `minContract` 1, so older `pp` clients keep working; a `pp` given the
+  flag calls `hello` first and, facing contract 1, exits 69 with
+  `pp: the approval server does not support --no-masking` (PROTOCOL §6.1,
+  §6.2, §8.2, §14.1, §15).
+- **Stated intent and script review (revision 3).** `pp run` requires
+  `--intent "<text>"`, one sentence from the agent on what the run does and
+  why: missing or empty is exit 65 before any request. It is bound as
+  `binding.intent`, appended to `requestDigest` as `LP("intent") ‖
+  LP(intent)` after the providers and before the masking trailer, and
+  stored as the approval's reason, so `displaySnapshotDigest` and the
+  passkey assertion cover it; it is not a Display item and no standing
+  approval matches on it. The `script` provider becomes version 2
+  (`papers-please-ctx-script-v2`): it also binds the local files the
+  scripts load, each file's kind, inline code and the lists of what was not
+  followed and of remote fetches, and `approvals` carries a `review` member
+  with the records and the text of the text files (up to 1 MiB) so the
+  server can recompute `digestInput` and refuse any difference. The
+  `approvals` body cap is 1 835 008 bytes. `DEVICE_CONTRACT` is 3 with
+  `minContract` 1: older `pp` clients keep working unreviewed. pp always
+  asks `hello` first (except `--dry-run`) and exits 69 with `pp: the
+  approval server does not support --intent; deploy the approvals Worker
+  first` facing a contract below 3; an intent or `review` member the server
+  refuses is exit 65. What the server reviews, and what that sends where, is
+  the review spec (§4, §5.7) (PROTOCOL §6.1, §6.2, §10.3, §13.2, §13.5,
+  §14.1, §14.3, §15).
 - **Request handling and audit.** Requests run a fixed pipeline, numbered 0
   to 11 (4b D15); for targets an object serves, the body schema is checked
   before the nonce is recorded, so a validly signed malformed request can be
@@ -2628,6 +3287,12 @@ wildcard development profile (`keychain-access-groups = [U8Q784665S.*]`),
 so anything that can get a signature from the team's Apple Development
 identity can build an app that uses the device key directly, bypassing
 the agent's caller pin and base check (review §1).
+
+**SSH signing.** `pp ssh-agent` (an SSH agent on `SSH_AUTH_SOCK`) and
+`pp ssh-sign` (git's `gpg.ssh.program`) ask the vault to sign with keys
+that never leave it: the server side is §5.10 "SSH signing", the matcher
+§5.14 "Sign matcher", and the client's behaviour, messages and exit codes
+`clients/pp/PROTOCOL.md` §14.4.
 
 ### 5.14 Standing approvals
 
@@ -2674,6 +3339,8 @@ the derived one is damaged (SA-R25, SA-R27).
 | `requestLine` | Field matcher over the Display's `requestLine` (PROTOCOL §8.1: argv quoted with `q`, single spaces), the line the owner reads on the phone |
 | `env` | The exact set of `(name, ref, field)`; `version` exact if the spec pins it, else any |
 | `passEnv` | The exact set |
+| `masking` | Exact. Absent means on and adds no key, so every spec written before #77 keeps its `specDigest` and matches only masked requests; `"off"` matches only `pp run --no-masking`. A timed one copies the request; a configured one sets it on `/grants`, which shows "Output is not masked: this command can print the secret." for such a row. Tenant policy `device.noMasking` still applies at every use |
+| `review` | Not a matcher: `"always"` asks for a script review of every match whatever the trigger says (review spec §4.4); absent adds no key, so every existing `specDigest` is unchanged. The server enforces it; neither `/grants` nor the timed offer sets it yet |
 | `conditions` | Up to 8 `{ label, re }` over the request's context-provider facts (`git commit`, `git tree`, `git untracked`, `script files`): each must match a fact with that label from a provider that ran (`collected`); a missing or `unavailable` provider is no match. A timed one offers one checkbox, "only while the git tree is clean" (`git tree` = `clean`), when git was collected |
 
 **Provider matcher** (`callerKind: provider`):
@@ -2683,19 +3350,88 @@ the derived one is damaged (SA-R25, SA-R27).
 | `deployment`, `principal` | Exact, always (from `ctx.props` and the request) |
 | `capability` | Field matcher |
 | `category` | Exact if present in the spec; absent, any category |
-| `targetKind` | Exact |
+| `targetKind` | Exact. `site` only with `releases`, and `releases` only with `site` (SR2) |
 | `targetValue` | Field matcher |
 | `release` | Absent: the request must carry no `release`. Present: `ref` field matcher, `version` exact or any |
+| `releases` | A site release set (§5.10), never with `release` (SR1). Absent: the request must carry no `releases`; any own, non-`undefined` `releases` member is no match, whatever its value. Present: the request carries no `release` and a `releases` list of the same length whose i-th host equals the spec's i-th host exactly, position by position (no sorting, no set semantics); each `ref` by its field matcher; a pinned `version` must equal the entry's own string `version`, an unpinned one accepts any or none, and an entry's non-string `version` is no match (SR3) |
 
 `recipientKey`, `sessionRef`, `requestDigest`, `displayDigest`, digest
 inputs and any time the client sends are never matched or read: they change
 every run, and only the server clock decides. For a gated operation that is
-not a release (a Gmail bulk delete), a provider matcher approves **any
-request body** for that capability and target, as a reusable grant already
-does within one session, but across sessions; both forms say so in a fixed
-line. A provider record with no category yields a timed matcher with
-no `category`, which matches any category for that capability and target;
+not a release (a Gmail bulk delete), a provider matcher with neither
+`release` nor `releases` approves **any request body** for that capability
+and target, as a reusable grant already does within one session, but
+across sessions; both forms say so in a fixed line. Such a matcher never
+matches a release: not a single release (no `release` in the spec means
+none in the request) and not a site release set (no `releases` in the spec
+means none in the request), so the approval page's timed offer shows the
+any-body line for neither kind of release (SR3, SR7). A provider record
+with no category yields a timed matcher with no `category`, which matches any category for that capability and target;
 `credential_change` is still never decided (below, SA-R32).
+
+**Sign matcher** (`callerKind: sign`; §5.10 "SSH signing"; card D10, D12,
+D15). Every member exact, never a pattern:
+
+| Field | Match |
+|---|---|
+| `deviceId`, `entryRef`, `keyFingerprint` | Exact, always (the key as its OpenSSH `SHA256:` fingerprint) |
+| `purpose` | `login` or `sshsig`, exact |
+| `login.user` | The SSH user name, exact |
+| `login.destinations` | The destination host key's fingerprint must be in this set: 1 to 16 fingerprints, strictly ascending; a timed spec has exactly the request's one |
+| `login.hops` | The forwarding hops' fingerprints, exactly and in order; `[]` is "direct only" |
+| `sshsig.namespace` | `git`, always |
+| `sshsig.repo` | `root` exact; `origin` exact when the spec has one, else the request must have none |
+
+A login row matches only a userauth request signed with the
+`publickey-hostbound-v00@openssh.com` method, whose signed data names the
+host key; a plain `publickey` login gets one-off approvals only. A git row
+matches only a commit or a tag sent by `pp ssh-sign` with a repository; an
+SSHSIG of another namespace, without a repository, or neither a commit nor
+a tag, and every hash-only SSHSIG from the agent's socket, is one-off only.
+The timed offer follows the same rule, built from the stored facts: for a
+hostbound login, its user, its one destination and its hop chain; for a git
+commit or tag with a repository, the namespace and that repository, with
+its origin when the request had one (the typical "24 h in this repo"). It
+is offered only when such a row could match under the current policy:
+standing approvals and signing both on, the device at `sign.minAssurance` and `standing.minAssurance`,
+the request's algorithm in `sign.algorithms`, a forwarded login only with
+`sign.allowForwarded`, the entry not in `standing.neverEntries`, with SB20's
+ceilings (life and `minNotify` from `standing`, the rate from
+`sign.usesPerHour`). It is never offered on a hash-only SSHSIG page, and a
+signing page never shows another kind's offer. Its fixed line reads "Later
+logins with this key, as this user, to this host by the same path are
+signed without asking." or "Later git commits and tags signed with this
+key in this repository are signed without asking."
+
+On `/grants`, while `sign.enabled` is on, the New form offers a Signing
+kind: the device, the key's vault entry and fingerprint, then either SSH
+logins (the user, 1 to 16 destination host keys, the forwarding hops in
+order, empty for direct only) or git commits and tags (the repository root
+as the device reports it, and the origin, empty for a repository without
+one). It has its own rate box, "At most this many signatures per hour",
+pre-filled with and bounded by `sign.usesPerHour`, and two fixed lines: "A
+login row matches only logins that bind the host key (OpenSSH 8.9 or
+later), as this user, to one of these host keys, by exactly this path. A
+git row matches only commits and tags signed in this repository." and
+"Signing rows allow at most N signatures in any hour (the tenant's signing
+limit)." A listed signing row shows its entry, key, and either the user,
+every destination and the path, or the namespace, repository and origin;
+it is listed under the signing ceilings, and as "policy unavailable" when
+the `sign` section cannot be read. A sign row is stored with `callerKind =
+'device'` and `matcherKind = 'sign'`, so revoking or expiring the device
+ends it; a row whose spec and columns disagree is damaged. A sign row has
+no `conditions`; its timed offer has no "only while the git tree is clean"
+option. A sign request
+sees only sign rows, and device and provider requests never see them.
+
+At every use a sign row decides only when the tenant's `standing` and
+`sign` sections are both enabled, the algorithm is in `sign.algorithms`, a
+forwarded login is allowed by `sign.allowForwarded`, the device meets both
+`sign.minAssurance` and `standing.minAssurance`, and the entry is not in
+`standing.neverEntries`. Life and `minNotify` come from `standing`; the
+hourly rate's ceiling and default from `sign.usesPerHour` (default 60), so
+a signed rebase does not use up the release ceiling. The narrowing controls
+below apply unchanged.
 
 **Field matcher.** `{ eq: string }` compares exactly. `{ re: string }` is an
 RE2 pattern run by `re2js` (linear time, never JS `RegExp`), implicitly
@@ -2782,11 +3518,15 @@ store's own rule, so a bad label is refused before the passkey step. The
 row's full matcher beside its label, every value in full up to the spec
 caps, and marks a value that contains hidden characters ("contains hidden
 characters"); it also shows the fixed undelivered-notice line of §5.6 when
-one is due (SA-R43). Editing is revoke plus create. Fixed lines on both
+one is due (SA-R43). Rows that have ended (revoked or expired) are listed
+after the live ones inside one native `<details>`, "Ended standing
+approvals (N)", closed by default; live, not yet active, exhausted and
+damaged rows stay in the main list (SR13; no script, CSP unchanged).
+Editing is revoke plus create. Fixed lines on both
 forms: "Approving a command approves the code it runs, every time it
-runs." (R-S1), and, for a provider spec without `release`, that it
-approves any request body for that action and target. Creation arms the
-alarm for the row's `notAfter`.
+runs." (R-S1), and, for a provider spec with neither `release` nor
+`releases`, that it approves any request body for that action and target.
+Creation arms the alarm for the row's `notAfter`.
 
 **Use.** One hook, inside the transaction that creates the approval, for
 both callers (`create-service`, fed by the provider path and the device
@@ -2799,11 +3539,16 @@ passkey (SA-R15). Tier 3 is refused before it, as today (SA-R2). Then:
 1. **Request-level exclusion**, computed on its own, before and apart from
    matching, so no matcher fault can turn an excluded request into a
    decision: `disabled`; `alwaysAsk` (unless the terms say exactly `false`,
-   SA-R21); `neverEntries` (an entry ref of the request is listed);
-   `minAssurance` (a device below `standing.minAssurance`, read from the
-   device row); `approverStale` (SA-R30; the request takes today's path,
-   pending with no push); `credentialChange` (SA-R32); `unavailable` (the
-   section or the request facts cannot be read, SA-R27). Rows are still
+   SA-R21); `neverEntries` (an entry ref of the request is listed; for a
+   site release set, any ref of the set, SR4); `minAssurance` (a device
+   below `standing.minAssurance`, read from the device row);
+   `approverStale` (SA-R30; the request takes today's path, pending with
+   no push); `credentialChange` (SA-R32); `unavailable` (the section or the
+   request facts cannot be read, SA-R27; also a request with both
+   `release` and `releases`, or a `releases` that is not a list of entries
+   with string refs, SR4). A site release set is not excluded as such:
+   it is matched like any request (SR5; the `releaseSet` reason of 0.6.0
+   builds is no longer produced). Rows are still
    matched, nothing is decided, and one `standing.excluded` line is written
    against the earliest-created matching row (SA-R4).
 2. **Live rows** of the caller kind (unrevoked, before `notAfter`), oldest
@@ -2825,6 +3570,91 @@ passkey (SA-R15). Tier 3 is refused before it, as today (SA-R2). Then:
    the step rolls the savepoint back, writes one fixed-text log line, and
    the request goes on as an ordinary one (fail closed: nothing is approved
    by an error).
+
+**The script review gate** (review spec §6), only while tenant policy
+`review.standingGate` is true (off by default; a `review` section that
+cannot be read counts as on). When a row would decide a request that the
+review trigger marks, or the row says `review: "always"`, the request is not
+decided at once: it is inserted as an ordinary pending approval (after the
+create limits, so it counts toward them), the row is recorded as its hold,
+its review starts after the commit, and no push is sent. When the review
+completes, the rows are matched again over live rows in a new transaction,
+and a row decides (counting the use, as in step 3) only on `reviewed`,
+`matches`, not dangerous, with nothing listed as not followed and every
+text file's content sent. Anything else writes `standing.excluded` with
+`reviewMismatch`, `reviewDangerous`, `reviewUnavailable` (with its `why`)
+or `reviewMissing` (an older `pp` body, which is never reviewed) and pushes
+the request with the fixed title "Approval needed: the review did not
+pass". An alarm completes a review still running after 75 s, or 10 s
+before the approval expires if that is sooner, as `not-reviewed` /
+`timeout`, so the request still reaches a person. A request that cannot be
+reviewed at all (review off or unbound, over budget, too large, a file
+whose kind cannot be trusted, an older body) is excluded at once, in the
+create transaction, and pushed with the same fixed title. With the gate off, a
+review still runs and is shown and audited, and rows decide as above.
+
+**Site release sets are matched exactly** (#72, SR1-SR9; this replaces
+RS12 of #70 (contract 0.6.0), under which no standing approval decided a set). A provider
+spec decides a site release set (§5.10) only when its `releases` names
+exactly that set; a spec without `releases`, with or without `release`,
+never matches a request that carries `releases`.
+
+- *Spec.* `releases` is a list of 2 to 16 entries, each exactly
+  `{ host, ref, version? }`, never beside `release`. With `releases`,
+  `targetKind` is exactly `site` and `targetValue` is `{ eq: <site> }` (a
+  pattern site is refused, timed or configured); `targetKind: "site"`
+  without `releases` is refused. The rules are the request's
+  (`checkSiteReleaseSet`): the site is a stable normalised host of more
+  than one label, every host is under the site and has the site as its
+  registrable domain, and the hosts are in strictly ascending byte order.
+  A list out of order is refused, never re-sorted. A `version` passes the
+  release-version grammar; a `ref` is a field matcher (`eq` only in a timed
+  spec), and an `eq` ref passes the release-ref grammar (SR2). At most 8
+  refs of one spec are patterns (`re`); a spec with more is refused
+  (SR14). These checks run on creation and on every re-read of a stored row.
+- *Match.* Position by position, as in the `releases` row of the provider
+  matcher table above: same length, each host equal, each ref by its
+  matcher, a pinned version equal; every `eq` comparison before any
+  pattern (SA-R23). A reordered request is already refused at arrival
+  (the set ref binds the order, RS4), and the matcher does not undo that
+  (SR3).
+- *Facts.* The set the matcher sees is read from the stored approval
+  (`siteEntries`), never from the caller's input; a stored record whose
+  set and target kind disagree (entries without kind `site`, or kind
+  `site` without entries) decides nothing: the step ends on its fault
+  path, as for a throw in step 4 (SR6).
+- *Timed offer.* The approval page offers a timed standing approval for a
+  pending set approval under the same conditions as any other request,
+  with every ref of the set checked against `neverEntries` and every host
+  and ref against the field cap. Its matcher is built from the stored
+  record: kind `site`, `{ eq: <site> }`, and `releases` from the stored
+  entries with `eq` refs and each version pinned exactly when the stored
+  entry has one. A `site` record without a stored set, or one whose target
+  kind cannot be read, is still offered nothing. The block shows no
+  any-body line and one fixed line (`#standing-set`): "Later requests are
+  approved only for exactly these hosts and vault entries." (SR7).
+- *Configured.* The `/grants` form has a host-list editor of 16 rows (host,
+  ref with exact/regex, version), shown while the target kind is `site`;
+  a row hidden by the page script posts blank values. Rows are posted in
+  order and blank rows are skipped; a half-filled row, fewer than two
+  rows, hosts out of strict byte order and a bad version are each reported
+  as a problem on the field name, and the server never sorts the rows. The
+  form's fixed line reads "Later requests are approved only for exactly
+  these hosts, each with the vault entry or pattern given." `?from=` a
+  set approval prefills the kind, the site and the rows. `/grants` lists
+  such a row as one "Release set" line: each host with its ref matcher and
+  its version or "any version" (SR10).
+- *Unchanged* (SR8). An auto-approved set writes one `once` grant carrying
+  the set ref and every host, as a human approval does; the live-hosts cap
+  is enforced at release verify as for any set; a set is one request for
+  the creation rate limits and one use against `usesPerHour` and
+  `maxUses`, whatever its number of hosts; one audit line per operation.
+- *Old rows* (SR9). Nothing is migrated and the digest domain is
+  unchanged: a spec without `releases` has the same canonical form and
+  digest as before. A row created before 0.6.0 with target kind `site` and no
+  `releases` is read as damaged (`unavailable`), as since 0.6.0; revoke it
+  and create a set row. `standing.excluded` lines with reason `releaseSet`
+  written by 0.6.0 builds remain valid; no new one is written (§5.9).
 
 **Ending.** A row stops deciding at `notAfter`; on revocation by the owner
 (`/grants`, CSRF and same origin, no passkey) or an admin (all of a user's,
@@ -2965,7 +3795,7 @@ agree and a registered consumer to ask.
 
 | # | Threat | Controls |
 |---|---|---|
-| 1 | Prompt-injected model requests approval with a persuasive reason | The page is built from host-resolved facts; the reason is in a separate box labelled unverified, capped at 500 characters, sanitised; it is not in the notification; the model cannot influence headline, target or facts except through the request it is actually making, which is what gets executed (D2, D3) |
+| 1 | Prompt-injected model requests approval with a persuasive reason | The page is built from host-resolved facts; the reason is a quoted claim in the review box ("Agent says"), compared with an independent model's description where the request is reviewed and marked "not checked" where it is not (review spec §2.3), capped at 500 characters, sanitised; it is not in the notification; the model cannot influence headline, target or facts except through the request it is actually making, which is what gets executed (D2, D3) |
 | 2 | Approval fatigue | One approval per execute run; per-user, per-deployment and per-session limits; identical requests coalesce; deny cool-down; session lock after three denials; push back-off after ignored requests; tiers so that low-risk actions are a tap; `alwaysAsk` for the highest-value ones |
 | 3 | Replay of an approval | Nonce is single-use and 60 s; challenge covers approval id, identities, target, session, expiry and both digests; a once-grant is consumed atomically; a reusable grant is bound to capability, target and session and expires |
 | 4 | Approving one thing, executing another | Grant bound to `requestDigest`; replay re-inspects; changed display invalidates the grant |
@@ -2979,7 +3809,7 @@ agree and a registered consumer to ask.
 | 12 | Compromised provider Worker | It can create requests for its own principals and redeem grants for its own capabilities. It cannot approve, cannot name another deployment or tenant, cannot read displays back, and is rate-limited per user. A human still has to approve each request on a page that names the deployment, except inside the matcher of a standing approval the owner created for that deployment (§5.14). See residuals R2 and R-S4 |
 | 13 | Misconfigured provider (wrong tenant in props) | Registry cross-check refuses every call; audited on both sides; a wrangler-config test pins props against the registry |
 | 14 | Approvals Worker or vault Worker down, or a binding broken | Deny (§4.4). No cached "approved" state exists on the caller side beyond a live lease; the vault Worker releases nothing when `verifyForRelease` fails or times out |
-| 15 | Secret exfiltration through tool output or logs | Consumer: `scrub` at the single exit; structural bans in §5.10. Vault Worker: no storage binding, fixed-text errors, the same logging bans; minimum secret length refused at release; one route only, `POST /device/v1/release` (§5.13), whose values leave only HPKE-sealed to the requesting `pp` process and never appear in a log line, error or non-200 body. `pp`: released values are masked in the child's output (best effort, A33, R17) |
+| 15 | Secret exfiltration through tool output or logs | Consumer: `scrub` at the single exit; structural bans in §5.10. Vault Worker: no storage binding, fixed-text errors, the same logging bans; minimum secret length refused at release; two routes only: `POST /device/v1/release` (§5.13), whose values leave only HPKE-sealed to the requesting `pp` process and never appear in a log line, error or non-200 body, and `POST /device/v1/sign` (§5.10), which returns only an SSH signature and never a key. `pp`: released values are masked in the child's output (best effort, A33, R17) unless the request carries `--no-masking`, which is bound into `requestDigest`, shown on the approval page, matched exactly by standing approvals and allowed only for entries the tenant's `device.noMasking` lists, at or above its minimum assurance |
 | 16 | Exfiltration through redirects or third-party subresources | Header injection keyed on the request host and re-checked per hop; cookies host-only and `httpOnly`; optional block of hosts with no entry |
 | 17 | Durable Object eviction mid-session | Approval state is durable in the approvals Worker; long-poll waiters are disposable; secrets are re-fetched under a live grant; nothing security-relevant exists only in memory |
 | 18 | Concurrent approvals on two devices | Single-threaded object, one transaction per transition, 409 for the loser |
@@ -2992,12 +3822,18 @@ agree and a registered consumer to ask.
 | 25 | Log or audit leakage of what was shown | Display snapshot only in the tenant object; log lines carry digests |
 | 26 | A consumer asks for a secret it has no grant for, or uses a grant for another entry, host, principal or session | `verifyForRelease` checks the grant in the approver's own object against deployment, principal, session, capability, target and the `ref`/`version` bound at approval (§5.10); one answer for every mismatch |
 | 27 | A Worker that is not a registered consumer calls `ConsumerApi` | Identity from `ctx.props`, cross-checked against `CONSUMERS`; a mismatch is refused and audited. Reaching the entrypoint at all needs a service binding, i.e. deploy rights (R3) |
-| 28 | Compromised approvals Worker tries to obtain secrets | It holds no vault credential and has no binding to the vault Worker; it can only answer `verifyForRelease`. A forged "ok" releases a value only to a registered consumer that asked for it, not to the attacker. Not so for a `pp` device release (§5.13): the vault seals to the recipient key in the request it received and fetches the entries the verifier names, so a forged `verifyDeviceRelease` "ok" for a request the attacker sends releases any entry of the tenant's `DEVICE_SCOPES` containers to the attacker. See R15 |
+| 28 | Compromised approvals Worker tries to obtain secrets | It holds no vault credential and has no binding to the vault Worker (its one service binding is the review Worker, which holds no vault credential either); it can only answer `verifyForRelease`. A forged "ok" releases a value only to a registered consumer that asked for it, not to the attacker. Not so for a `pp` device release (§5.13): the vault seals to the recipient key in the request it received and fetches the entries the verifier names, so a forged `verifyDeviceRelease` "ok" for a request the attacker sends releases any entry of the tenant's `DEVICE_SCOPES` containers to the attacker. See R15 |
 | 29 | Compromised vault Worker | It holds every vault credential of its tenants, so it can read their vaults. It cannot create or approve grants, cannot reach the approval site, and its reads are audited by vaults whose `accessAudit` is `always`. This is the concentration that option 2 accepts in exchange for removing credentials from every consumer (R16) |
 | 30 | A vault Worker deployment asks `verifyForRelease` about a tenant it does not serve | `VERIFIERS` lists the tenants each vault deployment may ask about; any other tenant is refused and audited (`verifier.registry-mismatch`) |
 | 31 | A `once` grant reused to release twice, or to release after its window | `verifyForRelease` marks the grant released in the same transaction that confirms it; the release window is checked against the clock |
 | 32 | A standing approval (§5.14) decides more than its owner signed: a tampered page or form widens the spec, a pattern matches a prefix or burns CPU, a row outlives its policy, device or passkey | The creating challenge binds `specDigest`, and a timed matcher is built from the stored record, never the form; the staged spec is taken by the signed digest. Patterns are RE2, anchored, linear time, at most 256 program instructions, inputs capped at 1024 units. Ceilings re-applied at every use; S10 exclusions computed apart from matching; tier 3 refused before it. A damaged row, an unread policy section or a throw decides nothing. Device revocation, recovery and deprovisioning revoke the rows; a removed or suspended creating passkey stops them. One `once` grant and one audit line per use, and a notice at the louder of the row's level and the tenant's `minNotify` (a push per use by default). See R-S1 to R-S4 |
 | 33 | An admin reads another user's requests, or decides for them, through standing approvals | No admin action creates one; an admin can only revoke all of a user's. The tenant chain carries the `specDigest` and fixed summaries, never a matcher field, pattern, path, `requestLine`, ref or label (I12, §5.9) |
+| 34 | The agent shows the script reviewer different code from what runs | The approvals Worker recomputes the script provider's `digestInput` from the sent records, checks every sent file's hash and re-classifies it; imports are bound and re-checked before spawn (review spec §3.4) |
+| 35 | Prompt injection makes the reviewer pass misaligned code | Two model calls (describe without the intent), comment stripping only where it cannot change what runs (never shell), a deterministic reviewer-addressed scan, schema-only output; the review only gates and never approves (review spec D26, §5.5) |
+| 36 | The agent hides code from the review by choosing what pp follows | What pp does not follow is listed, bound, shown and triggers a review; the standing gate never decides with anything unfollowed; `review: "always"` for broad rows (review spec §3.2, §6) |
+| 37 | The stated intent impersonates the page | The intent rule (one line, no control, bidirectional, private-use or invisible characters), quoted-claim rendering, fixed labels (review spec §2.1, §2.3) |
+| 38 | Spend exhaustion through large or repeated reviews | Size and prompt caps, a 30-day cache, per-device and per-user budgets in the user's object; over budget only costs a tap (review spec §5.6) |
+| 39 | Code, and secrets hard-coded in it, leak through the review | Tenant opt-in (`review.enabled`), a zero-data-retention API account, no AI Gateway, 30-day retention, no content in logs, lines or errors, admins never see file contents (review spec §5.7) |
 
 ### 7.3 Residual risks
 
@@ -3019,11 +3855,17 @@ agree and a registered consumer to ask.
 | R14 | Clients that fold long dialogs (noted for Claude Code's form dialog in SECURITY.md §7.14) do not affect the approval page, but T1 in-band form approval inherits that limit | Policy can disable in-band form for T1 |
 | R15 | A compromised approvals Worker can answer `verifyForRelease` with "ok" for a grant that was never approved, so a registered consumer that asks would receive the value | The value goes only to that consumer, which is itself bounded by its own controls; both Workers would have to be wrong for a value to reach an attacker. That holds for registered consumers only. For a `pp` device release the vault verifies nothing itself (phase 4b D3): it seals to the request's recipient key and fetches what the verifier's answer names, so a forged `verifyDeviceRelease` "ok" for a request the attacker sends releases any entry of the tenant's `DEVICE_SCOPES` containers to the attacker's key (phase 4b plan D56, for the owner). Mitigation: keep each `DEVICE_SCOPES` container limited to entries meant for `pp`. Closing it fully, for both, would need the approval assertion itself to be checked by the vault Worker, which is a deferred option (§11). For the production tenant the owner accepted the `pp` case (vault-backend plan §15, U7, D56): both Workers deploy with the same account and token, so against an account or token compromise a vault-side check adds nothing, and the prod vault holds only low-value entries (U1). Revisit trigger: before any high-value secret is released through `pp`, move the vault to a separate Cloudflare account |
 | R16 | The vault Worker concentrates every tenant vault credential it serves | Decided 2026-11-20: one vault Worker deployment per tenant, shared by all of that tenant's providers (e.g. one for the owner's Gmail, Xero and Optical deployments), never shared across tenants. That bounds it; per-user tokens bound what one leaked token reads; vault-side audit where available |
-| R17 | The `pp` caller (§5.13) puts a released secret in a process on a laptop the agent controls; approving a command approves the code it runs, and a command can be written to leak | Client and server built (phases 4a and 4b, §11); the interpreter rule is best effort. The approval shows the exact argv, directory, variable mapping and device, plus context-provider facts where one applies (git: commit and dirty state, re-checked before the child starts); grants are once and bound to all of them; output is masked; policy can refuse inline-interpreter children and limit entries per device. The secret still reaches the child, as with `op run` today |
+| R17 | The `pp` caller (§5.13) puts a released secret in a process on a laptop the agent controls; approving a command approves the code it runs, and a command can be written to leak | Client and server built (phases 4a and 4b, §11); the interpreter rule is best effort. The approval shows the exact argv, directory, variable mapping and device, plus context-provider facts where one applies (git: commit and dirty state, re-checked before the child starts); grants are once and bound to all of them; output is masked unless the bound, shown and policy-allowed `--no-masking` is set (§5.13); policy can refuse inline-interpreter children and limit entries per device. The secret still reaches the child, as with `op run` today |
 | R-S1 | **The command a standing approval allows runs code that can change** (§5.14). A standing approval for `wrangler deploy` in a repository the agent can edit lets the agent change that code to leak the token and run it with no prompt. A per-request approval at least showed the git facts; a standing one skips that unless it has conditions, and `git tree` = `clean` does not stop an agent that commits. A request whose script files are bound by size only may be decided too (SA-R28) | The good fit is a fixed program outside any agent-writable directory, with a fixed `requestLine`, or an entry whose leak the owner accepts. Stated on the approval page's option and the `/grants` form ("Approving a command approves the code it runs, every time it runs.") and accepted by the owner per row. Conditions on `script files` or `git untracked`, and the tenant's `refuseUnboundContext`, narrow it |
 | R-S2 | **A stolen device key releases silently** within the matchers of that device's standing approvals, until the owner revokes | Bounded by `standing.minAssurance` (`enclave-app-bound` by default), `usesPerHour`, `maxUses`, the time controls, a `once` grant per use and the notification floor (`minNotify`). The floor needs a live push subscription: a notice that reaches none is recorded, best effort (`standing.notice-undelivered`, SA-R41; `/grants` shows a fixed line for 24 h, SA-R43), not prevented, and standing decisions continue (backlog B-SA11 would exclude instead). Revoking the device revokes its rows in the same transaction |
 | R-S3 | **Broad regexes are the owner's responsibility** (S8). A pattern can match more than the owner meant, and `[^;]*` or `\s` can cross a newline | Anchored, linear-time matching with a program cap protects the server, not the owner's intent. `/grants` shows the full matcher beside the label. A later version limits who may write patterns (§11, power users) |
-| R-S4 | **A compromised provider Worker of the deployment** a provider standing approval names gets its requests approved with no human inside that row's matcher. Threat 12's "a human still has to approve each request" does not hold there; for a matcher without `release` it holds for any request body for that capability and target (§5.14) | Bounded by the matcher (deployment and principal always exact), the row's limits, a `once` grant per use, the per-use audit line, the notification floor (`minNotify`, a push per use by default), and revocation on `/grants`. The floor needs a live push subscription: an undelivered notice is recorded, best effort (`standing.notice-undelivered`; a fixed line on the owner's `/grants` for 24 h), not prevented, and standing decisions continue. `credential_change`, `alwaysAsk` and `neverEntries` requests are never decided. A provider row with no `category` matches any category for its capability and target |
+| R-S4 | **A compromised provider Worker of the deployment** a provider standing approval names gets its requests approved with no human inside that row's matcher. Threat 12's "a human still has to approve each request" does not hold there; for a matcher with neither `release` nor `releases` it holds for any request body for that capability and target (§5.14) | Bounded by the matcher (deployment and principal always exact), the row's limits, a `once` grant per use, the per-use audit line, the notification floor (`minNotify`, a push per use by default), and revocation on `/grants`. The floor needs a live push subscription: an undelivered notice is recorded, best effort (`standing.notice-undelivered`; a fixed line on the owner's `/grants` for 24 h), not prevented, and standing decisions continue. `credential_change`, `alwaysAsk` and `neverEntries` requests are never decided. A provider row with no `category` matches any category for its capability and target |
+| R-R1 | **The review model is wrong** (review spec §10). A clever script passes; a harmless one is flagged. A passing review is not evidence of safety | It only gates: a pass lets an owner-created standing approval decide as before, and only with `review.standingGate` on; a false flag costs a tap. The evaluation set measures both rates and must be run before the gate is turned on |
+| R-R2 | **Review nondeterminism** after a model or prompt change | Results are cached by content, intent, model, prompt and stripper version; changes go through the evaluation set |
+| R-R3 | **Import following is heuristic** | What pp detects but cannot follow is listed as unresolved; the known gaps are listed in review spec §10.1; R-S1's guidance stands |
+| R-R4 | **The pre-spawn race** (PROTOCOL §15) covers the newly bound files too | Unchanged; the review raises the stakes of losing it |
+| R-R5 | **The file classification trusts pp at `enclave-app-bound`** | Below it the server classifies from content; at every level interpreter arguments, imports and unbound files are unverified (review spec §4.3) |
+| R-R6 | **Local file text leaves the machine.** Every revision 3 `pp run` sends up to 1 MiB of script, argument and import text (anything a script sources, `.env` files included) to the approvals Worker, kept 30 days; with review on, also to the review Worker and the model provider | Never in logs, lines, errors or the chain; the tenant opts in to the model; the provider account should have zero data retention (review spec §5.7) |
 
 What standing approvals leave unchanged: a compromised approvals Worker
 could already create approved approvals (R15); the vault still checks the
@@ -3089,17 +3931,21 @@ one wildcard level only **[unverified]**.
   "name": "vault",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
-  // No compatibility_flags at all (P1 G11): no nodejs_compat.
+  // Exactly this flag, here and in env.dev (G11 as amended, card D20): ML-DSA signing in WebCrypto.
+  // No nodejs_compat.
+  "compatibility_flags": ["webcrypto_modern_algorithms"],
   "minify": true,
   "workers_dev": false,
   "preview_urls": false,
-  // No custom domain. One zone route per environment for pp (§5.13, phase 4b D2; prod since the
-  // vault-backend plan's phase C, C19), which takes precedence over the approvals Worker's custom
-  // domain for exactly this path; everything else reaches the vault only through service bindings:
-  "routes": [{ "pattern": "approve-<tenant>.<domain>/device/v1/release", "zone_name": "<domain>" }],
+  // No custom domain. Two zone routes per environment for pp (§5.13, phase 4b D2; prod since the
+  // vault-backend plan's phase C, C19; the sign route since §5.10 "SSH signing"), which take
+  // precedence over the approvals Worker's custom domain for exactly these paths; everything else
+  // reaches the vault only through service bindings:
+  "routes": [{ "pattern": "approve-<tenant>.<domain>/device/v1/release", "zone_name": "<domain>" },
+             { "pattern": "approve-<tenant>.<domain>/device/v1/sign", "zone_name": "<domain>" }],
   "services": [
     { "binding": "VERIFIER", "service": "approvals", "entrypoint": "GrantVerifierApi",
-      "props": { "contract": 2, "deployment": "vault" } }
+      "props": { "contract": 3, "deployment": "vault" } }
   ],
   // 1Password Connect in a Cloudflare Container (A7; vault-backend plan C1-C4, N2). Not inherited
   // by environments, so each env carries its own copy: env.dev, and the top level (prod) since the
@@ -3244,6 +4090,19 @@ Rules that keep deploys from coupling:
    scoped to separate 1Password vaults, so no dev secret can read prod's
    vault (vault-backend plan U4). Each caller carries the matching test for
    its own bindings.
+
+**Contract 0.6.0 (site release sets) deploys the vault first, then
+approvals** (#70; plan `2026-12-13-provider-release-set.md` §9). This is
+an existing-binding upgrade, not a new binding, so rule 1's order of
+first deployment does not decide it. The vault goes first because it must
+accept the verifier's new coded answer: an older vault in front of a newer
+approvals Worker reads `too_many_live_hosts` as `no_grant`, which fails
+closed but hides the retry-after. While only the vault is new, it
+announces `release-set` but a `releaseSet` reaches an approvals Worker
+without `verifySiteRelease` and answers `unavailable` before any fetch;
+and the approvals Worker does not yet announce `release-set`, so a caller
+that follows rule 3 sends no set until approvals is deployed too. Neither
+gap releases anything.
 
 An upgrade script in the house style
 (`scripts/upgrade/<date>-papers-please-enable.sh`, `--dry-run`,
@@ -3410,7 +4269,7 @@ consumer.
 
 **ST — Standing approvals (§5.14)**
 
-In the attack suite's standing-approvals file (kept in the private repository). ST14 to ST20 go beyond the plan's
+In the attack suite's standing-approvals file (kept in the private repository). ST14 to ST21 go beyond the plan's
 card rows (SA-R29 and SA-R15, the push payloads, whole-request matching, a
 row's end, the 50-row cap, and S16's no stored push subscription).
 
@@ -3434,6 +4293,7 @@ row's end, the 50-row cap, and S16's no stored push subscription).
 - ST18 `REFUTED: a 51st live standing approval is refused at begin on both pages, and a ceremony begun below the cap creates nothing once the cap is reached, never an ordinary approval instead`
 - ST19 `REFUTED: no stored subscription: a matching request is never auto-approved`
 - ST20 `REFUTED: no stored subscription: creation is refused on both pages, never an ordinary approval for a staged spec; history exempt`
+- ST21 `REFUTED: a set with one never-auto-approve entry, a credential_change set, or a set while the owner is stale is auto-approved` (#72, SR4)
 
 Residuals that are reproduced and accepted (R4's lease window, R5, R11) go in
 the private pen with their decision record, per the existing rule that a
@@ -3461,7 +4321,7 @@ fallback.
 | A2 | Cowork's elicitation behaviour | **[unverified]** Only third-party issue titles found. The 2026-11-24 announcement (A1) does not mention Cowork or scheduled sessions | Same as A1 |
 | A3 | `agents` 0.17.1 and codemode 0.4.2 let a `UrlElicitationRequiredError` thrown inside `codemode.request` surface to the client as `-32042` | **Verified false [test]**, first caller's spike 2026-11-20: the client gets an `isError` tool result with the message only (`docs/spikes/2026-11-20-a3-url-elicitation.md` on `codemode-mcp` branch `spike/a3-url-elicitation`) | Not needed: URL mode dropped (D19) |
 | A3b | Upstream `@cloudflare/codemode` does not yet support MCP 2026-07-28 | **[unverified]** against the package itself; consistent with the pinned SDK 1.x topping out at 2025-11-25 **[doc]** | If it gains support, the deferred MRTR path becomes buildable; nothing else changes |
-| A4 | Browser Run's Chromium supports CDP `Fetch.requestPaused` / `continueRequest` and `Network.setCookies` | **[unverified]** No per-domain list found; only a general statement that CDP exposes "all domains" | Phase 5 (browser provider) blocked; fall back to `setExtraHTTPHeaders` scoped by navigation, which is weaker (not per-request-host) and would need its own review |
+| A4 | Browser Run's Chromium supports CDP `Fetch.requestPaused` / `continueRequest` and `Network.setCookies` | **Verified true [test] 2026-11-24**: `Fetch.requestPaused` / `Fetch.continueRequest` adding a header was seen on the wire, and `Network.setCookies` / `Storage.setCookies` with `httpOnly` worked, hidden from `document.cookie` (`docs/spikes/2026-11-24-passkey-browser-signin.md`). No command was refused. True when written: no per-domain list found; only a general statement that CDP exposes "all domains" | Phase 5 (browser provider) blocked; fall back to `setExtraHTTPHeaders` scoped by navigation, which is weaker (not per-request-host) and would need its own review |
 | A5 | Kitesurf's `Fetch` support | Not needed: Kitesurf is documented as unsuitable for authenticated sessions **[doc]** | — |
 | A6 | 1Password JS SDK cannot run on Workers | **[doc]** for 0.5.0 (Node-only loader). A future build could change this | Connect remains valid either way |
 | A7 | 1Password Connect runs in Cloudflare Containers (two processes, shared volume, credentials file), with its Durable Object declared by the vault Worker | **Verified [test]** 2026-11-27 (`spikes/a7-connect-container/README.md`): one image runs connect-api and connect-sync under a supervisor, credentials as base64 `OP_SESSION` (no file, no volume), `durable_object` scheduling policy; no public URL serves it (all paths 404 with the real token); the unchanged adapter reads the dummy item through `env.CONNECT.getByName()` (hash matches). Disk is ephemeral: cold start 4.2–5.8 s (full re-sync), so the adapter's first call after idle timed out (4000 ms) and was `unavailable`. **Fix as built** (vault-backend plan C6, C7, R27, R29): readiness is its own step after the caller is authenticated and before the grant is consumed (start, `/heartbeat`, then, while waiting for `/health` ready, a priming `GET /v1/vaults` with the slot's token, all within 6.5 s (less on the device route, §5.10); the Durable Object forwards one accepted priming per start, bounded at 4000 ms, and keeps its response; the device route primes with the first slot it built for the tenant, an availability matter only), a timeout answers `unavailable` before any grant is spent, and after a cold start one `unavailable` adapter call is retried once; the adapter's 4000 ms limit is unchanged. The image check against the dev Connect server (2026-11-27) found that Connect does not sync until a request carries a valid token (`sync=TOKEN_NEEDED`), which is why readiness carries the token. The `CONNECT` port accepts a Durable Object namespace (`getByName("connect")`) or a fetcher (the fake, in tests). Cost bounded by one instance (§5.10). Phase B (`docs/runbooks/vault-connect-dev.md`) measures it on `vault-dev` | Host Connect elsewhere and reach it from the vault Worker by Tunnel or Workers VPC |
@@ -3620,9 +4480,9 @@ as the proof.
 
 **Phase 5 — Browser provider** (a consumer on the scaffold; its own design; last, and optional until signed-in browsing is wanted).
 
-*Status 2026-12-08.* Not started. Its own design is not written; there are research spikes only (`docs/spikes/2026-11-24-passkey-browser-signin.md`, `docs/spikes/2026-11-24-passkey-phone-held-key.md`).
+*Status 2026-12-19.* Built as a consumer in the Codemode scaffold (codemode-mcp), not in this repository; its design and plans live there. Papers Please's side is configuration: `browser-dev` is a provider and vault consumer on dev (papers-please #49), and `browser` a provider on the production approvals Worker, with its vault consumer entry deployed only when the prod vault script is given its principal (#50, 2026-12-09; runbook `vault-prod-bringup.md` §3.3). The CDP check (item 1) passed in the 2026-11-24 spike (A4).
 
-1. Confirm CDP `Fetch` on Browser Run (A4) before anything else.
+1. Confirm CDP `Fetch` on Browser Run (A4) before anything else. Done 2026-11-24.
 2. Provider with typed tools only; in-memory holder with leases; purge
    paths; `scrub`; header and cookie injectors; redirect handling; action
    limits; no screenshot under a live grant.
@@ -3644,11 +4504,11 @@ schema step 5, audit lines and alarm expiry; the approval challenge v2 and
 the standing challenge; the use path; the approval page's timed option;
 `/grants` and the admin revoke-all; notifications; attack group ST.
 
-*Status 2026-12-09.* Every plan card built on `feat/standing-approvals`
-(C, B1, B2, D1, D2, E, H, F1, G1, A, F2, I, and G2's Bombadil invariants
-for both pages), with the code-review gate's fixes (SA-R43, SA-R44). Not
-merged to `main` or deployed;
-`standing.enabled` is off by default. Rollout notes:
+*Status 2026-12-19.* Every plan card built (C, B1, B2, D1, D2, E, H, F1,
+G1, A, F2, I, and G2's Bombadil invariants for both pages), with the
+code-review gate's fixes (SA-R43, SA-R44), and merged to `main` as
+papers-please #58 (2026-12-10); in v0.5.0. Extended since to site release
+sets (#73) and SSH signing (#78). `standing.enabled` is off by default. Rollout notes:
 
 - Deploy the feature all at once, never gradually. An older tenant object
   refuses the append of an event name it does not know, so a `standing.*`
@@ -3661,6 +4521,46 @@ merged to `main` or deployed;
   one merged (its `revokedBy` check was amended in place).
 - On dev, `standing.minAssurance` must be lowered beside
   `device.minAssurance` for a software key (SA-R19).
+
+**Site release sets and the live-hosts cap** (papers-please #70; plan
+`docs/plans/2026-12-13-provider-release-set.md`; §4.2, §5.10). Contract
+0.6.0: the `SiteReleaseApprovalRequest` union, the set ref, the
+`release-set` feature, `ConsumerApi.releaseSet`,
+`GrantVerifierApi.verifySiteRelease` and the refusal code
+`too_many_live_hosts`; the approvals Worker's public-suffix list, policy
+limit, schema step 6, set validation, create, decide, page and verify; the
+vault's `releaseSet`. The dependent consumer work is codemode-mcp #100.
+
+*Status 2026-12-19.* Built (cards RS-01 to RS-13: RS-01 to RS-11, the
+approvals PoCs and integration test RS-12, and the vault PoC RS-13) and
+merged to `main` as papers-please #71 (2026-12-14); contract 0.6.0.
+Standing approvals for a set followed as #73 (2026-12-14). Deploy the vault
+before approvals (§8.4). Backlog in the plan's §10: an early cap refusal at
+create, a cap on device releases, a public-suffix list refresh script,
+the vault's fail-open audit sink, a deny cool-down shared between a set
+and a single release, and an upper bound on the device set ref's entries.
+
+**SSH signing with `pp`** (papers-please #46; plan
+`docs/plans/2026-11-29-pp-ssh-agent.md`; §5.10 "SSH signing", §5.13;
+PROTOCOL §6.4, §13.10, §13.11, §14.4). `pp ssh-agent` and `pp ssh-sign`
+with keys that stay in the vault; the `sign` matcher kind for standing
+approvals; tenant policy `sign` (off by default); contract 0.7.0,
+`VAULT_CONTRACT` 3.
+
+*Status 2026-12-19.* Merged to `main` as papers-please #78 (2026-12-16),
+with `pp-agent` signing the new targets (#80) and the key's vault title on
+the page (#81, #82). Deploy the approvals Worker before the vault Worker.
+
+**Unmasked output** (papers-please #77; §5.13, §15; PROTOCOL §6.1, §6.2,
+§8.2, §14.1, §15). `pp run --no-masking`, bound into `requestDigest`,
+shown, matched exactly by standing approvals, and allowed only for entries
+tenant policy `device.noMasking` lists.
+
+*Status 2026-12-19.* Merged to `main` as papers-please #79 (2026-12-17);
+`DEVICE_CONTRACT` 2 with `minContract` 1.
+
+**Script review and stated intent** (proposed 2026-12-19;
+`docs/specs/2026-12-19-script-review-and-intent-design.md`). Not built.
 
 **Future work and deferred options (not planned, recorded so they are not
 rediscovered).**

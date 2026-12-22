@@ -74,6 +74,56 @@ enum Vectors {
             )
         }
     }
+
+    /// The signed request of a `wire/<name>.json` vector: what `pp-sign` put in the base, and the `Signature` it
+    /// sent, with the signing key's public point.
+    struct WireRequest {
+        let name: String
+        let authority: String
+        let path: String
+        let body: Data
+        let contentDigest: String
+        let created: Int64
+        let nonce: String
+        let keyID: String
+        let now: Int64
+        /// The raw 64-byte r‖s of the `signature` header.
+        let signature: Data
+        let publicKey: Data
+    }
+
+    /// The text between `open` and the next `close` after it in `s`.
+    static func between(_ s: String, _ open: String, _ close: String) throws -> String {
+        let start = try XCTUnwrap(s.range(of: open), "no \(open)").upperBound
+        let end = try XCTUnwrap(s.range(of: close, range: start..<s.endIndex), "no \(close)").lowerBound
+        return String(s[start..<end])
+    }
+
+    static func wireRequest(_ name: String) throws -> WireRequest {
+        let root = try json("wire/\(name).json")
+        let request = try XCTUnwrap(root["request"] as? [String: Any])
+        let headers = try XCTUnwrap(request["headers"] as? [String: Any])
+        let url = try XCTUnwrap(URLComponents(string: try XCTUnwrap(request["url"] as? String)))
+        let host = try XCTUnwrap(url.host)
+        let input = try XCTUnwrap(headers["signature-input"] as? String)
+        let sigHeader = try XCTUnwrap(headers["signature"] as? String)
+        let keyName = try XCTUnwrap(root["signedBy"] as? String)
+        let keys = try XCTUnwrap(try json("signature.json")["keys"] as? [[String: Any]])
+        let key = try XCTUnwrap(keys.first { $0["id"] as? String == keyName })
+        return WireRequest(
+            name: name,
+            authority: url.port.map { "\(host):\($0)" } ?? host,
+            path: url.percentEncodedPath,
+            body: Data(try XCTUnwrap(request["bodyText"] as? String).utf8),
+            contentDigest: try XCTUnwrap(headers["content-digest"] as? String),
+            created: try XCTUnwrap(Int64(try between(input, ";created=", ";"))),
+            nonce: try between(input, ";nonce=\"", "\""),
+            keyID: try between(input, ";keyid=\"", "\""),
+            now: try XCTUnwrap((root["now"] as? NSNumber)?.int64Value),
+            signature: try XCTUnwrap(Data(base64Encoded: try between(sigHeader, "pp=:", ":"))),
+            publicKey: try hex(try XCTUnwrap(key["publicKey"] as? String))
+        )
+    }
 }
 
 enum VectorError: Error { case badHex }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 import { describe, expect, it } from "vitest";
-import { hasExactly, strictJsonObject } from "../../src/device/strict-body";
+import { STRICT_JSON_MAX_DEPTH } from "@papers-please/contract";
+import { hasExactly, hasMembers, strictJsonObject } from "../../src/device/strict-body";
 
 const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
 
@@ -28,9 +29,10 @@ describe("strict bodies (S2-a)", () => {
     for (const c of cases) expect(strictJsonObject(c, ["a", "b"])).toBeNull();
   });
 
-  it("strictJsonObject does no trimming of its own and has no depth limit (the handler checks depth)", () => {
-    const deep = '{"a":' + "[".repeat(40) + "]".repeat(40) + ',"b":0}';
-    expect(strictJsonObject(enc(deep), ["a", "b"])).not.toBeNull();
+  it("strictJsonObject does no trimming of its own; its only depth limit is the contract's STRICT_JSON_MAX_DEPTH (the handler checks its own, tighter)", () => {
+    const deep = (n: number) => '{"a":' + "[".repeat(n) + "]".repeat(n) + ',"b":0}';
+    expect(strictJsonObject(enc(deep(STRICT_JSON_MAX_DEPTH - 1)), ["a", "b"])).not.toBeNull();
+    expect(strictJsonObject(enc(deep(STRICT_JSON_MAX_DEPTH)), ["a", "b"])).toBeNull();
   });
 
   it("hasExactly counts own keys and checks each member is own", () => {
@@ -39,5 +41,18 @@ describe("strict bodies (S2-a)", () => {
     expect(hasExactly({ a: 1, b: 2, c: 3 }, ["a", "b"])).toBe(false);
     expect(hasExactly({ a: 1, c: 2 }, ["a", "b"])).toBe(false);
     expect(hasExactly(Object.create({ b: 1 }, { a: { value: 1, enumerable: true } }) as Record<string, unknown>, ["a", "b"])).toBe(false);
+  });
+
+  it("SR-D3: optional members are allowed, never required, and nothing else is", () => {
+    expect(strictJsonObject(enc('{"a":1,"b":2,"r":3}'), ["a", "b"], ["r"])).toStrictEqual({ a: 1, b: 2, r: 3 });
+    expect(strictJsonObject(enc('{"a":1,"b":2}'), ["a", "b"], ["r"])).toStrictEqual({ a: 1, b: 2 });
+    expect(strictJsonObject(enc('{"a":1,"r":3}'), ["a", "b"], ["r"])).toBeNull();
+    expect(strictJsonObject(enc('{"a":1,"b":2,"r":3,"x":4}'), ["a", "b"], ["r"])).toBeNull();
+    expect(strictJsonObject(enc('{"a":1,"b":2,"r":3,"r":3}'), ["a", "b"], ["r"])).toBeNull();
+    expect(hasMembers({ a: 1, b: 2 }, ["a", "b"], ["r"])).toBe(true);
+    expect(hasMembers({ a: 1, b: 2, r: 0 }, ["a", "b"], ["r"])).toBe(true);
+    expect(hasMembers({ a: 1, r: 0 }, ["a", "b"], ["r"])).toBe(false);
+    expect(hasMembers(Object.create({ r: 1 }, { a: { value: 1, enumerable: true }, b: { value: 1, enumerable: true } }) as Record<string, unknown>, ["a", "b"], ["r"])).toBe(true);
+    expect(hasMembers({ a: 1, b: 2, toString: 1 }, ["a", "b"], ["r"])).toBe(false);
   });
 });

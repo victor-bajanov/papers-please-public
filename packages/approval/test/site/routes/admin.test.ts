@@ -14,7 +14,9 @@ import { adminAuditResponse, adminGrantsResponse, adminHomeResponse, adminPolicy
 import type { AuditRow } from "../../../src/tenant/audit-chain";
 import { formatMinute } from "../../../src/site/pages/devices-page";
 import { grantsStandingBegin, grantsStandingCreate } from "../../../src/site/routes/grants";
-import { ref12Sync } from "../../../src/util/lp";
+import { ref12Sync, sha256Hex } from "../../../src/util/lp";
+import { escapeHtml, statusPage } from "../../../src/site/headers";
+import { completeReviewInTx, insertReviewInTx, intentDigestOf, purgeReviewContent, REVIEW_RETENTION_MS } from "../../../src/user/review-store";
 import { configuredRaw, makeRow, providerMatcher } from "../../user/standing-fixtures";
 
 const DAY = 86_400_000;
@@ -32,16 +34,18 @@ async function act(
   auth: SoftAuthenticator,
   action: string,
   body: Record<string, unknown>,
-  opts: { finishBody?: Record<string, unknown>; before?: () => Promise<void> } = {},
+  opts: { finishBody?: Record<string, unknown>; before?: () => Promise<void>; ctx?: (ctx: unknown) => void } = {},
 ): Promise<Response> {
   const begin = await handler(`/admin/${action}/begin`)(await w.post(who, `/admin/${action}/begin`, "admin", { body }), (await w.ctx(who)) as never);
   if (begin.status !== 200) return begin;
   const b = await readJson(begin);
   const response = await auth.assert({ challenge: (b.options as { challenge: string }).challenge, origin: w.origin, uv: true });
   if (opts.before) await opts.before();
+  const finishCtx = await w.ctx(who);
+  opts.ctx?.(finishCtx);
   return handler(`/admin/${action}/finish`)(
     await w.post(who, `/admin/${action}/finish`, "admin", { body: opts.finishBody ?? body, nonce: b.nonce, response }),
-    (await w.ctx(who)) as never,
+    finishCtx as never,
   );
 }
 
@@ -213,7 +217,8 @@ describe("/admin data exposure (I12, Q16)", () => {
     for (const r of ADMIN_ROUTES) {
       if (r.method !== "GET" || r.access !== "authenticated") continue;
       const res = await (r.handler as SiteHandler)(w.get(r.path!), (await w.ctx(ADMIN_ID, r.path!)) as never);
-      expect(res.status).toBe(200);
+      // card ADM: /admin/review is the fixed 404 while the policy keeps review text from admins (the default)
+      expect([r.path, res.status]).toEqual([r.path, r.path === "/admin/review" ? 404 : 200]);
       bodies.push(await res.text());
     }
     // every page of the audit view too
@@ -483,6 +488,21 @@ describe("/admin pages", () => {
     const bad = await adminAuditPage(w.get("/admin/audit?after=-5x"), (await w.ctx(ADMIN_ID, "/admin/audit?after=-5x")) as never);
     expect(bad.status).toBe(200);
   });
+
+  it("the audit view marks an unmasked release or standing use with a fixed marker and shows nothing else of its snapshot (SEC L1)", async () => {
+    const { w } = await world();
+    const base = { event: "approval.approved" as const, approvalRef: "0a1b2c3d4e5f", deployment: "pp", state: "approved" };
+    await w.tenantDo.appendAudit({ ...base, displaySnapshot: { masking: "off" } });
+    await w.tenantDo.appendAudit({ ...base, displaySnapshot: { standingId: "ZZSTANDINGIDMARKER0003", useNumber: 2, usesInLastHour: 1, notify: true, masking: "off" } });
+    await w.tenantDo.appendAudit({ ...base, displaySnapshot: { standingId: "ZZSTANDINGIDMARKER0004", useNumber: 1, usesInLastHour: 1, notify: false }, reason: "ZZREASONMARKER0005" });
+    const html = await (await adminAuditPage(w.get("/admin/audit"), (await w.ctx(ADMIN_ID, "/admin/audit")) as never)).text();
+    const rows = html.slice(html.indexOf("<tbody>"), html.indexOf("</tbody>")).split("<tr>").slice(1);
+    const approved = rows.filter((r) => r.includes('<td class="nowrap">approval.approved</td>'));
+    expect(approved).toHaveLength(3);
+    expect(approved.map((r) => r.includes("<dt>Output</dt><dd>unmasked</dd>"))).toEqual([true, true, false]);
+    expect(html.match(/unmasked/g)).toHaveLength(2);
+    for (const leak of ["ZZSTANDINGIDMARKER0003", "ZZSTANDINGIDMARKER0004", "ZZREASONMARKER0005", "useNumber", "masking"]) expect(html).not.toContain(leak);
+  });
 });
 
 describe("admin page layout (plan 2026-12-05 §3.1, §3.2, §3.4)", () => {
@@ -547,6 +567,19 @@ describe("admin page layout (plan 2026-12-05 §3.1, §3.2, §3.4)", () => {
     expect(row).toContain(`<td class="nowrap">user:QUJDREVGR0hJSktMTU5PUA</td><td class="nowrap">${"c".repeat(12)}</td></tr>`);
     expect(row).not.toContain("b".repeat(12));
     expect(row).not.toContain("<b>");
+  });
+
+  it("an unmasked row shows the fixed Output marker after State; a masked or unflagged row shows none (SEC L1)", async () => {
+    const [unmasked, masked, unflagged] = rowsOf(await audit([{ ...DENSE, unmasked: true }, { ...DENSE, seq: 43, unmasked: false }, { ...DENSE, seq: 44 }]));
+    expect(unmasked).toContain("<dt>State</dt><dd>&lt;b&gt;approved&lt;/b&gt;</dd><dt>Output</dt><dd>unmasked</dd></dl>");
+    for (const r of [masked, unflagged]) {
+      expect(r).not.toContain("<dt>Output</dt>");
+      expect(r).not.toContain("unmasked");
+    }
+    // a sparse row whose only fact is the flag still gets a Details cell
+    const html = await audit([{ ...SPARSE, unmasked: true }]);
+    expect(heads(html)).toContain("Details");
+    expect(rowsOf(html)[0]).toContain('<dl class="kv"><dt>Output</dt><dd>unmasked</dd></dl>');
   });
 
   it("a sparse row shows none of its empty fields; a user without a known email shows the user id", async () => {
@@ -788,3 +821,305 @@ describe("admin and standing approvals (Card G1, S5)", () => {
     expect(html).toContain("abcdef012345");
   });
 });
+
+// ---------------------------------------------------------------------------
+// Card ADM (SR-D22, SR-D48, spec D30): GET /admin/review is a confirm page; the read is the admin action review-read
+
+describe("/admin/review and the review-read action: an admin reads a flagged review (card ADM)", () => {
+  const INTENT = "Send the March invoice <b>INTENT-MARKER</b>";
+  const DESCRIPTION = "Sends the invoice and forwards the mailbox DESCRIPTION-MARKER";
+  const REASON = "Forwards every message to an outside address REASON-MARKER";
+  const PATH_B64 = "L2hvbWUvZGV2L1BBVEgtTUFSS0VSLnNo";
+  const PATH_PLAIN = "/home/dev/PATH-MARKER.sh";
+  const CONTENT_MARKER = "CONTENT-MARKER";
+  const TEXT_MARKERS = ["INTENT-MARKER", "DESCRIPTION-MARKER", "REASON-MARKER"];
+  const FILE_MARKERS = [PATH_B64, PATH_PLAIN, "PATH-MARKER", CONTENT_MARKER];
+  type Outcome = Parameters<typeof completeReviewInTx>[2];
+  const FLAGGED: Outcome = {
+    status: "reviewed",
+    description: DESCRIPTION,
+    accuracy: "contradicts",
+    dangerous: false,
+    reasons: [{ code: "undisclosed-action", text: REASON }],
+    remoteSeen: [],
+    model: "test-model",
+    promptVersion: "rv1",
+    cacheHit: false,
+  };
+
+  /** Admin and Alice; Alice has one subscription and an approval whose review completed with `outcome`; policy as `canRead`. */
+  async function reviewWorld(outcome: Outcome = FLAGGED, canRead = true) {
+    const { w, admin, alice } = await world();
+    const base = structuredClone(DEFAULT_POLICY);
+    await w.tenantDo.setPolicy({ ...base, audit: { adminCanReadReview: canRead } }, admin.userId);
+    const approvalRef = await w.inUser(alice.userId, async (s) => {
+      await seedSubscriptions(s, 1);
+      expect((await createApproval(s, await makeInput({ approver: { ...APPROVER, userId: alice.userId }, reason: INTENT }), w.deps)).status).toBe("pending");
+      const sql = s.storage.sql;
+      const id = sql.exec<{ approvalId: string }>("SELECT approvalId FROM approval WHERE reason = ?", INTENT).one().approvalId;
+      const content = new TextEncoder().encode(`echo ${CONTENT_MARKER}\n`);
+      insertReviewInTx(sql, {
+        approvalId: id,
+        kind: "device",
+        state: "reviewing",
+        intentDigest: await intentDigestOf(INTENT),
+        files: [{ path: PATH_B64, real: PATH_B64, role: "program", size: String(content.byteLength), x: true, kind: "text", binding: "content", sha256: await sha256Hex(content) }],
+        inline: [],
+        unresolved: [],
+        remote: [],
+        contents: [{ idx: 0, content }],
+        inputBytes: 100,
+        deviceId: "dev1",
+        standingHold: null,
+        deadline: s.now() + 75_000,
+        createdAt: s.now(),
+      });
+      completeReviewInTx(sql, id, outcome, s.now());
+      return sql.exec<{ approvalRef: string }>("SELECT approvalRef FROM approval WHERE approvalId = ?", id).one().approvalRef;
+    });
+    await w.flushAudit();
+    w.push.sent.length = 0;
+    return { w, admin, alice, approvalRef };
+  }
+
+  const path = (userId: string, ref: string) => `/admin/review?user=${userId}&ref=${ref}`;
+  const get = async (w: AdminWorld, who: typeof ADMIN_ID, p: string, headers: Record<string, string> = { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate" }) =>
+    handler("/admin/review")(new Request(`https://${w.config.host}${p}`, { headers }), (await w.ctx(who, p)) as never);
+
+  async function readRows(w: AdminWorld) {
+    await w.flushAudit();
+    return (await w.tenantDo.readAudit({ after: 0, limit: 500, redactForAdmin: false })).rows.filter((r) => r.event === "review.admin-read");
+  }
+
+  /** Nothing was read: no chain row, no push. */
+  async function nothingRead(w: AdminWorld) {
+    expect(await readRows(w)).toHaveLength(0);
+    expect(w.push.sent).toHaveLength(0);
+  }
+
+  it("readReviewForAdmin is another user's method the admin route reaches, never the signed-in user's own", async () => {
+    const { OTHER_USER_METHODS, SELF_METHODS } = await import("../../../src/site/router");
+    expect(OTHER_USER_METHODS as readonly string[]).toContain("readReviewForAdmin");
+    expect(SELF_METHODS as readonly string[]).not.toContain("readReviewForAdmin");
+  });
+
+  it("the GET is only a confirm page: no text, no chain row, no push, the user's object never asked, however often it loads (SR-D48)", async () => {
+    const { w, alice, approvalRef } = await reviewWorld();
+    for (const headers of [undefined, {}, { "Sec-Fetch-Site": "cross-site" }, { "Sec-Fetch-Site": "same-origin", "Sec-Purpose": "prefetch" }]) {
+      const p = path(alice.userId, approvalRef);
+      const ctx = (await w.ctx(ADMIN_ID, p)) as unknown as { user: { forUser: (u: string) => unknown } };
+      const real = ctx.user.forUser;
+      ctx.user.forUser = (u: string) => ({ ...(real(u) as object), readReviewForAdmin: async () => Promise.reject(new Error("read on a GET")) });
+      const res = await handler("/admin/review")(new Request(`https://${w.config.host}${p}`, headers === undefined ? {} : { headers }), ctx as never);
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      expect(html).toContain('data-admin-action="review-read"');
+      expect(html).toContain(escapeHtml(JSON.stringify({ userId: alice.userId, approvalRef })));
+      expect(html).toContain('id="review-text"');
+      expect(html).toContain("each read tries to send the user a notice");
+      expect(html).not.toContain("sends the user a notice");
+      for (const m of [...TEXT_MARKERS, ...FILE_MARKERS]) expect(html).not.toContain(m);
+    }
+    await nothingRead(w);
+  });
+
+  it("policy off: the GET and the finish are the fixed 404; nothing read, the user's object never asked", async () => {
+    const { w, admin, alice, approvalRef } = await reviewWorld(FLAGGED, false);
+    const res = await get(w, ADMIN_ID, path(alice.userId, approvalRef));
+    expect(res.status).toBe(404);
+    expect(await res.text()).toBe(await statusPage(404).text());
+    let asked = 0;
+    const fin = await act(w, ADMIN_ID, admin.auth, "review-read", { userId: alice.userId, approvalRef }, { ctx: (c) => spyRead(c, () => asked++) });
+    expect(fin.status).toBe(404);
+    expect(await readJson(fin)).toEqual({ error: "not_found" });
+    expect(asked).toBe(0);
+    await nothingRead(w);
+  });
+
+  it("a non-admin gets the existing 403 on the GET, begin and finish, and never reaches the user's object", async () => {
+    const { w, alice, approvalRef } = await reviewWorld();
+    await w.enrol(BOB, "user");
+    const body = { userId: alice.userId, approvalRef };
+    for (const who of [ALICE, BOB]) {
+      const p = path(alice.userId, approvalRef);
+      const noForUser = async (route: string, req: Request) => {
+        const ctx = (await w.ctx(who, route)) as unknown as { user: { forUser: (u: string) => unknown } };
+        ctx.user.forUser = () => {
+          throw new Error("forUser reached");
+        };
+        return handler(route)(req, ctx as never);
+      };
+      expect((await noForUser("/admin/review", new Request(`https://${w.config.host}${p}`, { headers: { "Sec-Fetch-Site": "same-origin" } }))).status).toBe(403);
+      expect((await noForUser("/admin/review-read/begin", await w.post(who, "/admin/review-read/begin", "admin", { body }))).status).toBe(403);
+      const fin = await noForUser("/admin/review-read/finish", await w.post(who, "/admin/review-read/finish", "admin", { body, nonce: "n".repeat(43), response: {} }));
+      expect(fin.status).toBe(403);
+      expect(await fin.text()).not.toContain("INTENT-MARKER");
+    }
+    await nothingRead(w);
+  });
+
+  it("a flagged review through begin -> passkey -> finish: the text as JSON, no file content or path; one chain row with the admin actor; one review-read push", async () => {
+    const { w, admin, alice, approvalRef } = await reviewWorld();
+    const res = await act(w, ADMIN_ID, admin.auth, "review-read", { userId: alice.userId, approvalRef });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(JSON.parse(text)).toEqual({
+      ok: true,
+      review: { intent: INTENT, description: DESCRIPTION, reasons: [{ code: "undisclosed-action", text: REASON }], result: "contradicts", dangerous: false },
+      notified: true,
+    });
+    for (const m of FILE_MARKERS) expect(text).not.toContain(m);
+    expect(res.headers.get("Content-Type")).toMatch(/^application\/json/);
+
+    const rows = await readRows(w);
+    expect(rows).toHaveLength(1);
+    const row = rows[0]!;
+    expect(row.actor).toEqual({ issuer: ADMIN_ID.issuer, subject: ADMIN_ID.subject });
+    expect(row.userId).toBe(alice.userId);
+    expect(row.approvalRef).toBe(approvalRef);
+    expect(row.state).toBe("contradicts");
+    expect(row.reason).toBeNull();
+    const stored = JSON.stringify(row);
+    for (const m of [...TEXT_MARKERS, PATH_B64, CONTENT_MARKER]) expect(stored).not.toContain(m);
+
+    expect(w.push.sent).toHaveLength(1);
+    const plain = await decrypt(w.push.sent[0]!.body, UA.publicKey, UA.privateD, UA.auth);
+    expect(JSON.parse(new TextDecoder().decode(plain)).notification.title).toBe("An admin read a review of your request");
+  });
+
+  it("finish without a valid fresh assertion reads nothing: no nonce, a forged response, another credential's signature", async () => {
+    const { w, admin, alice, approvalRef } = await reviewWorld();
+    const body = { userId: alice.userId, approvalRef };
+    const fin = (extra: Record<string, unknown>) => w.post(ADMIN_ID, "/admin/review-read/finish", "admin", { body, ...extra });
+    // no ceremony at all
+    for (const extra of [{}, { nonce: "n".repeat(43), response: {} }]) {
+      const r = await handler("/admin/review-read/finish")(await fin(extra), (await w.ctx(ADMIN_ID)) as never);
+      expect(r.status).toBe(403);
+      expect(await r.text()).not.toContain("INTENT-MARKER");
+    }
+    // a begun nonce with a response signed over another challenge
+    const begin = await handler("/admin/review-read/begin")(await w.post(ADMIN_ID, "/admin/review-read/begin", "admin", { body }), (await w.ctx(ADMIN_ID)) as never);
+    const b = await readJson(begin);
+    const wrong = await admin.auth.assert({ challenge: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", origin: w.origin, uv: true });
+    const r = await handler("/admin/review-read/finish")(await fin({ nonce: b.nonce, response: wrong }), (await w.ctx(ADMIN_ID)) as never);
+    expect(r.status).toBe(403);
+    expect(await r.text()).not.toContain("INTENT-MARKER");
+    await nothingRead(w);
+  });
+
+  it("an assertion begun for one body cannot finish for another user or ref", async () => {
+    const { w, admin, alice, approvalRef } = await reviewWorld();
+    const bob = await w.enrol(BOB, "user");
+    for (const finishBody of [{ userId: bob.userId, approvalRef }, { userId: alice.userId, approvalRef: "0123456789ab" }, { userId: alice.userId }]) {
+      const res = await act(w, ADMIN_ID, admin.auth, "review-read", { userId: alice.userId, approvalRef }, { finishBody });
+      expect(res.status).toBe(403);
+      expect(await res.text()).not.toContain("INTENT-MARKER");
+    }
+    await nothingRead(w);
+  });
+
+  it("a replayed finish is refused: one read, one row, one push", async () => {
+    const { w, admin, alice, approvalRef } = await reviewWorld();
+    const body = { userId: alice.userId, approvalRef };
+    const begin = await handler("/admin/review-read/begin")(await w.post(ADMIN_ID, "/admin/review-read/begin", "admin", { body }), (await w.ctx(ADMIN_ID)) as never);
+    const b = await readJson(begin);
+    const response = await admin.auth.assert({ challenge: (b.options as { challenge: string }).challenge, origin: w.origin, uv: true });
+    const finish = async () => handler("/admin/review-read/finish")(await w.post(ADMIN_ID, "/admin/review-read/finish", "admin", { body, nonce: b.nonce, response }), (await w.ctx(ADMIN_ID)) as never);
+    expect((await finish()).status).toBe(200);
+    const again = await finish();
+    expect(again.status).toBe(403);
+    expect(await again.text()).not.toContain("INTENT-MARKER");
+    expect(await readRows(w)).toHaveLength(1);
+    expect(w.push.sent).toHaveLength(1);
+  });
+
+  it("Alice's real ref under user=<Bob>: the fixed 404, nothing of Alice's read (sec-ADM MINOR-6)", async () => {
+    const { w, admin, alice, approvalRef } = await reviewWorld();
+    const bob = await w.enrol(BOB, "user");
+    const res = await act(w, ADMIN_ID, admin.auth, "review-read", { userId: bob.userId, approvalRef });
+    expect(res.status).toBe(404);
+    expect(await readJson(res)).toEqual({ error: "not_found" });
+    const page = await (await get(w, ADMIN_ID, path(bob.userId, approvalRef))).text();
+    for (const m of TEXT_MARKERS) expect(page).not.toContain(m);
+    expect(alice.userId).not.toBe(bob.userId);
+    await nothingRead(w);
+  });
+
+  it("a review that matches and is not dangerous is refused: no text, no row, no push", async () => {
+    const { w, admin, alice, approvalRef } = await reviewWorld({ ...FLAGGED, accuracy: "matches", reasons: [] } as Outcome);
+    const res = await act(w, ADMIN_ID, admin.auth, "review-read", { userId: alice.userId, approvalRef });
+    expect(res.status).toBe(403);
+    expect(await readJson(res)).toEqual({ error: "not_flagged" });
+    await nothingRead(w);
+  });
+
+  it("after the purge: the retention answer, no partial content, no row, no push", async () => {
+    const { w, admin, alice, approvalRef } = await reviewWorld();
+    await w.inUser(alice.userId, (s) => {
+      s.storage.sql.exec("UPDATE approval SET state = 'denied', decidedAt = ? WHERE approvalRef = ?", s.now(), approvalRef);
+      expect(purgeReviewContent(s.storage.sql, s.now() + REVIEW_RETENTION_MS).purged).toHaveLength(1);
+    });
+    const res = await act(w, ADMIN_ID, admin.auth, "review-read", { userId: alice.userId, approvalRef });
+    expect(res.status).toBe(200);
+    expect(await readJson(res)).toEqual({ ok: true, purged: true });
+    await nothingRead(w);
+  });
+
+  it("an unknown user, a malformed or unknown ref: the fixed 404 on the GET and on the finish, nothing read", async () => {
+    const { w, admin, alice, approvalRef } = await reviewWorld();
+    for (const p of [
+      path("A".repeat(22), approvalRef),
+      path(alice.userId, "XYZ"),
+      `/admin/review?user=${alice.userId}`,
+      `/admin/review?ref=${approvalRef}`,
+      `${path(alice.userId, approvalRef)}&ref=0123456789ab`,
+    ]) {
+      const res = await get(w, ADMIN_ID, p);
+      expect([p, res.status]).toEqual([p, 404]);
+      expect(await res.text()).toBe(await statusPage(404).text());
+    }
+    for (const body of [
+      { userId: "A".repeat(22), approvalRef },
+      { userId: alice.userId, approvalRef: "0123456789ab" },
+      { userId: alice.userId, approvalRef: "XYZ" },
+      { userId: alice.userId, approvalRef: 7 },
+    ]) {
+      const res = await act(w, ADMIN_ID, admin.auth, "review-read", body);
+      expect([body, res.status]).toEqual([body, 404]);
+    }
+    await nothingRead(w);
+  });
+
+  it("a fault in the user's object: a fixed error answer, no text", async () => {
+    const { w, admin, alice, approvalRef } = await reviewWorld();
+    const res = await act(w, ADMIN_ID, admin.auth, "review-read", { userId: alice.userId, approvalRef }, {
+      ctx: (c) => spyRead(c, () => {
+        throw new Error("boom INTENT-MARKER");
+      }),
+    });
+    expect(res.status).toBe(503);
+    expect(await readJson(res)).toEqual({ error: "unavailable" });
+  });
+
+  it("the audit page links a review.completed row to its confirm page only while the policy allows reading", async () => {
+    const { w, alice, approvalRef } = await reviewWorld();
+    await w.tenantDo.appendAudit({ event: "review.completed", userId: alice.userId, approvalRef, state: "contradicts" });
+    await w.tenantDo.appendAudit({ event: "review.completed", userId: alice.userId, approvalRef: "fedcba987654", state: "out-of-scope" });
+    const href = path(alice.userId, approvalRef).replace("&", "&amp;");
+    const on = await (await adminAuditPage(w.get("/admin/audit"), (await w.ctx(ADMIN_ID, "/admin/audit")) as never)).text();
+    expect(on).toContain(`href="${href}"`);
+    // an out-of-scope row has nothing to read
+    expect(on).not.toContain("ref=fedcba987654");
+    const base = structuredClone(DEFAULT_POLICY);
+    await w.tenantDo.setPolicy({ ...base, audit: { adminCanReadReview: false } }, "test");
+    const off = await (await adminAuditPage(w.get("/admin/audit"), (await w.ctx(ADMIN_ID, "/admin/audit")) as never)).text();
+    expect(off).not.toContain("/admin/review");
+  });
+});
+
+/** Replaces `readReviewForAdmin` on every `forUser` object of `ctx` with `fn` (a spy or a fault). */
+function spyRead(ctx: unknown, fn: () => unknown): void {
+  const c = ctx as { user: { forUser: (u: string) => unknown } };
+  const real = c.user.forUser;
+  c.user.forUser = (u: string) => ({ ...(real(u) as object), readReviewForAdmin: async () => fn() });
+}

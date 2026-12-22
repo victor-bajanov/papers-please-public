@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use pp_api::{ApiError, CreateRefusal, ReleaseRefusal};
+use pp_api::{ApiError, CreateRefusal, ReleaseRefusal, SignCreateRefusal, SignRefusal};
 use pp_core::binding::CoreBinding;
 use pp_core::display::{DisplayError, vault_url};
 use pp_hpke::ReleaseError;
@@ -114,8 +114,11 @@ pub(crate) fn interrupted(sig: i32, what: &str) -> Failure {
     Failure::new(code, format!("interrupted {what}"))
 }
 
-/// `refused` on `approvals`: `policy` is the server's decision (69), the others mean the two
-/// sides disagree about the protocol (71).
+/// `refused` on `approvals`: `policy` is the server's decision (69); `invalid_request` is 65,
+/// because every `pp run` request carries an intent and the server refuses one that pp's local
+/// subset let through that way (plan SR-D1; the message is fixed, never quotes the intent, and
+/// names the other cause, a review member the server recomputes differently);
+/// `digest_mismatch` means the two sides disagree about the protocol (71).
 pub fn create_refusal(r: CreateRefusal) -> Failure {
     match r {
         CreateRefusal::Policy => Failure::new(
@@ -123,8 +126,8 @@ pub fn create_refusal(r: CreateRefusal) -> Failure {
             "the approval server refused this request by policy",
         ),
         CreateRefusal::InvalidRequest => Failure::new(
-            INTERNAL,
-            "the approval server refused the request as invalid",
+            REFUSED,
+            "the approval server refused the request as invalid; if --intent is one plain sentence, this is a pp or server fault",
         ),
         CreateRefusal::DigestMismatch => Failure::new(
             INTERNAL,
@@ -188,6 +191,71 @@ pub fn release_error(e: ReleaseError) -> Failure {
         ReleaseError::TooShort | ReleaseError::TooLong | ReleaseError::ContainsNul => UNAVAILABLE,
     };
     Failure::new(code, e.to_string())
+}
+
+/// A `DeviceApi` error on a sign target: a 404 means the server cannot sign.
+pub fn sign_api_failure(e: &ApiError) -> Failure {
+    match e {
+        ApiError::Rejected { status: 404 } => {
+            Failure::new(INTERNAL, "the server does not support signing")
+        }
+        e => api_failure(e),
+    }
+}
+
+/// `refused` on `approvals/sign` (PROTOCOL.md §13.10).
+pub fn sign_create_refusal(r: SignCreateRefusal) -> Failure {
+    match r {
+        SignCreateRefusal::Policy => Failure::new(
+            UNAVAILABLE,
+            "the approval server refused this signature by policy",
+        ),
+        SignCreateRefusal::AlgorithmNotAllowed => Failure::new(
+            UNAVAILABLE,
+            "the approval server does not allow this key's algorithm",
+        ),
+        SignCreateRefusal::BadData => Failure::new(
+            INTERNAL,
+            "the approval server refused the data to sign as invalid",
+        ),
+        SignCreateRefusal::InvalidRequest => Failure::new(
+            INTERNAL,
+            "the approval server refused the request as invalid",
+        ),
+        SignCreateRefusal::DigestMismatch => Failure::new(
+            INTERNAL,
+            "the approval server computed a different request digest",
+        ),
+    }
+}
+
+/// `{ ok: false, code }` on `sign` (PROTOCOL.md §13.11): always 69.
+pub fn sign_refusal(code: SignRefusal) -> Failure {
+    let reason = match code {
+        // final: the vault also answers it for a failure after the grant was spent (PROTOCOL.md §13.11)
+        SignRefusal::NoGrant => {
+            "the signature was refused (no grant): the approval is spent or was never granted; approve the request again"
+        }
+        SignRefusal::NotFound => {
+            "the signature was refused (not found): the vault has no such entry, or the approval server no longer knows the approval"
+        }
+        SignRefusal::EntryInactive => "the signature was refused (the vault entry is inactive)",
+        SignRefusal::TooShort | SignRefusal::BadData => {
+            "the signature was refused (the vault found the request invalid)"
+        }
+        SignRefusal::Unavailable => "the vault is unavailable",
+        SignRefusal::Policy => "the signature was refused by policy",
+        SignRefusal::AlgorithmNotAllowed => {
+            "the signature was refused (the key's algorithm is not allowed)"
+        }
+        SignRefusal::KeyMismatch => {
+            "the signature was refused (the vault entry holds another key than ssh-keys.json lists)"
+        }
+        SignRefusal::NotSigningKey => {
+            "the signature was refused (the vault entry holds no SSH signing key)"
+        }
+    };
+    Failure::new(UNAVAILABLE, reason)
 }
 
 #[cfg(test)]
@@ -278,6 +346,14 @@ mod tests {
         }
         assert_eq!(create_refusal(CreateRefusal::Policy).code, 69);
         assert_eq!(create_refusal(CreateRefusal::DigestMismatch).code, 71);
+        // Every `pp run` request carries an intent (plan card R3); the server refuses an intent
+        // pp's local subset let through as `invalid_request`, which is 65 (plan SR-D1).
+        let f = create_refusal(CreateRefusal::InvalidRequest);
+        assert_eq!(f.code, 65);
+        assert_eq!(
+            f.reason,
+            "the approval server refused the request as invalid; if --intent is one plain sentence, this is a pp or server fault"
+        );
     }
 
     /// S9 alt-4: 128 + the signal, or 130 when that is no exit code (`128 + sig` past 255).
@@ -328,6 +404,7 @@ mod tests {
             env,
             pass_env: vec![],
             context: vec![],
+            no_masking: false,
         })
         .unwrap()
     }
@@ -398,5 +475,34 @@ mod tests {
             .unwrap()
             .0;
         assert_eq!(listed, refusal_items.join(", "));
+    }
+
+    /// The sign targets (PROTOCOL.md §13.10, §13.11): a 404 is "cannot sign" (71), policy and
+    /// algorithm refusals are 69, protocol disagreements 71, every `sign` refusal 69.
+    #[test]
+    fn sign_refusals_and_a_404_map_to_their_codes() {
+        let f = sign_api_failure(&ApiError::Rejected { status: 404 });
+        assert_eq!(
+            (f.code, f.reason.as_str()),
+            (71, "the server does not support signing")
+        );
+        assert_eq!(
+            sign_api_failure(&ApiError::Rejected { status: 400 }).code,
+            71
+        );
+        assert_eq!(
+            sign_api_failure(&ApiError::RateLimited { retry_after: None }).code,
+            69
+        );
+        for r in SignCreateRefusal::ALL {
+            let want = match r {
+                SignCreateRefusal::Policy | SignCreateRefusal::AlgorithmNotAllowed => 69,
+                _ => 71,
+            };
+            assert_eq!(sign_create_refusal(r).code, want, "{r:?}");
+        }
+        for r in SignRefusal::ALL {
+            assert_eq!(sign_refusal(r).code, 69, "{r:?}");
+        }
     }
 }

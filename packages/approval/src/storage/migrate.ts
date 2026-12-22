@@ -170,6 +170,60 @@ export function addColumn(sql: SqlStorage, table: string, column: string, decl: 
  *    creation's staged spec, Card D2) and `standing_meta` (the digest
  *    watermark, Card H). New tables only: every existing row is untouched
  *    and an older build never names them.
+ * 6. Site release sets (plan 2026-12-13-provider-release-set RS-04, RS22):
+ *    `approval.siteEntries` (JSON of a set approval's sorted entries
+ *    `[{host, ref, version?}]`, NULL on every other approval) and
+ *    `grant.releaseHosts` (JSON of the sorted hosts a release grant
+ *    releases, read by the live-hosts cap, RS14). A row an older build
+ *    wrote reads NULL: an approval is never a set, and a released grant
+ *    counts as one host of its own (fail closed).
+ * 7. Signing (`pp ssh-agent`, plan SB16, SB17): `approval.signRequest` (JSON
+ *    of the facts a signing approval was created with, never the data, the
+ *    message or a signature; NULL on every other approval) and
+ *    `standing.matcherKind` (`'sign'` on a signing standing approval, stored
+ *    with `callerKind = 'device'` so the device cascades end it; NULL on
+ *    every other row). A row an older build wrote reads NULL in both: an
+ *    approval is never a signing one, and a standing row is never a signing
+ *    row (fail closed).
+ * 8. No masking (`pp run --no-masking`, NM4): `approval.masking` (`'off'`
+ *    on a device approval whose validated binding asked for unmasked output,
+ *    NULL otherwise). A row an older build wrote reads NULL: every one of
+ *    those was masked.
+ * 9. Sign key labels (plan 2026-12-18 ssh key title, §2.1, §3):
+ *    `sign_key_label`, the vault entry title the vault reported after it
+ *    signed with a key, keyed by the signing approval's own `(ref,
+ *    fingerprint)` (primary key), with `label`, `consumedAt` (when the
+ *    noting approval's grant was consumed: an older signature's note never
+ *    replaces a newer one's) and `updatedAt`. Unreleased when amended in
+ *    place (security review L2); never deployed without `consumedAt`. Written by
+ *    `noteSignKeyLabel`, read only to build a later signing approval's
+ *    Display. Display-only (C8). A new table, so every existing row is
+ *    untouched and an older build never names it.
+ * 10. Sign message (SR-D24, SR-D35): `approval.signMessage`, the commit or
+ *    tag message of a git signing approval (`gitMessageText`, cut to 4000
+ *    units), `signMessageLength`, its length before the cut, and
+ *    `signMessageEncoding` (`'other'` when an `encoding` header names
+ *    anything but UTF-8, else NULL). For the page only; NULL for every other
+ *    approval, for a row an older build wrote (the page then shows no
+ *    message block) and 30 days after the approval ended (`tidy`). Never in
+ *    `signRequest`, the sign facts, history or the chain (B7).
+ * 11. Script review (SR-D20, SR-D34): `review`, one row per approval that
+ *    was reviewed, is being reviewed or was out of the review's scope (its
+ *    fixed facts, `intentDigest`, the file list, the budget's
+ *    `inputBytes`, the standing hold and the deadline), and
+ *    `review_content`, the content of each sent file keyed by
+ *    `(approvalId, idx)`. The text (`description`, `reasonsJson`,
+ *    `remoteSeenJson`, `unresolvedJson`, `remoteJson`, the file records'
+ *    `path` and `real`: SR-D34, SR-D39), the content and the
+ *    approval's `reason` are purged 30 days after creation once the
+ *    approval has ended (`purgeReviewContent`). New tables only: every
+ *    existing row is untouched and an older build never names them.
+ * 12. Standing unused secrets (script review, the amber caution box):
+ *    `standing.allowUnusedSecrets` (1 on a timed standing approval made from
+ *    an approval page whose finished review matched with an `unused-secret`
+ *    note, so the owner saw it; else 0). Under the standing gate only such a
+ *    row decides a request whose review carries that note. A row an older
+ *    build wrote reads 0 (fail closed: the note falls back to a person).
  */
 export const USER_SCHEMA: readonly SchemaStep[] = [
   {
@@ -361,6 +415,105 @@ export const USER_SCHEMA: readonly SchemaStep[] = [
     id INTEGER PRIMARY KEY CHECK (id = 0),
     digestWatermark INTEGER NOT NULL
   )`);
+    },
+  },
+  {
+    name: "site release sets",
+    up: (sql) => {
+      addColumn(sql, "approval", "siteEntries", "TEXT");
+      addColumn(sql, "grant", "releaseHosts", "TEXT");
+    },
+  },
+  {
+    name: "ssh sign",
+    up: (sql) => {
+      addColumn(sql, "approval", "signRequest", "TEXT");
+      addColumn(sql, "standing", "matcherKind", "TEXT CHECK (matcherKind IS NULL OR matcherKind = 'sign')");
+    },
+  },
+  {
+    name: "no masking",
+    up: (sql) => {
+      addColumn(sql, "approval", "masking", "TEXT CHECK (masking IS NULL OR masking = 'off')");
+    },
+  },
+  {
+    name: "sign key labels",
+    up: (sql) => {
+      sql.exec(`CREATE TABLE IF NOT EXISTS sign_key_label (
+    ref TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    label TEXT NOT NULL,
+    consumedAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL,
+    PRIMARY KEY (ref, fingerprint)
+  )`);
+    },
+  },
+  {
+    name: "sign message",
+    up: (sql) => {
+      addColumn(sql, "approval", "signMessage", "TEXT");
+      addColumn(sql, "approval", "signMessageLength", "INTEGER");
+      addColumn(sql, "approval", "signMessageEncoding", "TEXT CHECK (signMessageEncoding IS NULL OR signMessageEncoding = 'other')");
+    },
+  },
+  {
+    name: "script review",
+    up: (sql) => {
+      // one row per reviewed (or out-of-scope) approval (SR-D20, user/review-store.ts). The fixed facts (kind, state,
+      // status, why, accuracy, dangerous, reasonCodes, model, promptVersion, cacheHit, called, intentDigest, the file
+      // records' roles, kinds, sizes and hashes, inlineJson, inputBytes) are kept; the request and model text
+      // (description, reasonsJson, remoteSeenJson, unresolvedJson, remoteJson: SR-D34; the file records' path and
+      // real: SR-D39) is nulled by the purge, which stamps purgedAt. `called` (SR-D39): the UserDO called the reviewer
+      sql.exec(`CREATE TABLE IF NOT EXISTS review (
+    approvalId TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('device', 'provider')),
+    state TEXT NOT NULL CHECK (state IN ('reviewing', 'done', 'out-of-scope')),
+    status TEXT CHECK (status IS NULL OR status IN ('reviewed', 'not-reviewed')),
+    why TEXT CHECK (why IS NULL OR why IN ('unavailable', 'timeout', 'refused', 'malformed', 'too-large', 'budget', 'disabled', 'unverified', 'no-intent')),
+    accuracy TEXT CHECK (accuracy IS NULL OR accuracy IN ('matches', 'incomplete', 'contradicts')),
+    dangerous INTEGER CHECK (dangerous IS NULL OR dangerous IN (0, 1)),
+    reasonCodes TEXT,
+    description TEXT,
+    reasonsJson TEXT,
+    remoteSeenJson TEXT,
+    model TEXT,
+    promptVersion TEXT,
+    cacheHit INTEGER CHECK (cacheHit IS NULL OR cacheHit IN (0, 1)),
+    called INTEGER NOT NULL DEFAULT 0 CHECK (called IN (0, 1)),
+    intentDigest TEXT,
+    filesJson TEXT NOT NULL,
+    inlineJson TEXT,
+    unresolvedJson TEXT,
+    remoteJson TEXT,
+    inputBytes INTEGER NOT NULL CHECK (inputBytes >= 0 AND inputBytes <= 67108864),
+    deviceId TEXT CHECK ((kind = 'device') = (deviceId IS NOT NULL)),
+    standingHold TEXT,
+    deadline INTEGER CHECK (state <> 'reviewing' OR deadline IS NOT NULL),
+    createdAt INTEGER NOT NULL,
+    completedAt INTEGER,
+    contentExpiresAt INTEGER NOT NULL CHECK (contentExpiresAt = createdAt + 2592000000),
+    purgedAt INTEGER
+  )`);
+      // the budget counts (SR-D18), the alarm's deadline sweep and the 30-day purge
+      sql.exec(`CREATE INDEX IF NOT EXISTS review_by_created ON review (createdAt)`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS review_by_device ON review (deviceId, createdAt)`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS review_by_deadline ON review (state, deadline)`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS review_by_expiry ON review (purgedAt, contentExpiresAt)`);
+      // each sent file's content, by its index in the review's filesJson
+      sql.exec(`CREATE TABLE IF NOT EXISTS review_content (
+    approvalId TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    content BLOB NOT NULL,
+    PRIMARY KEY (approvalId, idx)
+  )`);
+    },
+  },
+  {
+    name: "standing unused secrets",
+    up: (sql) => {
+      addColumn(sql, "standing", "allowUnusedSecrets", "INTEGER NOT NULL DEFAULT 0 CHECK (allowUnusedSecrets IN (0, 1))");
     },
   },
 ];

@@ -21,6 +21,10 @@ pub const SECRET: &str = "s3cr3t-T0ken/val+ue=xyz";
 pub const REF: &str = "test-ref";
 pub const FIELD: &str = "token";
 pub const DEVICE_NAME: &str = "test-box";
+/// The stated intent every test run passes (plan card R3: `--intent` is required).
+pub const INTENT: &str = "Run a command for the pp test suite";
+/// [`INTENT`] as the flag.
+pub const INTENT_ARG: &str = "--intent=Run a command for the pp test suite";
 
 /// `true` by absolute path, for a child that must exist and do nothing. macOS has no
 /// `/bin/true`; pp would refuse it with 127 before the check a test is about.
@@ -129,16 +133,44 @@ impl World {
         self.pp(args).output().expect("run pp")
     }
 
-    /// `pp run --env-file=.pp.env [extra…] -- /bin/sh -c <script>`.
+    /// `pp run --env-file=.pp.env --intent=<INTENT> [extra…] -- /bin/sh -c <script>`.
     pub fn run_sh(&self, extra: &[&str], script: &str) -> Output {
-        let mut args = vec!["run", "--env-file=.pp.env"];
+        let mut args = vec!["run", "--env-file=.pp.env", INTENT_ARG];
         args.extend_from_slice(extra);
         args.extend_from_slice(&["--", "/bin/sh", "-c", script]);
         self.run(&args)
     }
 
+    /// `pp <args>` as [`World::pp`] would run it, but with stdin, stdout and stderr on the
+    /// slave side of a new pseudo-terminal, made by `script(1)`. Returns what the terminal
+    /// showed (the master side) and `script`'s exit status, which is pp's.
+    pub fn run_in_pty(&self, args: &[&str]) -> Output {
+        let pp = env!("CARGO_BIN_EXE_pp");
+        let mut c = Command::new("/usr/bin/script");
+        #[cfg(target_os = "macos")]
+        c.args(["-q", "/dev/null", pp]).args(args);
+        #[cfg(not(target_os = "macos"))]
+        {
+            // util-linux: one command string for `sh -c`; every argument single-quoted.
+            let quote = |a: &str| format!("'{}'", a.replace('\'', "'\\''"));
+            let line: Vec<String> = std::iter::once(pp)
+                .chain(args.iter().copied())
+                .map(quote)
+                .collect();
+            c.args(["-q", "-e", "-c", &line.join(" "), "/dev/null"]);
+        }
+        c.env_clear()
+            .env("PP_CONFIG_DIR", &self.config)
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", self.root.path())
+            .current_dir(&self.work)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run script")
+    }
+
     pub fn spawn_sh(&self, extra: &[&str], script: &str) -> Child {
-        let mut args = vec!["run", "--env-file=.pp.env"];
+        let mut args = vec!["run", "--env-file=.pp.env", INTENT_ARG];
         args.extend_from_slice(extra);
         args.extend_from_slice(&["--", "/bin/sh", "-c", script]);
         self.pp(&args)

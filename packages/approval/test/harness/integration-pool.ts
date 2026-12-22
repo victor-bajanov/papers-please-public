@@ -18,6 +18,8 @@ export const POOL_COMPATIBILITY_DATE = "2026-03-10";
 
 const STUB_SCRIPT = "./test/integration/stub-caller.mjs";
 const STUB_VAULT_SCRIPT = "./test/integration/stub-vault.mjs";
+/** Script review (SR-D25, card S3): the stub review Worker the main Worker's REVIEW binding names (wrangler.integration.jsonc). */
+const STUB_REVIEW_SCRIPT = "./test/integration/stub-review.mjs";
 
 /** Q6: the stub callers, by binding name on the main Worker. */
 export const STUB_CALLERS = {
@@ -37,6 +39,8 @@ export const STUB_VAULTS = {
   STUB_VAULT_BETA: { worker: "stub-vault-beta", props: { contract: 2, deployment: "vault-beta" } },
   STUB_VAULT_GHOST: { worker: "stub-vault-ghost", props: { contract: 2, deployment: "vault-ghost" } },
   STUB_VAULT_OLD: { worker: "stub-vault-old", props: { contract: 0, deployment: "vault-test" } },
+  /** A signing vault (pp ssh-agent SB21): the vault's own props, contract 3. */
+  STUB_VAULT_SIGN: { worker: "stub-vault-sign", props: { contract: 3, deployment: "vault-test" } },
 } as const;
 
 export function runnerName(projectName: string): string {
@@ -67,6 +71,7 @@ export function integrationPoolOptions(projectName: string) {
           compatibilityDate: POOL_COMPATIBILITY_DATE,
           serviceBindings: { VERIFIER: { name: main, entrypoint: "GrantVerifierApi", props: { ...s.props } } },
         })),
+        { name: "stub-review", modules: true, scriptPath: STUB_REVIEW_SCRIPT, compatibilityDate: POOL_COMPATIBILITY_DATE },
       ],
     },
   };

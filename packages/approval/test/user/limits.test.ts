@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: BUSL-1.1
 import { describe, expect, it } from "vitest";
+import { DEFAULT_POLICY } from "../../src/tenant/policy";
 import {
   DEFAULT_LIMITS,
+  LIVE_HOSTS_DEFAULT,
+  LIVE_HOSTS_MAX,
   checkCreate,
+  checkLimits,
   checkHeld,
   nextDeadline,
   pushesPaused,
@@ -41,6 +45,32 @@ describe("limits: defaults", () => {
       sessionLockSeconds: 3600,
       expiredStreakPause: 3,
       expiredPauseSeconds: 900,
+    });
+  });
+});
+
+describe("limits: live released hosts constants (RS-03)", () => {
+  it("DEFAULT_LIMITS and checkLimits are unchanged by the new key", async () => {
+    expect(LIVE_HOSTS_DEFAULT).toBe(5);
+    expect(LIVE_HOSTS_MAX).toBe(100);
+    // the cap is not a creation limit: the key list the limits store checks is pinned without it
+    expect(Object.keys(L)).toEqual([
+      "openPerUser",
+      "createdPer10Min",
+      "createdPerDay",
+      "createdPerDeploymentPer10Min",
+      "denyCoolDownSeconds",
+      "sessionLockAfterDenials",
+      "sessionLockSeconds",
+      "expiredStreakPause",
+      "expiredPauseSeconds",
+    ]);
+    expect("liveReleasedHostsPerSession" in L).toBe(false);
+    // a tenant policy's limits (which carry the cap) still pass checkLimits, and the cap's value is not read there
+    expect(() => checkLimits(DEFAULT_POLICY.limits)).not.toThrow();
+    expect(() => checkLimits({ ...L, liveReleasedHostsPerSession: 0 } as typeof L)).not.toThrow();
+    await inUserDo((s) => {
+      expect(checkCreate(s.storage, { ...KEY, openApprovals: 0 }, DEFAULT_POLICY.limits, s.now())).toEqual({ ok: true });
     });
   });
 });

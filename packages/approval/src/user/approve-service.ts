@@ -38,7 +38,7 @@
  * `notifySuspension` sends the fixed "passkey suspended" push to this
  * object's devices (the suspended user's, or a tenant admin's).
  */
-import type { ApprovalRecord, ApprovalState, Decision } from "@papers-please/contract";
+import { SITE_TARGET_KIND, type ApprovalRecord, type ApprovalState, type Decision } from "@papers-please/contract";
 import type { AuthenticationResponseJSON, PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/server";
 import { isTenantHost } from "../config/tenants";
 import { readDeviceBinding } from "../device/binding-state";
@@ -46,8 +46,9 @@ import { exclusionOf } from "../standing/exclusion";
 import { canonicalSpec, ceilingsOf, NOTIFY_LEVELS, parseStoredSpec, specDigestSync, timedPresets, validateSpec, type StandingCeilings, type StandingSpec } from "../standing/spec";
 import { stageSpecInTx, stagedDigest, takeStagedSpecInTx } from "../standing/staging";
 import { isZoneName, localToUtc } from "../standing/time";
-import { resolveStandingPolicy, resolveTerms, type TenantPolicy } from "../tenant/policy";
+import { meetsAssurance, resolveSignPolicy, resolveStandingPolicy, resolveTerms, type TenantPolicy } from "../tenant/policy";
 import { approvalChallenge, isDigestHex, type ApprovalChallengeFields } from "../passkeys/challenge";
+import { HOSTBOUND_METHOD } from "../standing/matcher";
 import { authenticationOptions, isRpHost } from "../passkeys/webauthn";
 import { createNotifier } from "../push/vapid";
 import type { Notifier, NotifyResult } from "../push/webpush";
@@ -55,13 +56,14 @@ import { refusal } from "../util/errors";
 import { isRecord } from "../util/record";
 import { isId, isToken } from "../util/ids";
 import { ref12 } from "../util/lp";
-import { deviceColumnsOf, effects, getForOwner, publish, type Effects, type ServiceDeps, type StoredApproval } from "./approvals";
+import { deviceColumnsOf, effects, getForOwner, publish, signDeviceOf, type Effects, type ServiceDeps, type StoredApproval } from "./approvals";
 import { commitAssertionInTx, countUsable, get as getCredential, list as listCredentials, verifyUserAssertion, type AssertionRefusal } from "./credentials";
 import { applyDecision, type ApplyDecisionInput, type ApplyDecisionResult } from "./decide-service";
 import { bindWho } from "./meta";
 import { mint, type NonceBinding } from "./nonces";
 import type { UserState } from "./state";
 import { armStandingAlarm, createStandingInTx, liveCount, MAX_LIVE_STANDING, standingOffer, type StandingOffer } from "./standing";
+import { signCeilingsOf } from "./sign-service";
 import { subscriptionNeeded } from "./standing-ceremony";
 import { applyPushOutcomesInTx, listSubscriptions, toPushSubscription, type StoredSubscription } from "./subscriptions";
 
@@ -112,12 +114,18 @@ function deviceBoundRequired(rec: Pick<ApprovalRecord, "category">, policyRequir
 // standing approval). The offer rules (`timedOfferOf`) are one definition
 // for the page (to show the block), `/begin` (to accept choices) and
 // `/approve` (to create the row): T2 only (SA-R9), `standing.enabled`, no
-// S10 exclusion (`exclusionOf`, facts from D1's `standingOffer`), never a
-// `credential_change` request (SA-R32), every field within its cap
-// (SA-R18), and at least one preset within `maxDays`.
+// S10 exclusion (`exclusionOf`, facts from D1's `standingOffer`; for a site
+// release set every ref of the set, SR4), never a `credential_change`
+// request (SA-R32), a `site` target only with a stored set (SR7), every
+// field within its cap (SA-R18), and at least one preset within `maxDays`.
+// A signing request (plan P10; SB17, SB17a, SB18, SB20) is offered only when
+// a timed row could match it (`signMatchable`), with signing on, the device
+// at both minimum assurances, under SB20's ceilings (`signCeilingsOf`); its
+// matcher is SB17's timed form from the stored facts (`signTimedMatcherOf`).
 //
 // The spec's matcher is built only from the stored record
-// (`timedMatcherOf`); the posted choices (`STANDING_FIELDS`, strings as a
+// (`timedMatcherOf`; a set gives `releases` naming exactly its stored hosts,
+// refs and versions); the posted choices (`STANDING_FIELDS`, strings as a
 // form posts them) give only the life and the narrowing controls. Each is
 // validated against the current policy by B1's `validateSpec`: refused,
 // never clamped. Local times are converted here with B2's `localToUtc`.
@@ -142,18 +150,21 @@ export type StandingField = (typeof STANDING_FIELDS)[number];
 export type StandingRefusal = "not_offered" | "invalid" | "gap" | "repeated" | "unavailable" | "no_subscription";
 
 /** What `timedOfferOf` reads of an approval (a stored record or the owner's view). */
-export type OfferRecord = Pick<ApprovalRecord, "state" | "tier" | "minTier" | "deployment" | "capability" | "category">;
+export type OfferRecord = Pick<ApprovalRecord, "state" | "tier" | "minTier" | "deployment" | "capability" | "category" | "targetKind">;
 
 /** The timed option for one approval, when it is offered. */
 export interface TimedOffer {
-  callerKind: "device" | "provider";
+  /** `sign`: a `pp` signing request (plan SB17); its ceilings are SB20's (`signCeilingsOf`). */
+  callerKind: "device" | "provider" | "sign";
   ceilings: StandingCeilings;
   /** `timedPresets(ceilings)`: the lives (minutes) that fit `maxDays`. */
   presets: readonly number[];
   /** A `git` context provider was collected: the git-clean checkbox is offered. */
   gitCollected: boolean;
-  /** A provider request with no release: a standing approval matches any request body (§3.3). */
+  /** A provider request with no release: a standing approval matches any request body (§3.3). Never for a set. */
   anyBody: boolean;
+  /** A site release set (SR7): the standing approval names exactly its hosts and vault entries. */
+  releaseSet: boolean;
 }
 
 /** SA-R32: a `credential_change` request is never decided by a standing approval. (To move to B2's exclusion helper.) */
@@ -185,12 +196,22 @@ export function timedOfferOf(policy: TenantPolicy, rec: OfferRecord, offer: Stan
   try {
     if (offer === null || typeof offer !== "object" || rec === null || typeof rec !== "object") return null;
     if (rec.state !== "pending" || rec.tier !== 2 || isCredentialChangeRequest(rec)) return null;
+    // SR7: a `site` record is offered only as a stored site release set, and a set only on a `site` record; a site
+    // record without a stored set (a plain site row from before release sets) is not offered, nor is a record
+    // without a string target kind (fail closed)
+    const targetKind: unknown = rec.targetKind;
+    if (typeof targetKind !== "string") return null;
+    const releaseSet = offer.releaseSet === true;
+    if ((targetKind === SITE_TARGET_KIND) !== releaseSet) return null;
     if (offer.fieldsFit !== true) return null;
     const sp = resolveStandingPolicy(policy);
     if (sp.enabled !== true) return null;
     const callerKind = offer.callerKind;
+    if (callerKind === "sign") return signTimedOfferOf(policy, rec, offer);
     if (callerKind !== "device" && callerKind !== "provider") return null;
-    const entryRefs = callerKind === "device" ? offer.entryRefs : offer.releaseRef === null ? [] : [offer.releaseRef];
+    if (releaseSet && callerKind !== "provider") return null;
+    // a set's every ref is checked against neverEntries (SR4)
+    const entryRefs = callerKind === "device" || releaseSet ? offer.entryRefs : offer.releaseRef === null ? [] : [offer.releaseRef];
     const excluded = exclusionOf(sp, { callerKind, alwaysAsk: alwaysAskOf(policy, rec), assurance: offer.assurance, entryRefs });
     if (excluded !== null) return null;
     const ceilings = ceilingsOf(sp);
@@ -201,8 +222,44 @@ export function timedOfferOf(policy: TenantPolicy, rec: OfferRecord, offer: Stan
       ceilings,
       presets,
       gitCollected: callerKind === "device" && offer.gitCollected === true,
-      anyBody: callerKind === "provider" && offer.releaseRef === null,
+      anyBody: callerKind === "provider" && offer.releaseRef === null && !releaseSet,
+      releaseSet,
     };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The timed option of a signing request (plan SB17, SB17a, SB18, SB20), or
+ * null: only when a timed row could ever match it (`signMatchable`: a
+ * hostbound login, or a git commit or tag with a repo) under the current
+ * policy (its algorithm in `sign.algorithms`; forwarded only with
+ * `sign.allowForwarded`), with signing on,
+ * the device at least `sign.minAssurance` (and the standing section's
+ * minimum, through `exclusionOf`), the entry not never-auto-approved, and
+ * the ceilings SB20's: the standing section's `maxDays` and `minNotify`
+ * with `sign.usesPerHour` (`signCeilingsOf`), never the standing section's
+ * rate. The caller has checked state, tier, category and the standing
+ * section. Never throws.
+ */
+function signTimedOfferOf(policy: TenantPolicy, rec: OfferRecord, offer: StandingOffer): TimedOffer | null {
+  try {
+    if (offer.signMatchable !== true || offer.releaseSet === true) return null;
+    const sign = resolveSignPolicy(policy);
+    if (sign.enabled !== true || !meetsAssurance(offer.assurance, sign.minAssurance)) return null;
+    // SB20 at use: a row decides only while the request's algorithm is allowed and, when forwarded, forwarding is;
+    // a row that could never match under the current policy is not offered (fail closed without the facts)
+    if (typeof offer.signAlgorithm !== "string" || !(sign.algorithms as readonly string[]).includes(offer.signAlgorithm)) return null;
+    if (offer.signForwarded !== false && (offer.signForwarded !== true || sign.allowForwarded !== true)) return null;
+    const sp = resolveStandingPolicy(policy);
+    const excluded = exclusionOf(sp, { callerKind: "sign", alwaysAsk: alwaysAskOf(policy, rec), assurance: offer.assurance, entryRefs: offer.entryRefs });
+    if (excluded !== null) return null;
+    const ceilings = signCeilingsOf(policy);
+    if (ceilings === null) return null;
+    const presets = timedPresets(ceilings);
+    if (presets.length === 0) return null;
+    return { callerKind: "sign", ceilings, presets, gitCollected: false, anyBody: false, releaseSet: false };
   } catch {
     return null;
   }
@@ -218,11 +275,15 @@ function plain(v: unknown): Record<string, unknown> | null {
 /**
  * The matcher of a timed spec, from the stored record only (§3.2, §3.3), all
  * `eq`. A device request: the stored binding (device, cwd, program, env with
- * versions as stored, passEnv) and the Display's `requestLine`. A provider
- * request: its own fields, and its release entry when it has one. Throws
- * when the record does not hold what a spec needs.
+ * versions as stored, passEnv, masking: "off" or absent) and the Display's `requestLine`. A provider
+ * request: its own fields, and its release entry when it has one; a site
+ * release set (SR7): target `site` with `eq` the site and `releases` from the
+ * stored entries in their order, each ref `eq`, a version pinned exactly when
+ * the entry has one, and no `release`. Throws when the record does not hold
+ * what a spec needs.
  */
 function timedMatcherOf(sql: SqlStorage, rec: StoredApproval, gitClean: boolean): Record<string, unknown> {
+  if (rec.signRequest !== undefined) return signTimedMatcherOf(sql, rec, gitClean);
   const cols = deviceColumnsOf(sql, rec.approvalId);
   if (cols !== null) {
     const b = plain(readDeviceBinding(sql, rec.approvalId));
@@ -233,6 +294,14 @@ function timedMatcherOf(sql: SqlStorage, rec: StoredApproval, gitClean: boolean)
       if (o === null) throw refusal("invalid_request");
       return { name: o.name, ref: o.ref, field: o.field, ...(Object.hasOwn(o, "version") ? { version: o.version } : {}) };
     });
+    // #77 NM9: masking is copied from the stored binding only; absent is on (no key), "off" is the one other value
+    let masking: { masking?: "off" } = {};
+    if (Object.hasOwn(b, "masking")) {
+      if (b.masking !== "off") throw refusal("invalid_request");
+      masking = { masking: "off" };
+    }
+    // the binding and the stored column (what the page showed) must agree
+    if ((masking.masking ?? "on") !== cols.masking) throw refusal("invalid_request");
     return {
       callerKind: "device",
       deviceId: cols.deviceId,
@@ -242,9 +311,24 @@ function timedMatcherOf(sql: SqlStorage, rec: StoredApproval, gitClean: boolean)
       env,
       passEnv: [...(b.passEnv as unknown[])],
       conditions: gitClean ? [{ ...GIT_CLEAN_CONDITION }] : [],
+      ...masking,
     };
   }
   if (gitClean) throw refusal("invalid_request");
+  const set = rec.siteEntries;
+  if (set !== undefined) {
+    if (rec.targetKind !== SITE_TARGET_KIND || rec.releaseEntry !== undefined) throw refusal("invalid_request");
+    return {
+      callerKind: "provider",
+      deployment: rec.deployment,
+      principal: rec.principal,
+      capability: { eq: rec.capability },
+      ...(typeof rec.category === "string" ? { category: rec.category } : {}),
+      targetKind: SITE_TARGET_KIND,
+      targetValue: { eq: rec.targetValue },
+      releases: set.map((e) => ({ host: e.host, ref: { eq: e.ref }, ...(typeof e.version === "string" ? { version: e.version } : {}) })),
+    };
+  }
   if (rec.release !== undefined && rec.releaseEntry === undefined) throw refusal("invalid_request");
   const entry = rec.releaseEntry;
   return {
@@ -257,6 +341,31 @@ function timedMatcherOf(sql: SqlStorage, rec: StoredApproval, gitClean: boolean)
     targetValue: { eq: rec.targetValue },
     ...(entry !== undefined ? { release: { ref: { eq: entry.ref }, ...(typeof entry.version === "string" ? { version: entry.version } : {}) } } : {}),
   };
+}
+
+/**
+ * SB17's timed matcher of a signing request, from the stored facts and the
+ * stored signing device only: the device, the entry ref and the key's
+ * fingerprint; for a login (hostbound only, SB17a) the user, exactly the
+ * one destination and the hop chain in order; for git signing (a commit or
+ * tag with a repo, SB18) the namespace and the repo, its origin when the
+ * request had one. Anything else throws (never offered, fail closed).
+ */
+function signTimedMatcherOf(sql: SqlStorage, rec: StoredApproval, gitClean: boolean): Record<string, unknown> {
+  const sign = rec.signRequest!;
+  const deviceId = signDeviceOf(sql, rec.approvalId);
+  if (gitClean || deviceId === null) throw refusal("invalid_request");
+  const base = { callerKind: "sign", deviceId, entryRef: sign.entryRef, keyFingerprint: sign.key.fingerprint };
+  if (sign.purpose === "login") {
+    const l = sign.login;
+    if (l === undefined || l.method !== HOSTBOUND_METHOD) throw refusal("invalid_request");
+    return { ...base, purpose: "login", login: { user: l.user, destinations: [l.destination.fingerprint], hops: l.hops.map((h) => h.fingerprint) } };
+  }
+  const x = sign.sshsig;
+  // SB28a: a hash-only SSHSIG is never standing (no repo, no git kind: nothing to scope a row by)
+  if (x === undefined || x.hashOnly === true || x.namespace !== "git" || x.repo === undefined || (x.git?.kind !== "commit" && x.git?.kind !== "tag")) throw refusal("invalid_request");
+  const repo = x.repo.origin !== undefined ? { root: x.repo.root, origin: x.repo.origin } : { root: x.repo.root };
+  return { ...base, purpose: "sshsig", sshsig: { namespace: "git", repo } };
 }
 
 class StandingRefused extends Error {

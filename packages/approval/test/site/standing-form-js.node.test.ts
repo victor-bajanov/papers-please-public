@@ -13,7 +13,7 @@ import { renderGrantsPage } from "../../src/site/pages/grants-page";
 import { pickerBounds } from "../../src/standing/time";
 import { DEFAULT_POLICY } from "../../src/tenant/policy";
 import { pp } from "./approval-views";
-import { domOf, intlIn, type El } from "./page-dom";
+import { domOf, El, intlIn } from "./page-dom";
 
 const NOW = Date.UTC(2099, 0, 1, 12, 0);
 const ZONES = ["UTC", "Australia/Sydney", "America/New_York", "Europe/London"];
@@ -293,3 +293,63 @@ for (const page of PAGES) {
     });
   });
 }
+
+describe("standing-form.js Review: hidden controls and the signing rate (P15)", () => {
+  type Read = { ok: boolean; field?: string; message?: string };
+
+  it("a number control inside a hidden container is not checked: it is not shown, so Review cannot ask for it", () => {
+    for (const page of PAGES) {
+      const p = page.load("UTC");
+      p.SF.init(p.form);
+      page.setLife(p);
+      const sign = new El("input");
+      for (const [k, val] of [["type", "number"], ["name", "standingSignUsesPerHour"], ["min", "1"], ["max", "20"]] as const) sign.setAttribute(k, val);
+      sign.value = "abc";
+      p.form.appendChild(sign);
+      expect((p.SF.read(p.form) as Read).field, page.name).toBe("standingSignUsesPerHour");
+      // the same control, its container hidden
+      const box = new El("div");
+      box.hidden = true;
+      p.form.removeChild(sign);
+      box.appendChild(sign);
+      p.form.appendChild(box);
+      expect((p.SF.read(p.form) as Read).ok, page.name).toBe(true);
+    }
+  });
+
+  it("the approval page's rate follows the life rule only: a stale-hidden rate with a life above an hour is still checked (it is still sent)", () => {
+    const page = PAGES.find((x) => x.name === "approval")!;
+    const p = page.load("UTC");
+    p.SF.init(p.form);
+    page.setLife(p); // 1440 minutes: the rate is sent
+    const rate = p.field("standingUsesPerHour");
+    rate.value = "abc";
+    // its container left hidden from an earlier life (no change event since)
+    for (let n = rate.parent; n && n !== p.form; n = n.parent) n.hidden = true;
+    expect((p.SF.read(p.form) as Read).field).toBe("standingUsesPerHour");
+    // a life of an hour or less: never sent, never checked, hidden or not
+    for (const r of p.form.querySelectorAll('[name="standingLife"]')) r.checked = r.value === "15";
+    expect((p.SF.read(p.form) as Read).ok).toBe(true);
+  });
+
+  it("the signing rate standingSignUsesPerHour is checked as the other rates: whole, within its min and max", () => {
+    for (const page of PAGES) {
+      const fresh = (v: string): Read => {
+        const p = page.load("UTC");
+        p.SF.init(p.form);
+        page.setLife(p);
+        const sign = new El("input");
+        for (const [k, val] of [["type", "number"], ["name", "standingSignUsesPerHour"], ["min", "1"], ["max", "20"]] as const) sign.setAttribute(k, val);
+        sign.value = v;
+        p.form.appendChild(sign);
+        return p.SF.read(p.form) as Read;
+      };
+      for (const bad of ["abc", "1.5", "0", "21"]) {
+        const r = fresh(bad);
+        expect([r.ok, r.field], `${page.name} ${bad}`).toEqual([false, "standingSignUsesPerHour"]);
+        expect(r.message).toMatch(/signatures in any hour must be a whole number from 1 to 20/);
+      }
+      for (const ok of ["", "1", "20"]) expect(fresh(ok).ok, `${page.name} ${ok}`).toBe(true);
+    }
+  });
+});

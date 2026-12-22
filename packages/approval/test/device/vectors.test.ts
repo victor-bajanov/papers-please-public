@@ -10,10 +10,30 @@
  * or unknown case fails. Also pinned: the workerd facts the verifier relies
  * on (repeated header lines joined with ", ", body bytes as a Uint8Array).
  */
-import { b64Decode, b64urlDecode, b64urlEncode, serverKeyIdOf, contentDigestOf, utf8, verifyDeviceRequest, type TenantConfig } from "@papers-please/contract";
+import {
+  b64Decode,
+  b64urlDecode,
+  b64urlEncode,
+  buildDeviceDisplay,
+  contentDigestOf,
+  displayDigestHex,
+  intentOf,
+  isUnmasked,
+  requestDigestHex,
+  serverKeyIdOf,
+  utf8,
+  validateBinding,
+  verifyDeviceRequest,
+  type Binding,
+  type TenantConfig,
+} from "@papers-please/contract";
 import { describe, expect, it } from "vitest";
 import signatureJson from "../../../../clients/pp/testdata/signature.json";
+import requestDigestJson from "../../../../clients/pp/testdata/request-digest.json";
+import displayJson from "../../../../clients/pp/testdata/display.json";
+import { readDeviceBinding, storeDeviceBinding } from "../../src/device/binding-state";
 import approvalsJson from "../../../../clients/pp/testdata/wire/approvals.json";
+import approvalsV3Json from "../../../../clients/pp/testdata/wire/approvals-v3.json";
 import approvalsCancelJson from "../../../../clients/pp/testdata/wire/approvals-cancel.json";
 import approvalsGetJson from "../../../../clients/pp/testdata/wire/approvals-get.json";
 import enrolJson from "../../../../clients/pp/testdata/wire/enrol.json";
@@ -302,6 +322,28 @@ describe("wire/*.json through the device handler (B2)", () => {
     expect(counts.negatives).toBe(negativeTotal);
   });
 
+  it("approvals-v3.json (revision 3, SR-D3, SR-D8): the request is pending with the listed action; every negative request is answered as listed", async () => {
+    const counts = { requests: 0, negatives: 0 };
+    await inUserDo(
+      async (s) => {
+        const h = await harness(s);
+        const run = (w: WireRequest) => h.run(requestOf(w));
+        const created = await run(approvalsV3Json.request as WireRequest);
+        const listed = approvalsV3Json.responses[0]!.body as { action: string };
+        expect(created.status).toBe(200);
+        expect(created.body).toMatchObject({ status: "pending", tier: 2, action: listed.action });
+        counts.requests++;
+        for (const n of approvalsV3Json.negativeRequests) {
+          expect(await run(n.request as WireRequest), n.name).toEqual({ status: n.server.httpStatus, body: n.server.body });
+          counts.negatives++;
+        }
+      },
+      { clock: testClock(approvalsV3Json.now * 1000), who: WHO, env: vectorEnv() },
+    );
+    expect(counts).toEqual({ requests: 1, negatives: 5 });
+    expect(approvalsV3Json.negativeRequests).toHaveLength(5);
+  });
+
   it("errors.json: every listed target and body is answered as listed", async () => {
     let consumed = 0;
     await inUserDo(
@@ -310,9 +352,9 @@ describe("wire/*.json through the device handler (B2)", () => {
         for (const t of errorsJson.targets) {
           const r = await h.run(new Request(`https://${AUTHORITY}${t.target}`, { method: "POST", body: "{}" }));
           if (t.accepted) {
-            // accepted targets reach their step: hello answers, the four other signed ones (sent unsigned) fail verification,
-            // and release is the vault's (D2)
-            if (t.target === "/device/v1/release") expect(r).toEqual({ status: 404, body: { error: "not_found" } });
+            // accepted targets reach their step: hello answers, the five other signed ones (sent unsigned; approvals/sign included) fail verification,
+            // and release and sign are the vault's (D2, SB22)
+            if (t.target === "/device/v1/release" || t.target === "/device/v1/sign") expect(r, t.target).toEqual({ status: 404, body: { error: "not_found" } });
             else if (t.target === "/device/v1/hello") expect(r).toEqual({ status: 200, body: helloJson.responses[0]!.body });
             // enrol's body is checked first (D15 step 7): "{}" has no key
             else if (t.target === "/device/v1/enrol") expect(r).toEqual({ status: 400, body: { error: "invalid_request" } });
@@ -334,7 +376,8 @@ describe("wire/*.json through the device handler (B2)", () => {
       { clock: testClock(helloJson.now * 1000), who: WHO, env: vectorEnv() },
     );
     expect(consumed).toBe(errorsJson.targets.length + errorsJson.bodies.length);
-    expect(consumed).toBe(12);
+    // nine accepted targets (SB7: approvals/sign and the vault's sign added) and the listed negatives
+    expect(consumed).toBe(14);
   });
 });
 
@@ -357,6 +400,87 @@ async function signLowS(k: CryptoKey, keyid: string, path: string, body: string,
   }
   return { "content-digest": digest, "signature-input": `pp=${params}`, signature: `pp=:${b64Encode(raw)}:` };
 }
+
+describe("request-digest.json and display.json in workerd, as the server's create path computes them (NM13)", () => {
+  type DigestCase = { name: string; binding: unknown; wire?: string; requestDigest?: string; refused?: boolean };
+  type DisplayCase = { name: string; binding?: unknown; device?: { name: string; assurance: string }; contractAnchor?: boolean; expect: { ok: boolean; code?: string; action?: string; display?: unknown; displayDigest?: string } };
+  const valid = (raw: unknown): Binding => {
+    const v = validateBinding(structuredClone(raw));
+    if (!v.ok) throw new Error(v.code);
+    return v.binding;
+  };
+
+  it("every built request-digest case reproduces its digest; the wire text is the stored binding text and re-reads unchanged; every refusal is refused", async () => {
+    const cases = requestDigestJson.cases as DigestCase[];
+    let built = 0;
+    let unmasked = 0;
+    let withIntent = 0;
+    let refused = 0;
+    await inUserDo(async (s) => {
+      for (const c of cases) {
+        if (c.refused === true) {
+          expect(validateBinding(structuredClone(c.binding)).ok, c.name).toBe(false);
+          if (c.wire !== undefined) expect(validateBinding(JSON.parse(c.wire)).ok, c.name).toBe(false);
+          refused++;
+          continue;
+        }
+        const b = valid(c.wire !== undefined ? JSON.parse(c.wire) : c.binding);
+        expect(await requestDigestHex(b), c.name).toBe(c.requestDigest);
+        if (c.wire !== undefined) {
+          // the text storeDeviceBinding keeps is the client's wire text, member order included
+          expect(JSON.stringify(b), c.name).toBe(c.wire);
+          const id = `vec${String(built).padStart(19, "0")}`;
+          storeDeviceBinding(s.storage.sql, id, b);
+          const again = valid(readDeviceBinding(s.storage.sql, id));
+          expect(await requestDigestHex(again), c.name).toBe(c.requestDigest);
+          // the wire cases: the masked-off ones, and (revision 3) the intent ones, which carry their masking as written
+          const off = (JSON.parse(c.wire) as { masking?: string }).masking === "off";
+          expect(isUnmasked(again), c.name).toBe(off);
+          if (off) unmasked++;
+          if (intentOf(again) !== undefined) withIntent++;
+        }
+        built++;
+      }
+    });
+    // V1: +3 built cases with an intent (each with wire), +8 intent refusals
+    expect([built, refused]).toEqual([17, 48]);
+    expect(unmasked).toBe(3);
+    expect(withIntent).toBe(3);
+  });
+
+  it("every display case reproduces its action, display and displayDigest, the unmasked headlines included; every refusal is refused", async () => {
+    const cases = displayJson.cases as DisplayCase[];
+    let ok = 0;
+    let no = 0;
+    let anchors = 0;
+    let unmasked = 0;
+    for (const c of cases) {
+      if (c.contractAnchor === true) {
+        anchors++;
+        continue;
+      }
+      const b = valid(c.binding);
+      const r = await buildDeviceDisplay(b, c.device!);
+      if (c.expect.ok) {
+        if (!r.ok) throw new Error(`${c.name}: ${r.code}`);
+        expect(r.action, c.name).toBe(c.expect.action);
+        expect(r.display, c.name).toEqual(c.expect.display);
+        expect(r.displayDigest, c.name).toBe(c.expect.displayDigest);
+        expect(await displayDigestHex(r.display, r.action), c.name).toBe(c.expect.displayDigest);
+        if (isUnmasked(b)) {
+          expect(r.display.headline, c.name).toMatch(/, output not masked$/);
+          unmasked++;
+        }
+        ok++;
+      } else {
+        expect(r, c.name).toEqual({ ok: false, code: c.expect.code });
+        no++;
+      }
+    }
+    expect([ok, no, anchors]).toEqual([25, 10, 1]);
+    expect(unmasked).toBe(2);
+  });
+});
 
 describe("workerd facts the verifier relies on", () => {
   it("Headers.get joins a repeated line with ', ', so a doubled signature header is refused", async () => {

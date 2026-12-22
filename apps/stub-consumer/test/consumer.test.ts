@@ -159,14 +159,14 @@ describe("hello checks", () => {
   });
 
   it("a vault hello whose contract range excludes VAULT_CONTRACT stops list, request and release before any vault call", async () => {
-    expect(VAULT_CONTRACT).toBe(2);
+    expect(VAULT_CONTRACT).toBe(3);
     for (const [path, body] of [
       ["/list", { session: SESSION }],
       ["/request", { session: SESSION, ref: REF, version: "1" }],
       ["/release", { session: SESSION, grantId: GRANT_ID, ref: REF, version: "1" }],
     ] as const) {
       await env.FAKE.fetch("https://fake/reset", { method: "POST" });
-      await queue("vault", "hello", { contract: 3, minContract: 3, features: [] });
+      await queue("vault", "hello", { contract: VAULT_CONTRACT + 1, minContract: VAULT_CONTRACT + 1, features: [] });
       const r = await json(path, body);
       expect(r.status, path).toBe(409);
       const methods = (await calls()).map((c) => `${c.api}.${c.method}`);
@@ -180,7 +180,7 @@ describe("hello checks", () => {
     expect(r.status).toBe(200);
     expect(r.body).toEqual({
       approvals: { contract: 1, minContract: 1, features: ["release"] },
-      vault: { contract: 2, minContract: 1, features: [] },
+      vault: { contract: 3, minContract: 1, features: [] },
       release: true,
       contractsOk: true,
     });
@@ -281,7 +281,7 @@ describe("the approval request (design 4.5 and 5.10 caller obligations)", () => 
     }
     // A vault hello out of range stops it too.
     await env.FAKE.fetch("https://fake/reset", { method: "POST" });
-    await queue("vault", "hello", { contract: 3, minContract: 3, features: [] });
+    await queue("vault", "hello", { contract: VAULT_CONTRACT + 1, minContract: VAULT_CONTRACT + 1, features: [] });
     const r = await json("/redeem", { session: SESSION, ref: REF, version: "1" });
     expect(r.status).toBe(409);
     expect((await calls()).map((c) => `${c.api}.${c.method}`)).toEqual(["vault.hello"]);

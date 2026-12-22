@@ -25,9 +25,12 @@
  *   independently of the contract's seal) under the recipient key of
  *   `hpke-release.json`, and its size and NUL rules.
  *
- * The six approvals targets go to the approvals Worker (`SELF`, this
- * runner), `release` to the vault Worker (`CHAIN_VAULT`), as the edge's
- * one-path route does (D2). A recording transport instead captures the
+ * The approvals targets (the six of phase 4b and `approvals/sign`) go to
+ * the approvals Worker (`SELF`, this runner), `release` and `sign` to the
+ * vault Worker (`CHAIN_VAULT`), as the edge's routes do (D2; pp ssh-agent
+ * SB33). For signing (pp ssh-agent P9) it sends a `sign` request built by
+ * the caller and computes its `requestDigest` with the contract's reader
+ * and `signRequestDigestHex`, as `pp` does (SB10, SB28a). A recording transport instead captures the
  * exact request (method, URL, headers, body text) for the wire tests.
  */
 import { env, SELF } from "cloudflare:test";
@@ -41,12 +44,14 @@ import {
   deviceIdOf,
   isP256Point,
   P256_ORDER,
+  readSignRequest,
   releaseInfo,
   releaseSignatureMessage,
   requestDigestHex,
   serverKeyIdOf,
   signatureBase,
   signatureParams,
+  signRequestDigestHex,
   utf8,
   validateBinding,
   valueAad,
@@ -59,12 +64,15 @@ import releaseSignatureJson from "../../../../../clients/pp/testdata/release-sig
 import requestDigestJson from "../../../../../clients/pp/testdata/request-digest.json";
 import signatureJson from "../../../../../clients/pp/testdata/signature.json";
 import approvalsJson from "../../../../../clients/pp/testdata/wire/approvals.json";
+import approvalsV3Json from "../../../../../clients/pp/testdata/wire/approvals-v3.json";
 import approvalsCancelJson from "../../../../../clients/pp/testdata/wire/approvals-cancel.json";
 import approvalsGetJson from "../../../../../clients/pp/testdata/wire/approvals-get.json";
 import enrolJson from "../../../../../clients/pp/testdata/wire/enrol.json";
 import enrolStatusJson from "../../../../../clients/pp/testdata/wire/enrol-status.json";
 import helloJson from "../../../../../clients/pp/testdata/wire/hello.json";
 import releaseJson from "../../../../../clients/pp/testdata/wire/release.json";
+import approvalsSignJson from "../../../../../clients/pp/testdata/wire/approvals-sign.json";
+import signJson from "../../../../../clients/pp/testdata/wire/sign.json";
 import { ACME_DEVICE_HOST } from "../topology";
 
 // ---------------------------------------------------------------------------
@@ -87,6 +95,19 @@ export const APPROVALS_VECTOR = asWire(approvalsJson);
 export const GET_VECTOR = asWire(approvalsGetJson);
 export const CANCEL_VECTOR = asWire(approvalsCancelJson);
 export const RELEASE_VECTOR = asWire(releaseJson);
+
+/** Revision 3 `approvals` (PROTOCOL §13.5): a binding with `intent` and the `review` member, sent as given. */
+export interface ApprovalsV3WireVector extends Omit<WireVector, "request"> {
+  request: Omit<WireVector["request"], "body"> & { body: { binding: Record<string, unknown>; requestDigest: string; review: Record<string, unknown> } };
+}
+export const APPROVALS_V3_VECTOR = approvalsV3Json as unknown as ApprovalsV3WireVector;
+
+/** A signing wire example (pp ssh-agent SB7): its body carries the wire `sign` member the client is given. */
+export interface SignWireVector extends Omit<WireVector, "request"> {
+  request: Omit<WireVector["request"], "body"> & { body: { sign: Record<string, unknown>; requestDigest: string; approvalId?: string } };
+}
+export const APPROVALS_SIGN_VECTOR = approvalsSignJson as unknown as SignWireVector;
+export const SIGN_VECTOR = signJson as unknown as SignWireVector;
 
 export const SIGNATURE_VECTORS = signatureJson as unknown as {
   keys: Array<{ id: string; label: string; d: string; pkcs8: string; publicKey: string; deviceId: string }>;
@@ -176,10 +197,13 @@ function nextIp(): string {
   return `203.0.113.${ipCounter + 1}`;
 }
 
-/** The chain: the approvals Worker for the six targets, the vault Worker for `release` (D2). */
+/** The vault Worker's two device targets (D2; pp ssh-agent SB33); every other target is the approvals Worker's. */
+const VAULT_PATHS: ReadonlySet<string> = new Set(["/device/v1/release", "/device/v1/sign"]);
+
+/** The chain: the approvals Worker for its targets, the vault Worker for `release` and `sign` (D2). */
 const chainTransport: Transport = (req, vaultBinding) => {
   const vault = (env as unknown as Record<VaultBinding, Fetcher>)[vaultBinding];
-  const target = new URL(req.url).pathname === "/device/v1/release" ? vault : SELF;
+  const target = VAULT_PATHS.has(new URL(req.url).pathname) ? vault : SELF;
   return target.fetch(req.url, { method: req.method, headers: { ...req.headers, "cf-connecting-ip": nextIp() }, body: req.bodyText });
 };
 
@@ -408,6 +432,14 @@ export class DeviceClient {
     return this.send("/device/v1/approvals", JSON.stringify({ binding: run.wire, requestDigest }), true);
   }
 
+  /** Revision 3 `approvals`: the given binding (with `intent`) and `review` member, the digest computed here. */
+  async approvalsV3(body: { binding: Record<string, unknown>; review: Record<string, unknown> }): Promise<DeviceAnswer> {
+    const v = validateBinding(structuredClone(body.binding));
+    if (!v.ok) throw new Error(`device-client: binding refused (${v.code})`);
+    const requestDigest = await requestDigestHex(v.binding);
+    return this.send("/device/v1/approvals", JSON.stringify({ binding: body.binding, requestDigest, review: body.review }), true);
+  }
+
   get(approvalId: string, waitMs: number): Promise<DeviceAnswer> {
     return this.send("/device/v1/approvals/get", JSON.stringify({ approvalId, waitMs }), true);
   }
@@ -419,6 +451,25 @@ export class DeviceClient {
   /** `release`, to vault-chain unless `o.vault` names the slow-verifier vault. */
   release(approvalId: string, requestDigest: string, o: { vault?: VaultBinding } = {}): Promise<DeviceAnswer> {
     return this.send("/device/v1/release", JSON.stringify({ approvalId, requestDigest, recipientKey: TEST_RECIPIENT.recipientKey }), true, o.vault);
+  }
+
+  /** The `requestDigest` of the wire `sign` member for this device (SB10), through the contract's reader. */
+  async signDigest(sign: Record<string, unknown>): Promise<string> {
+    if (this.deviceId === null) throw new Error("device-client: no key");
+    const r = readSignRequest(structuredClone(sign));
+    if (!r.ok) throw new Error(`device-client: sign request does not read (${r.code})`);
+    return signRequestDigestHex(this.deviceId, r.sign);
+  }
+
+  /** `approvals/sign` (PROTOCOL §13.10) for the wire `sign` member; also returns the digest it sent. */
+  async approvalsSign(sign: Record<string, unknown>): Promise<{ answer: DeviceAnswer; requestDigest: string }> {
+    const requestDigest = await this.signDigest(sign);
+    return { answer: await this.send("/device/v1/approvals/sign", JSON.stringify({ sign, requestDigest }), true), requestDigest };
+  }
+
+  /** `sign` (PROTOCOL §13.11) to vault-chain: `{ approvalId, requestDigest, sign }`. */
+  signRequest(approvalId: string, requestDigest: string, sign: Record<string, unknown>): Promise<DeviceAnswer> {
+    return this.send("/device/v1/sign", JSON.stringify({ approvalId, requestDigest, sign }), true);
   }
 
   /** PROTOCOL §11.4 checks 1-8 in order, as `pp` runs them, with the pinned server key. */

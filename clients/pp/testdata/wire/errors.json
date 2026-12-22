@@ -51,7 +51,7 @@
       }
     },
     {
-      "name": "unknown path (any target other than the seven of §13, byte for byte)",
+      "name": "unknown path (any target other than the nine of §13, byte for byte)",
       "httpStatus": 404,
       "body": {
         "error": "not_found"
@@ -65,7 +65,7 @@
       }
     },
     {
-      "name": "body over 64 KiB (reading stops at 65 537 bytes whatever Content-Length says)",
+      "name": "body over 64 KiB, or over 1.75 MiB on approvals/sign and sign (reading stops at one more byte whatever Content-Length says)",
       "httpStatus": 413,
       "body": {
         "error": "too_large"
@@ -115,6 +115,14 @@
     },
     {
       "target": "/device/v1/release",
+      "accepted": true
+    },
+    {
+      "target": "/device/v1/approvals/sign",
+      "accepted": true
+    },
+    {
+      "target": "/device/v1/sign",
       "accepted": true
     },
     {

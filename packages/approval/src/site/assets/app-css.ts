@@ -118,6 +118,18 @@ dl.kv dd { margin: 0; min-width: 0; }
 .confirm[hidden] { display: none; }
 .note { font-size: 0.85rem; color: var(--muted); margin: 4px 0; }
 .note:empty { display: none; }
+/* #72 SR10: the site release set editor; SR13: the ended standing approvals (both /grants only, layout plan §232). */
+main[data-page="grants"] .set-rows { margin: 8px 0; min-width: 0; }
+main[data-page="grants"] .set-row { border-top: 1px solid var(--line); padding: 4px 0 0; margin: 8px 0 0; min-width: 0; }
+main[data-page="grants"] .set-row .actions { margin: 8px 0; }
+main[data-page="grants"] .set-rows[hidden], main[data-page="grants"] .set-row[hidden], main[data-page="grants"] [data-single-release][hidden] { display: none; }
+main[data-page="grants"] details.ended { margin: 12px 0; }
+main[data-page="grants"] details.ended > summary { cursor: pointer; min-height: 44px; display: list-item; padding: 10px 0; overflow-wrap: break-word; }
+/* Signing (plan P10): the /grants purpose blocks, and the approval page's device-reported repository. */
+main[data-page="grants"] .sign-purpose { min-width: 0; }
+main[data-page="grants"] .sign-purpose[hidden], main[data-page="grants"] [data-rate][hidden] { display: none; }
+main[data-page="approval"] .sign-reported { border-left: 3px solid var(--line); padding-left: 10px; margin: 8px 0; min-width: 0; }
+main[data-page="approval"] .sign-reported-label { color: var(--muted); font-size: 0.85rem; margin: 0 0 4px; }
 `;
 
 export const APP_CSS = BASE_CSS + APPROVAL_CSS;

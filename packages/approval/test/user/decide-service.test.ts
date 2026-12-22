@@ -3,23 +3,41 @@
 import type { Decision } from "@papers-please/contract";
 import { describe, expect, it } from "vitest";
 import { getForOwner } from "../../src/user/approvals";
-import { applyDecision, type ApplyDecisionInput } from "../../src/user/decide-service";
-import { approvalsRpc } from "../../src/user/create-service";
+import { applyDecision, grantReleaseHostsOf, type ApplyDecisionInput } from "../../src/user/decide-service";
+import { approvalsRpc, createApproval, type CreateApprovalInput } from "../../src/user/create-service";
 import { check, listOwn, redeem } from "../../src/user/grants";
 import { listHistory, outboxRows } from "../../src/user/history";
 import { checkCreate } from "../../src/user/limits";
 import { DEFAULT_POLICY } from "../../src/tenant/policy";
-import { ref12 } from "../../src/util/lp";
+import { ref12, ref12Sync } from "../../src/util/lp";
 import { waitForChange } from "../../src/user/waiters";
 import { clock, DISPLAY, makeInput, newPending, PRINCIPAL, REQUEST_DIGEST, SESSION } from "./approval-fixtures";
 import { inUserDo } from "./support";
 import { approverRefOf } from "../../src/user/approver-ref";
 import { releaseRefOf, verifyForRelease } from "../../src/user/release";
-import { b64urlEncode, deviceIdOf, displayDigestHex, releaseSetRefOf, requestDigestHex, validateBinding } from "@papers-please/contract";
+import {
+  b64urlEncode,
+  buildDeviceDisplay,
+  deviceIdOf,
+  displayDigestHex,
+  PP_CAPABILITY,
+  PP_DEPLOYMENT,
+  PP_PROVIDER,
+  PP_TARGET_KIND,
+  releaseSetRefOf,
+  requestDigestHex,
+  sessionRefOf,
+  SITE_TARGET_KIND,
+  siteReleaseSetRefOf,
+  validateBinding,
+  type SiteReleaseEntry,
+} from "@papers-please/contract";
+import { scriptStateOf } from "../../src/device/binding-state";
 import { createDeviceApproval } from "../../src/user/device-service";
 import { insertDevice } from "../../src/user/devices";
 import { APPROVER, enrolled, fakePush, recordingPort } from "./approval-fixtures";
 import { isRefusal } from "../../src/util/errors";
+import { countUsable } from "../../src/user/credentials";
 
 const refusedWith = (fn: () => unknown): unknown => {
   try {
@@ -460,7 +478,7 @@ describe("applyDecision: release grants (P3-02, Q29, Q30)", () => {
         const i = await makeInput();
         const binding = { deployment: "gmail-test", principal: PRINCIPAL, sessionRef: SESSION, capability: i.request.capability, targetKey: rec.targetKey };
         expect(redeem(s.storage, { ...binding, requestDigest: REQUEST_DIGEST, displayDigest: await displayDigestHex(DISPLAY, i.request.action) }, s.now()).ok).toBe(true);
-        const v = await verifyForRelease(s.storage, { ...binding, grantId: rows[0]!.grantId, releaseRef, approverRef: await approverRefOf(s.who.tenant, s.who.userId), verifier: "vault-test" }, s.now(), await approverRefOf(s.who.tenant, s.who.userId));
+        const v = await verifyForRelease(s.storage, { ...binding, grantId: rows[0]!.grantId, releaseRef, approverRef: await approverRefOf(s.who.tenant, s.who.userId), verifier: "vault-test", liveHostsCap: 5 }, s.now(), await approverRefOf(s.who.tenant, s.who.userId));
         expect(v).toEqual({ ok: true, leaseSeconds: 15, expiresAt: new Date(s.now() + 600_000).toISOString() });
         // a plain approval still gets a plain 5-minute grant
         const plain = await newPending(s, { sessionRef: "fedcba9876543210" });
@@ -507,12 +525,12 @@ describe("applyDecision: release grants (P3-02, Q29, Q30)", () => {
         // a legacy row: the approval was created at tier 1 before the floor existed (the probe's session-tap grant)
         const legacy = await mint("00000000000000a1");
         s.storage.sql.exec("UPDATE approval SET tier = 1 WHERE approvalId = ?", legacy.id);
-        const v = await verifyForRelease(s.storage, { ...legacy.binding, grantId: legacy.grantId, releaseRef, approverRef: pin, verifier: "vault-test" }, s.now(), pin);
+        const v = await verifyForRelease(s.storage, { ...legacy.binding, grantId: legacy.grantId, releaseRef, approverRef: pin, verifier: "vault-test", liveHostsCap: 5 }, s.now(), pin);
         expect(v).toEqual({ ok: false });
         expect(grantRow(s, legacy.id)[0]!.releasedAt).toBeNull();
         // the tier-2 grant beside it verifies
         const t2 = await mint("00000000000000a2");
-        const ok = await verifyForRelease(s.storage, { ...t2.binding, grantId: t2.grantId, releaseRef, approverRef: pin, verifier: "vault-test" }, s.now(), pin);
+        const ok = await verifyForRelease(s.storage, { ...t2.binding, grantId: t2.grantId, releaseRef, approverRef: pin, verifier: "vault-test", liveHostsCap: 5 }, s.now(), pin);
         expect(ok.ok).toBe(true);
       },
       { clock: clock() },
@@ -673,6 +691,8 @@ describe("applyDecision: device approvals (P4B-09, D8, D26)", () => {
           principal: deviceId,
           consumedAt: null,
         });
+        // a device approval writes no release hosts: its grant is never counted towards the provider cap (RS14, invariant 7)
+        expect(s.storage.sql.exec<{ releaseHosts: string | null }>('SELECT releaseHosts FROM "grant" WHERE approvalId = ?', created.approvalId).one().releaseHosts).toBeNull();
         // the old path, presented every stored field of the device grant, refuses it and marks nothing
         const row = s.storage.sql
           .exec<{ grantId: string; sessionRef: string; capability: string; targetKey: string }>('SELECT grantId, sessionRef, capability, targetKey FROM "grant" WHERE approvalId = ?', created.approvalId)
@@ -680,7 +700,7 @@ describe("applyDecision: device approvals (P4B-09, D8, D26)", () => {
         const pin = await approverRefOf(s.who.tenant, s.who.userId);
         const old = await verifyForRelease(
           s.storage,
-          { verifier: "vault-test", deployment: "pp-device", principal: deviceId, sessionRef: row.sessionRef, grantId: row.grantId, capability: row.capability, targetKey: row.targetKey, releaseRef: g.releaseRef, approverRef: pin },
+          { verifier: "vault-test", deployment: "pp-device", principal: deviceId, sessionRef: row.sessionRef, grantId: row.grantId, capability: row.capability, targetKey: row.targetKey, releaseRef: g.releaseRef, approverRef: pin, liveHostsCap: 5 },
           s.now(),
           pin,
         );
@@ -689,6 +709,202 @@ describe("applyDecision: device approvals (P4B-09, D8, D26)", () => {
           consumedAt: null,
           releasedAt: null,
         });
+      },
+      { clock: clock() },
+    );
+  });
+});
+
+describe("applyDecision: release hosts (RS-08, RS14)", () => {
+  const SITE = "example.com";
+  const ENTRIES: SiteReleaseEntry[] = [
+    { host: "example.com", ref: "ppdevitem00000000000000001" },
+    { host: "login.example.com", ref: "ppdevitem00000000000000002", version: "3" },
+    { host: "www.example.com", ref: "ppdevitem00000000000000003" },
+  ];
+  const grantOf = (s: { storage: DurableObjectStorage }, approvalId: string) =>
+    s.storage.sql
+      .exec<{ mode: string; releaseRef: string | null; releaseHosts: string | null; createdAt: number; expiresAt: number; releaseNotAfter: number | null }>(
+        'SELECT mode, releaseRef, releaseHosts, createdAt, expiresAt, releaseNotAfter FROM "grant" WHERE approvalId = ?',
+        approvalId,
+      )
+      .one();
+  /** A pending approval of `i`, as `newPending` makes one. */
+  async function pendingOf(s: Parameters<typeof createApproval>[0], i: CreateApprovalInput): Promise<string> {
+    if (countUsable(s) === 0) await enrolled(s);
+    const r = await createApproval(s, i, { fetch: fakePush().fetch, auditPort: recordingPort() });
+    if (r.status !== "pending") throw new Error(`expected pending, got ${r.status}`);
+    return r.approvalId;
+  }
+  async function withTarget(target: { kind: string; value: string }, o: Parameters<typeof makeInput>[0] = {}): Promise<CreateApprovalInput> {
+    const i = await makeInput(o);
+    return { ...i, request: { ...i.request, target } };
+  }
+
+  it("approving a set writes a once grant with the set ref and the entry hosts", async () => {
+    await inUserDo(
+      async (s, { clock: c }) => {
+        const base = await makeInput({ releaseWindowSeconds: 600 });
+        const id = await pendingOf(s, {
+          ...base,
+          request: { ...base.request, target: { kind: SITE_TARGET_KIND, value: SITE }, display: { headline: "Sign in", facts: {}, items: ENTRIES.map((e) => e.host) }, releases: ENTRIES },
+        });
+        c.advance(5_000);
+        expect(applyDecision(s, input(s, id))).toMatchObject({ ok: true, state: "approved" });
+        expect(grantOf(s, id)).toEqual({
+          mode: "once",
+          releaseRef: await siteReleaseSetRefOf(SITE, ENTRIES),
+          releaseHosts: JSON.stringify(ENTRIES.map((e) => e.host)),
+          createdAt: s.now(),
+          expiresAt: s.now() + 300_000,
+          releaseNotAfter: s.now() + 600_000,
+        });
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("approving a single release writes the target host as its release hosts", async () => {
+    await inUserDo(
+      async (s) => {
+        const id = await pendingOf(s, await withTarget({ kind: "host", value: "mail.example.com" }, { release: { ref: "ppdevitem00000000000000001" } }));
+        expect(applyDecision(s, input(s, id))).toMatchObject({ ok: true, state: "approved" });
+        expect(grantOf(s, id)).toMatchObject({ releaseRef: await releaseRefOf("ppdevitem00000000000000001", undefined), releaseHosts: JSON.stringify(["mail.example.com"]) });
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("a single release whose host target is not normaliseHost-stable is still approved, with no release hosts (one legacy host, fail closed)", async () => {
+    await inUserDo(
+      async (s) => {
+        for (const [i, value] of ["Mail.Example.com", "mail.example.com.", "mail.example.com:443", "bücher.example"].entries()) {
+          const id = await pendingOf(s, await withTarget({ kind: "host", value }, { release: { ref: "ppdevitem00000000000000001" }, sessionRef: `${i}`.repeat(16) }));
+          expect(applyDecision(s, input(s, id)), value).toMatchObject({ ok: true, state: "approved" });
+          expect(grantOf(s, id), value).toMatchObject({ mode: "once", releaseHosts: null });
+          expect(grantOf(s, id).releaseRef, value).not.toBeNull();
+        }
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("a site approval whose stored entries are missing is not approved: no grant, still pending (rev-rs08 F2)", async () => {
+    await inUserDo(
+      async (s) => {
+        const base = await makeInput();
+        const id = await pendingOf(s, {
+          ...base,
+          request: { ...base.request, target: { kind: SITE_TARGET_KIND, value: SITE }, display: { headline: "Sign in", facts: {}, items: ENTRIES.map((e) => e.host) }, releases: ENTRIES },
+        });
+        s.storage.sql.exec("UPDATE approval SET siteEntries = NULL WHERE approvalId = ?", id);
+        expect(isRefusal(refusedWith(() => applyDecision(s, input(s, id))), "unavailable")).toBe(true);
+        expect(grantCount(s)).toBe(0);
+        // the row is still pending; reading it as an approval fails closed too (CR-PP 5)
+        expect(s.storage.sql.exec<{ state: string }>("SELECT state FROM approval WHERE approvalId = ?", id).one().state).toBe("pending");
+        expect(isRefusal(refusedWith(() => getForOwner(s, id)), "unavailable")).toBe(true);
+        // the rule itself: a site release with no entries, or an empty list, never gets a grant that counts as one host
+        const rec = { release: { releaseRef: "a".repeat(64), windowMs: 600_000 }, targetKind: SITE_TARGET_KIND, targetValue: SITE };
+        for (const siteEntries of [undefined, []]) {
+          expect(isRefusal(refusedWith(() => grantReleaseHostsOf(siteEntries === undefined ? rec : { ...rec, siteEntries })), "unavailable"), JSON.stringify(siteEntries)).toBe(true);
+        }
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("a release on another target kind, and an approval without a release, write no release hosts", async () => {
+    await inUserDo(
+      async (s) => {
+        const msg = await pendingOf(s, await makeInput({ release: { ref: "ppdevitem00000000000000001" } }));
+        applyDecision(s, input(s, msg));
+        expect(grantOf(s, msg)).toMatchObject({ releaseHosts: null });
+        expect(grantOf(s, msg).releaseRef).not.toBeNull();
+        const plainHost = await pendingOf(s, await withTarget({ kind: "host", value: "mail.example.com" }, { sessionRef: "fedcba9876543210" }));
+        applyDecision(s, input(s, plainHost));
+        expect(grantOf(s, plainHost)).toMatchObject({ releaseRef: null, releaseHosts: null });
+      },
+      { clock: clock() },
+    );
+  });
+});
+
+// NM10: a human decision of an unmasked device request carries the fixed flag on its rows
+describe("applyDecision: pp run --no-masking (NM10)", () => {
+  /** A create input as createDeviceApproval builds it (after its policy check), for a fresh seeded device. */
+  async function deviceCreate(s: Parameters<typeof insertDevice>[0], masking?: "off"): Promise<CreateApprovalInput> {
+    const kp = async () => {
+      const k = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
+      return new Uint8Array((await crypto.subtle.exportKey("raw", k.publicKey)) as ArrayBuffer);
+    };
+    const point = await kp();
+    const deviceId = await deviceIdOf(point);
+    const ins = insertDevice(s, { deviceId, publicKey: b64urlEncode(point), name: "laptop", assurance: "tpm", platform: "macos", assertionRef: "Y3JlZC0x", expiryDays: null, allowedRefs: ["*"] });
+    if (!ins.ok) throw new Error(ins.code);
+    const recipientKey = b64urlEncode(await kp());
+    const v = validateBinding({
+      deviceId,
+      recipientKey,
+      cwd: "/w",
+      program: "/usr/bin/gh",
+      argv: ["gh", "auth", "token"],
+      env: [{ name: "GH_TOKEN", ref: "gh-ro", field: "token" }],
+      passEnv: [],
+      context: [],
+      ...(masking !== undefined ? { masking } : {}),
+    });
+    if (!v.ok) throw new Error(v.code);
+    const shown = await buildDeviceDisplay(v.binding, { name: "laptop", assurance: "tpm" });
+    if (!shown.ok) throw new Error(shown.code);
+    const requestDigest = await requestDigestHex(v.binding);
+    const sessionRef = await sessionRefOf(deviceId, recipientKey);
+    const base = await makeInput();
+    return {
+      ...base,
+      request: {
+        caller: { principal: deviceId, sessionRef },
+        capability: PP_CAPABILITY,
+        target: { kind: PP_TARGET_KIND, value: deviceId },
+        display: shown.display,
+        requestDigest,
+        displayDigest: shown.displayDigest,
+        tier: 2,
+        minTier: 2,
+        grant: "once",
+        channel: "push",
+        action: shown.action,
+        idempotencyKey: requestDigest + shown.displayDigest + sessionRef,
+      },
+      deployment: PP_DEPLOYMENT,
+      provider: PP_PROVIDER,
+      terms: { tier: 2, approvalTtlSeconds: 120, grant: "once", policyVersion: 1, releaseWindowSeconds: 600, onceGrantSeconds: 300, alwaysAsk: false },
+      deviceRelease: { binding: v.binding, contextState: "none", scriptState: scriptStateOf(v.binding) },
+    };
+  }
+
+  it("a human approval of an unmasked device request records masking off on its approved row; a masked one's has no snapshot", async () => {
+    await inUserDo(
+      async (s, t) => {
+        await enrolled(s);
+        const port = recordingPort();
+        const ids: Record<"off" | "on", string> = { off: "", on: "" };
+        for (const m of ["off", "on"] as const) {
+          const r = await createApproval(s, await deviceCreate(s, m === "off" ? "off" : undefined), { fetch: fakePush().fetch, auditPort: port });
+          if (r.status !== "pending") throw new Error(JSON.stringify(r));
+          ids[m] = r.approvalId;
+          expect(applyDecision(s, input(s, r.approvalId), { auditPort: port })).toMatchObject({ ok: true, state: "approved" });
+        }
+        await t.settle();
+        const approved = (id: string) => listHistory(s, 50).find((h) => h.event === "approval.approved" && h.entry.approvalId === id)!.entry;
+        expect(approved(ids.off).displaySnapshot).toStrictEqual({ masking: "off" });
+        expect(approved(ids.off).actor).toMatchObject(ACTOR);
+        expect(approved(ids.on)).not.toHaveProperty("displaySnapshot");
+        // the tenant chain row (named by approvalRef) carries the same flag, and nothing else of the request
+        const chain = (id: string) => port.rows.find((r) => r.event === "approval.approved" && r.approvalRef === ref12Sync(id))!;
+        expect(chain(ids.off).displaySnapshot).toStrictEqual({ masking: "off" });
+        expect(chain(ids.on)).not.toHaveProperty("displaySnapshot");
+        const dump = JSON.stringify(port.rows);
+        for (const text of ["gh-ro", "/usr/bin/gh", "auth token", "laptop"]) expect(dump).not.toContain(text);
       },
       { clock: clock() },
     );

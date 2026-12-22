@@ -4,7 +4,7 @@
 import { env, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { fakeConnect, fakeVerifier } from "../harness/integration-entry";
-import { TEST_APPROVER_REFS, VERIFIER_PROPS } from "../harness/pool";
+import { TEST_APPROVER_REFS, TEST_NAMESPACES, VERIFIER_PROPS } from "../harness/pool";
 import { ALICE_ITEM, ALICE_SHORT_ITEM, APP_HOST, BOB_ITEM, SEEDED_VALUES, SHORT_HOST } from "./seed";
 import { auditLines, call, captureConsole, type StubName } from "./support";
 
@@ -24,7 +24,7 @@ const out = captureConsole();
 
 describe("ConsumerApi over real bindings", () => {
   it("STUB_CONSUMER's props reach ConsumerApi: hello answers", async () => {
-    expect(await call("STUB_CONSUMER", "hello")).toEqual({ ok: true, value: { contract: 2, minContract: 1, features: [] } });
+    expect(await call("STUB_CONSUMER", "hello")).toEqual({ ok: true, value: { contract: 3, minContract: 1, features: ["release-set"] } });
     expect(auditLines(out.lines)).toEqual([{ deployment: "vault-test", event: "vault.hello", consumer: "browser-test", code: "ok" }]);
   });
 
@@ -161,5 +161,100 @@ describe("ConsumerApi over real bindings", () => {
     await call("STUB_CONSUMER", "release", release());
     expect((await env.SPY_KV.list()).keys).toEqual([]);
     expect((await env.SPY_R2.list()).objects).toEqual([]);
+  });
+});
+
+describe("releaseSet over real bindings (RS-11, review F3)", () => {
+  /** A second login of alice's on the same site, seeded for these tests only. */
+  const LOGIN_HOST = "login.example.com";
+  const LOGIN_ITEM = { ref: "ppitemalicelogin0000000003", label: "Alice login host (test)", value: "alice-login-secret-value-0003" } as const;
+  const SET = {
+    caller: ALICE,
+    grantId: GRANT,
+    capability: "browser:login",
+    target: { kind: "site", value: "example.com" },
+    entries: [
+      { host: APP_HOST, ref: ALICE_ITEM.ref, version: "1" },
+      { host: LOGIN_HOST, ref: LOGIN_ITEM.ref },
+    ],
+  };
+
+  async function seedLogin(): Promise<void> {
+    (await fakeConnect()).control.seed({ endpoint: "https://connect.internal", namespace: TEST_NAMESPACES.alice }, [
+      {
+        ref: LOGIN_ITEM.ref,
+        label: LOGIN_ITEM.label,
+        locators: [{ host: LOGIN_HOST, match: "exact" }],
+        version: "1",
+        state: "active",
+        fields: [{ name: "password", value: LOGIN_ITEM.value, kind: "password" }],
+      },
+    ]);
+  }
+
+  it("a set releases both entries through verifySiteRelease with the props-derived identity; verifyForRelease is not called; one vault.release-set line", async () => {
+    await seedLogin();
+    const r = await call("STUB_CONSUMER", "releaseSet", { ...SET, tenant: "beta", deployment: "browser-beta" });
+    expect(r.ok).toBe(true);
+    const v = (r as { value: any }).value;
+    expect(v).toMatchObject({
+      ok: true,
+      entries: [
+        { host: APP_HOST, ref: ALICE_ITEM.ref, fields: [{ name: "password", value: ALICE_ITEM.value, kind: "password" }], locators: [{ host: APP_HOST, match: "exact" }] },
+        { host: LOGIN_HOST, ref: LOGIN_ITEM.ref, fields: [{ name: "password", value: LOGIN_ITEM.value, kind: "password" }], locators: [{ host: LOGIN_HOST, match: "exact" }] },
+      ],
+      leaseSeconds: 15,
+    });
+    expect(fakeVerifier.calls()).toEqual([]);
+    expect(fakeVerifier.siteCalls()).toEqual([
+      {
+        props: { ...VERIFIER_PROPS },
+        args: {
+          tenant: "acme",
+          deployment: "browser-test",
+          principal: ALICE.principal,
+          sessionRef: ALICE.sessionRef,
+          grantId: GRANT,
+          capability: "browser:login",
+          target: { kind: "site", value: "example.com" },
+          entries: SET.entries,
+          approverRef: TEST_APPROVER_REFS.alice,
+        },
+      },
+    ]);
+    const lines = auditLines(out.lines);
+    expect(lines.map((l) => [l.event, l.code, l.count])).toEqual([["vault.release-set", "ok", 2]]);
+    const text = out.lines.join("\n");
+    for (const banned of [...SEEDED_VALUES, LOGIN_ITEM.value, APP_HOST, LOGIN_HOST, "example.com", ALICE_ITEM.ref, LOGIN_ITEM.ref, GRANT]) {
+      expect(text, banned).not.toContain(banned);
+    }
+  });
+
+  it("the cap refusal is clamped over the real RPC on both paths, and nothing is read from Connect", async () => {
+    await seedLogin();
+    const before = (await fakeConnect()).control.requests().length;
+    for (const [given, clamped] of [
+      [1.5, 2],
+      [0, 1],
+      [86_400, 3600],
+    ] as const) {
+      fakeVerifier.setMode({ cap: given });
+      expect(await call("STUB_CONSUMER", "releaseSet", SET), `set ${given}`).toEqual({ ok: true, value: { ok: false, code: "too_many_live_hosts", retryAfterSeconds: clamped } });
+      expect(await call("STUB_CONSUMER", "release", release()), `single ${given}`).toEqual({ ok: true, value: { ok: false, code: "too_many_live_hosts", retryAfterSeconds: clamped } });
+    }
+    expect((await fakeConnect()).control.requests().filter((q) => q.op === "read").length).toBe(0);
+    expect((await fakeConnect()).control.requests().length).toBe(before);
+    expect(fakeVerifier.siteCalls().length).toBe(3);
+    expect(fakeVerifier.calls().length).toBe(3);
+    expect(auditLines(out.lines).filter((l) => l.event === "vault.release-set").map((l) => l.code)).toEqual(["too_many_live_hosts", "too_many_live_hosts", "too_many_live_hosts"]);
+  });
+
+  it("an approvals build without verifySiteRelease gives unavailable before any read, with one line", async () => {
+    await seedLogin();
+    fakeVerifier.setSiteMissing(true);
+    expect(await call("STUB_CONSUMER", "releaseSet", SET)).toEqual({ ok: true, value: { ok: false, code: "unavailable" } });
+    expect((await fakeConnect()).control.requests().filter((q) => q.op === "read")).toEqual([]);
+    expect(fakeVerifier.siteCalls()).toEqual([]);
+    expect(auditLines(out.lines).map((l) => [l.event, l.code])).toEqual([["vault.release-set", "unavailable"]]);
   });
 });

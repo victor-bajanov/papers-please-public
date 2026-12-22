@@ -53,7 +53,7 @@ describe("USER_SCHEMA (P3-17)", () => {
       expect(schemaVersion(sql)).toBe(0);
       ensureUserSchema(sql);
       expect(schemaVersion(sql)).toBe(USER_SCHEMA.length);
-      expect(USER_SCHEMA.length).toBe(6); // step 2: the phase-4b device columns (P4B-03, D35); step 3: scriptState (D65); step 4: entry labels (approval redesign); step 5: standing approvals (Card D1)
+      expect(USER_SCHEMA.length).toBe(13); // step 12: standing unused secrets (allowUnusedSecrets); step 11: script review (SR-D20); step 10: sign message (SR-D24); step 9: sign key labels (ssh key title); step 8: no masking (NM4); step 7: ssh sign (plan SB16, SB17); step 2: the phase-4b device columns (P4B-03, D35); step 3: scriptState (D65); step 4: entry labels (approval redesign); step 5: standing approvals (Card D1); step 6: site release sets (RS-04)
       expect(columns(sql, "approval")).toEqual(expect.arrayContaining(["releaseRef", "releaseWindowMs", "releaseEntryRef", "releaseEntryVersion"]));
       expect(columns(sql, "grant")).toContain("releaseNotAfter");
       expect(tables(sql)).toEqual(expect.arrayContaining(["approval", "grant", "history", "audit_outbox", "grant_use_summary", "schema_meta"]));
@@ -75,7 +75,7 @@ describe("USER_SCHEMA (P3-17)", () => {
         expect(redeem(s.storage, { ...binding, requestDigest: REQUEST_DIGEST, displayDigest: await displayDigestHex(DISPLAY, ACTION) }, s.now()).ok).toBe(true);
         const pin = await approverRefOf(s.who.tenant, s.who.userId);
         const grantId = (r as { grantId: string }).grantId;
-        const v = await verifyForRelease(s.storage, { ...binding, grantId, releaseRef: await releaseRefOf(RELEASE.ref, RELEASE.version), approverRef: pin, verifier: "vault-test" }, s.now(), pin);
+        const v = await verifyForRelease(s.storage, { ...binding, grantId, releaseRef: await releaseRefOf(RELEASE.ref, RELEASE.version), approverRef: pin, verifier: "vault-test", liveHostsCap: 5 }, s.now(), pin);
         expect(v).toMatchObject({ ok: true });
         expect(listOwn(s.storage, s.now())).toHaveLength(1);
         listHomeHistory(s);
@@ -182,9 +182,9 @@ describe("a phase-1 object (1e94974's DDL, with rows) migrates in place (P3-17)"
         expect(schemaVersion(sql)).toBe(0);
         ensureUserSchema(sql);
         expect(schemaVersion(sql)).toBe(USER_SCHEMA.length);
-        const nulls = { releaseRef: null, releaseWindowMs: null, releaseEntryRef: null, releaseEntryVersion: null, deviceId: null, deviceEntries: null, recipientKey: null, contextState: null, scriptState: null };
+        const nulls = { releaseRef: null, releaseWindowMs: null, releaseEntryRef: null, releaseEntryVersion: null, deviceId: null, deviceEntries: null, recipientKey: null, contextState: null, scriptState: null, siteEntries: null, signRequest: null, masking: null, signMessage: null, signMessageLength: null, signMessageEncoding: null };
         expect(dump(sql, "approval")).toEqual(before.approval!.map((r) => ({ ...r, ...nulls })));
-        expect(dump(sql, "grant")).toEqual(before.grant!.map((r) => ({ ...r, releaseNotAfter: null })));
+        expect(dump(sql, "grant")).toEqual(before.grant!.map((r) => ({ ...r, releaseNotAfter: null, releaseHosts: null })));
         expect(dump(sql, "history")).toEqual(before.history);
         expect(dump(sql, "audit_outbox")).toEqual(before.audit_outbox);
         expect(dump(sql, "grant_use_summary")).toEqual([]);
@@ -261,11 +261,11 @@ describe("a phase-1 object (1e94974's DDL, with rows) migrates in place (P3-17)"
         const relBinding = { deployment: "gmail-test", principal: PRINCIPAL, sessionRef: "fedcba9876543210", capability: rec.capability, targetKey: rec.targetKey };
         expect(redeem(s.storage, { ...relBinding, requestDigest: REQUEST_DIGEST, displayDigest }, s.now()).ok).toBe(true);
         const pin = await approverRefOf(s.who.tenant, s.who.userId);
-        const args = { ...relBinding, grantId: rel.grantId, releaseRef: await releaseRefOf(RELEASE.ref, RELEASE.version), approverRef: pin, verifier: "vault-test" };
+        const args = { ...relBinding, grantId: rel.grantId, releaseRef: await releaseRefOf(RELEASE.ref, RELEASE.version), approverRef: pin, verifier: "vault-test", liveHostsCap: 5 };
         expect(await verifyForRelease(s.storage, args, s.now(), pin)).toEqual({ ok: true, leaseSeconds: 15, expiresAt: new Date(s.now() + 600_000).toISOString() });
         expect(await verifyForRelease(s.storage, args, s.now(), pin)).toEqual({ ok: false });
         // an old grant never verifies for release (no releaseRef, no window)
-        expect(await verifyForRelease(s.storage, { ...binding, grantId: old.grantId, releaseRef: args.releaseRef, approverRef: pin, verifier: "vault-test" }, s.now(), pin)).toEqual({ ok: false });
+        expect(await verifyForRelease(s.storage, { ...binding, grantId: old.grantId, releaseRef: args.releaseRef, approverRef: pin, verifier: "vault-test", liveHostsCap: 5 }, s.now(), pin)).toEqual({ ok: false });
         for (const t of SIDE_TABLES) expect(tables(s.storage.sql)).not.toContain(t);
       },
       { clock: clock() },

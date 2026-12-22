@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 //! The only module of the workspace allowed to use `unsafe` (plan H6): thin wrappers over libc for
 //! the core-dump limit, non-dumpability, the effective uid, `access(X_OK)`, sending a signal,
-//! re-raising one, starting and reaping the child with `posix_spawn` and `waitpid` (card G3), and,
+//! re-raising one, peeking whether a socket's peer has closed, starting and reaping the child with `posix_spawn` and `waitpid` (card G3), and,
 //! on macOS, the one call into the pp-agent XPC shim (plan 2026-11-27 R2, `shim/pp_agent_xpc.m`).
 //! Every `unsafe` block is a libc call (or a short sequence of them on local values) and carries a
 //! `// SAFETY:` comment.
@@ -104,6 +104,30 @@ pub fn wait_readable(fd: std::os::fd::RawFd, timeout_ms: i32) -> bool {
     n > 0
 }
 
+/// Whether the peer of the stream socket `fd` has closed its end: a non-blocking `MSG_PEEK` of one
+/// byte reads end of file (or the connection was reset). Takes no byte from the stream; `false`
+/// while data waits or nothing has arrived.
+pub fn peer_closed(fd: RawFd) -> bool {
+    let mut b = [0u8; 1];
+    // SAFETY: `recv` writes at most 1 byte into `b`, a local buffer of 1 byte; `MSG_PEEK` leaves
+    // the byte in the socket and `MSG_DONTWAIT` makes the call return at once.
+    let n = unsafe {
+        libc::recv(
+            fd,
+            b.as_mut_ptr().cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    if n >= 0 {
+        return n == 0;
+    }
+    !matches!(
+        std::io::Error::last_os_error().kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+    )
+}
+
 /// Resets `sig` to its default disposition, unblocks it and raises it on this process, so the
 /// caller sees pp die of the same signal as its child (plan Q16). Returns if the signal did not
 /// terminate the process (for example `SIGCHLD`); the caller then exits 128 + N.
@@ -186,12 +210,22 @@ impl CStrBlock {
     }
 }
 
-/// A started child: its pid and the read ends of its stdout and stderr pipes.
+/// The child's stdout and stderr (PROTOCOL.md §14.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stdio {
+    /// New pipes, read by pp and masked.
+    Piped,
+    /// `--no-masking`: pp's own fds 1 and 2, left to the child as they are.
+    Inherit,
+}
+
+/// A started child: its pid and, with [`Stdio::Piped`], the read ends of its stdout and stderr
+/// pipes (`None` with [`Stdio::Inherit`]).
 #[derive(Debug)]
 pub struct Spawned {
     pub pid: u32,
-    pub stdout: PipeReader,
-    pub stderr: PipeReader,
+    pub stdout: Option<PipeReader>,
+    pub stderr: Option<PipeReader>,
 }
 
 fn check(rc: libc::c_int) -> std::io::Result<()> {
@@ -311,8 +345,9 @@ impl Drop for SpawnAttr {
 }
 
 /// Starts `program` (an absolute path, used as is: no `PATH` search) with `argv` and exactly
-/// the environment `envp`, in `cwd`. stdin is inherited; stdout and stderr are new pipes whose
-/// read ends are returned; every other descriptor is closed in the child; the child's signal
+/// the environment `envp`, in `cwd`. stdin is inherited; with [`Stdio::Piped`] stdout and stderr
+/// are new pipes whose read ends are returned, with [`Stdio::Inherit`] (`--no-masking`) they are
+/// pp's own fds 1 and 2; every other descriptor is closed in the child; the child's signal
 /// mask is empty and its dispositions are the defaults; resource limits (`RLIMIT_CORE` = 0) are
 /// inherited unchanged.
 ///
@@ -324,8 +359,9 @@ pub fn spawn(
     argv: &mut CStrBlock,
     envp: &mut CStrBlock,
     cwd: &CStr,
+    stdio: Stdio,
 ) -> std::io::Result<Spawned> {
-    let r = spawn_inner(program, argv, envp, cwd);
+    let r = spawn_inner(program, argv, envp, cwd, stdio);
     envp.wipe();
     argv.wipe();
     r
@@ -337,22 +373,38 @@ fn spawn_inner(
     argv: &mut CStrBlock,
     envp: &mut CStrBlock,
     cwd: &CStr,
+    stdio: Stdio,
 ) -> std::io::Result<Spawned> {
-    // Both ends close-on-exec; the child gets the write ends only through `dup2` onto 1 and 2.
-    let (out_r, out_w) = std::io::pipe()?;
-    let (err_r, err_w) = std::io::pipe()?;
-    let (ow, ew) = (out_w.as_raw_fd(), err_w.as_raw_fd());
-    if ow <= 2 || ew <= 2 {
-        // Only if pp started with 0, 1 or 2 closed (std reopens them on /dev/null at start-up).
-        return Err(std::io::Error::from_raw_os_error(libc::EBADF));
-    }
     let mut actions = FileActions::new()?;
-    actions.dup2(ow, 1)?;
-    actions.dup2(ew, 2)?;
+    // `Piped`: both ends close-on-exec; the child gets the write ends only through `dup2` onto
+    // 1 and 2. `Inherit`: no pipe and no `dup2`; fds 1 and 2 stay pp's own.
+    let pipes = match stdio {
+        Stdio::Piped => {
+            let (out_r, out_w) = std::io::pipe()?;
+            let (err_r, err_w) = std::io::pipe()?;
+            let (ow, ew) = (out_w.as_raw_fd(), err_w.as_raw_fd());
+            if ow <= 2 || ew <= 2 {
+                // Only if pp started with 0, 1 or 2 closed (std reopens them on /dev/null at
+                // start-up).
+                return Err(std::io::Error::from_raw_os_error(libc::EBADF));
+            }
+            actions.dup2(ow, 1)?;
+            actions.dup2(ew, 2)?;
+            Some(((out_r, out_w), (err_r, err_w)))
+        }
+        Stdio::Inherit => None,
+    };
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     actions.close_from_3()?;
     #[cfg(target_os = "macos")]
-    actions.inherit(0)?;
+    {
+        // `POSIX_SPAWN_CLOEXEC_DEFAULT` closes every descriptor not named here.
+        actions.inherit(0)?;
+        if stdio == Stdio::Inherit {
+            actions.inherit(1)?;
+            actions.inherit(2)?;
+        }
+    }
     actions.chdir(cwd)?;
     let mut attr = SpawnAttr::new()?;
     #[cfg(target_os = "macos")]
@@ -379,13 +431,20 @@ fn spawn_inner(
     };
     envp.wipe();
     argv.wipe();
-    drop((out_w, err_w));
+    // The write ends close here, in pp, whatever `posix_spawn` answered.
+    let (stdout, stderr) = match pipes {
+        Some(((out_r, out_w), (err_r, err_w))) => {
+            drop((out_w, err_w));
+            (Some(out_r), Some(err_r))
+        }
+        None => (None, None),
+    };
     check(rc)?;
     let pid = u32::try_from(pid).map_err(|_| std::io::Error::from_raw_os_error(libc::ECHILD))?;
     Ok(Spawned {
         pid,
-        stdout: out_r,
-        stderr: err_r,
+        stdout,
+        stderr,
     })
 }
 
@@ -396,6 +455,7 @@ fn spawn_inner(
     _argv: &mut CStrBlock,
     _envp: &mut CStrBlock,
     _cwd: &CStr,
+    _stdio: Stdio,
 ) -> std::io::Result<Spawned> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
@@ -745,11 +805,11 @@ mod tests {
             CStrBlock::new(&[&[b"G3_SECRET".as_slice(), b"=", b"g3-value-0123456789"]]).unwrap();
         let mut argv = sh("printf %s \"$G3_SECRET\"; exit 3", "sh");
         assert!(env.bytes().windows(4).any(|w| w == b"g3-v"));
-        let s = spawn(SH, &mut argv, &mut env, c"/").unwrap();
+        let s = spawn(SH, &mut argv, &mut env, c"/", Stdio::Piped).unwrap();
         assert!(env.bytes().iter().all(|b| *b == 0), "env not wiped");
         assert!(argv.bytes().iter().all(|b| *b == 0), "argv not wiped");
         assert!(!env.bytes().is_empty());
-        assert_eq!(read_all(s.stdout), "g3-value-0123456789");
+        assert_eq!(read_all(s.stdout.unwrap()), "g3-value-0123456789");
         assert_eq!(reap(s.pid), Reaped::Exited(3));
     }
 
@@ -758,7 +818,7 @@ mod tests {
         let mut env =
             CStrBlock::new(&[&[b"G3_SECRET".as_slice(), b"=", b"g3-value-0123456789"]]).unwrap();
         let mut argv = sh(":", "x");
-        let e = spawn(c"/no/such/program", &mut argv, &mut env, c"/").unwrap_err();
+        let e = spawn(c"/no/such/program", &mut argv, &mut env, c"/", Stdio::Piped).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
         assert!(env.bytes().iter().all(|b| *b == 0), "env not wiped");
     }
@@ -788,8 +848,8 @@ mod tests {
             &format!("pwd; {ARGV}; env | grep -v '^PWD=' | sort"),
             "custom-zero",
         );
-        let s = spawn(SH, &mut argv, &mut env, &cwd).unwrap();
-        let out = read_all(s.stdout);
+        let s = spawn(SH, &mut argv, &mut env, &cwd, Stdio::Piped).unwrap();
+        let out = read_all(s.stdout.unwrap());
         assert_eq!(reap(s.pid), Reaped::Exited(0));
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines[0], cwd.to_str().unwrap());
@@ -803,9 +863,9 @@ mod tests {
     fn g3_the_child_writes_stderr_to_its_own_pipe() {
         let mut env = CStrBlock::new(&[]).unwrap();
         let mut argv = sh("echo out; echo err >&2", "sh");
-        let s = spawn(SH, &mut argv, &mut env, c"/").unwrap();
-        assert_eq!(read_all(s.stdout), "out\n");
-        assert_eq!(read_all(s.stderr), "err\n");
+        let s = spawn(SH, &mut argv, &mut env, c"/", Stdio::Piped).unwrap();
+        assert_eq!(read_all(s.stdout.unwrap()), "out\n");
+        assert_eq!(read_all(s.stderr.unwrap()), "err\n");
         assert_eq!(reap(s.pid), Reaped::Exited(0));
     }
 
@@ -813,7 +873,7 @@ mod tests {
     fn g3_a_child_killed_by_a_signal_is_reaped_as_signaled() {
         let mut env = CStrBlock::new(&[]).unwrap();
         let mut argv = sh("kill -TERM $$", "sh");
-        let s = spawn(SH, &mut argv, &mut env, c"/").unwrap();
+        let s = spawn(SH, &mut argv, &mut env, c"/", Stdio::Piped).unwrap();
         assert_eq!(reap(s.pid), Reaped::Signaled(libc::SIGTERM));
     }
 
@@ -861,14 +921,14 @@ mod tests {
         #[cfg(target_os = "macos")]
         let script = format!("{LSOF_FDS}; {SIGNAL_PROBE}");
         let mut argv = sh(&script, "sh");
-        let s = spawn(SH, &mut argv, &mut env, c"/");
+        let s = spawn(SH, &mut argv, &mut env, c"/", Stdio::Piped);
         // SAFETY: restores this thread's mask from `old`; closes the descriptor we duplicated.
         unsafe {
             libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
             libc::close(leaked);
         }
         let s = s.unwrap();
-        let out = read_all(s.stdout);
+        let out = read_all(s.stdout.unwrap());
         assert_eq!(reap(s.pid), Reaped::Exited(0));
         #[cfg(target_os = "linux")]
         assert_eq!(
@@ -913,8 +973,8 @@ mod tests {
                 #[cfg(target_os = "macos")]
                 // `; exit 0`: with one command, sh would exec lsof, and `$$` would be lsof.
                 let mut argv = sh(&format!("{LSOF_FDS}; exit 0"), "sh");
-                let s = spawn(SH, &mut argv, &mut env, c"/").unwrap();
-                let out = read_all(s.stdout);
+                let s = spawn(SH, &mut argv, &mut env, c"/", Stdio::Piped).unwrap();
+                let out = read_all(s.stdout.unwrap());
                 assert_eq!(reap(s.pid), Reaped::Exited(0));
                 #[cfg(target_os = "linux")]
                 let leaked = out != "0\n1\n2\n";
@@ -927,6 +987,75 @@ mod tests {
             }
             stop.store(true, Ordering::SeqCst);
         });
+    }
+
+    /// `(device, inode)` of this process's own descriptor `fd`, by `fstat` on a duplicate.
+    fn own_fd_id(fd: std::os::fd::BorrowedFd<'_>) -> (u64, u64) {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::File::from(fd.try_clone_to_owned().unwrap())
+            .metadata()
+            .unwrap();
+        (m.dev(), m.ino())
+    }
+
+    /// `fstat` of the child's descriptors 5 and 6 (duplicates of its 1 and 2, given to `stat` as
+    /// its stdin), printed as `<dev> <ino>` lines into a file, so the child's own stdout is never
+    /// redirected. (`stat` of a `/dev/fd/N` path does not give a pipe's own identity on macOS.)
+    #[cfg(target_os = "macos")]
+    const STAT_5_6: &str = "/usr/bin/stat -f '%d %i' <&5; /usr/bin/stat -f '%d %i' <&6";
+    #[cfg(not(target_os = "macos"))]
+    const STAT_5_6: &str = "/usr/bin/stat -c '%d %i' - <&5; /usr/bin/stat -c '%d %i' - <&6";
+
+    /// NM11 (b): with `Stdio::Inherit` the child's fds 1 and 2 are pp's own (same device and
+    /// inode), and no pipe is made.
+    #[test]
+    fn spawn_with_inherit_gives_the_child_pps_own_fds_1_and_2_and_no_pipe() {
+        use std::os::fd::AsFd;
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::fs::canonicalize(dir.path()).unwrap().join("ids");
+        let mut env = CStrBlock::new(&[]).unwrap();
+        let mut argv = sh(
+            &format!("exec 5>&1 6>&2; {{ {STAT_5_6}; }} > '{}'", out.display()),
+            "sh",
+        );
+        let s = spawn(SH, &mut argv, &mut env, c"/", Stdio::Inherit).unwrap();
+        assert!(s.stdout.is_none() && s.stderr.is_none(), "a pipe was made");
+        assert_eq!(reap(s.pid), Reaped::Exited(0));
+        let ids = std::fs::read_to_string(&out).unwrap();
+        let own = [
+            own_fd_id(std::io::stdout().as_fd()),
+            own_fd_id(std::io::stderr().as_fd()),
+        ];
+        let want: String = own.iter().map(|(d, i)| format!("{d} {i}\n")).collect();
+        assert_eq!(ids, want);
+    }
+
+    /// NM11 (b): with `Stdio::Inherit` the child still gets no descriptor beyond 0, 1 and 2,
+    /// even one left open without close-on-exec.
+    #[test]
+    fn spawn_with_inherit_gives_the_child_only_fds_0_1_2() {
+        // SAFETY: `dup` of fd 2 returns a new descriptor without FD_CLOEXEC (or -1); it is
+        // closed below.
+        let leaked = unsafe { libc::dup(2) };
+        assert!(leaked > 2);
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::fs::canonicalize(dir.path()).unwrap().join("fds");
+        #[cfg(target_os = "linux")]
+        let script = format!("ls /proc/$$/fd > '{}'", out.display());
+        #[cfg(target_os = "macos")]
+        let script = format!("{LSOF_FDS} > '{}'", out.display());
+        let mut env = CStrBlock::new(&[]).unwrap();
+        let mut argv = sh(&script, "sh");
+        let s = spawn(SH, &mut argv, &mut env, c"/", Stdio::Inherit);
+        // SAFETY: closes the descriptor we duplicated.
+        unsafe { libc::close(leaked) };
+        let s = s.unwrap();
+        assert_eq!(reap(s.pid), Reaped::Exited(0));
+        let got = std::fs::read_to_string(&out).unwrap();
+        #[cfg(target_os = "linux")]
+        assert_eq!(got, "0\n1\n2\n");
+        #[cfg(target_os = "macos")]
+        assert_eq!(lsof_fds(&got), ["0", "1", "2"], "{got}");
     }
 
     #[test]

@@ -70,6 +70,7 @@ describe("userObject: release (P3-02)", () => {
       targetKey: "f".repeat(64),
       releaseRef: "e".repeat(64),
       approverRef: "d".repeat(32),
+      liveHostsCap: 5,
     };
     expect(await u.verifyForRelease(a)).toEqual({ ok: false });
     expect(calls).toEqual([{ name: `u:acme:${ID}`, method: "verifyForRelease", args: [{ tenant: "acme", userId: ID }, a] }]);

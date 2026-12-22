@@ -11,28 +11,42 @@ import { describe, expect, it } from "vitest";
 import {
   ALLOW_LISTED_ENV,
   APPROVALS_REFUSAL_CODES,
+  APPROVALS_REQUEST_MAX,
   APPROVAL_ID_PATTERN,
   ASSURANCES,
   DEVICE_APPROVAL_STATES,
   DEVICE_CONTRACT,
   DEVICE_HTTP_ERRORS,
+  DEVICE_OPTIONAL_MEMBERS,
   DEVICE_RELEASE_CODES,
   DEVICE_REQUEST_MEMBERS,
+  DEVICE_SIGN_CODES,
   DEVICE_TARGETS,
   ENROL_REFUSAL_CODES,
+  MIN_DEVICE_CONTRACT,
   PLATFORMS,
   PP_CAPABILITY,
   PP_DEPLOYMENT,
   PP_FEATURE,
   PP_PROVIDER,
+  PP_SIGN_CAPABILITY,
   PP_TARGET_KIND,
   REFUSED_ENV_EXACT,
   REFUSED_ENV_PREFIXES,
   REQUEST_MAX,
+  SIGN_APPROVALS_REFUSAL_CODES,
+  SIGN_REQUEST_MAX,
+  SSH_SIGN_TARGET_KIND,
+  SshReader,
   UNAUTHORIZED_REASONS,
   USER_CODE_PATTERN,
   WAIT_MS_MAX,
   b64urlDecode,
+  buildDeviceDisplay,
+  buildSignDisplay,
+  checkReviewAgainstBinding,
+  intentOf,
+  checkSignRequest,
   deviceIdOf,
   isAllowListedEnvName,
   isApprovalId,
@@ -44,9 +58,12 @@ import {
   isRefusedEnvName,
   isUserCode,
   parseStrictJson,
+  readSignRequest,
   requestDigestHex,
   serverKeyIdOf,
+  signRequestDigestHex,
   validateBinding,
+  validateReviewMember,
 } from "../../src/index";
 
 const contractRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -60,11 +77,16 @@ function vector(name: string): any {
   return v;
 }
 
-const WIRE_FILES = ["approvals-cancel", "approvals-get", "approvals", "enrol-status", "enrol", "errors", "hello", "release"];
+const WIRE_FILES = ["approvals-cancel", "approvals-get", "approvals-sign", "approvals-v3", "approvals", "enrol-status", "enrol", "errors", "hello", "release", "sign"];
+const SIGN_TARGETS = ["/device/v1/approvals/sign", "/device/v1/sign"];
 const ENDPOINT_FILES = WIRE_FILES.filter((f) => f !== "errors");
 const ORIGIN = "https://approve-test.invalid";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const MAIN: any = vector("request-digest.json").cases.find((c: { name: string }) => c.name === "one provider, collected (main scenario)");
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const V3: any = vector("request-digest.json").cases.find((c: { name: string }) => c.name === "git and script providers, with intent (wire/approvals-v3.json)");
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const SIGN_MAIN: any = vector("sign-request.json").cases.find((c: { name: string }) => c.name === "login, direct");
 
 /** The keyid of a vector request, read from its Signature-Input by the vector's own fixed serialisation. */
 function keyidOf(headers: Record<string, string>): string {
@@ -73,7 +95,7 @@ function keyidOf(headers: Record<string, string>): string {
   return m[1]!;
 }
 
-/** §14.1: a JSON integer ≥ 1 in a 200 body (the client uses min(value, 60); `session_locked` may say 300). */
+/** §14.1: a JSON integer ≥ 1 in a 200 body (the client uses min(value, 60), or min(value, 86400) for an `approvals` create refusal). */
 const isRetrySeconds = (n: unknown) => Number.isInteger(n) && (n as number) >= 1;
 const isTime = (s: unknown) => typeof s === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(s) && !Number.isNaN(Date.parse(s));
 
@@ -83,7 +105,7 @@ const isTime = (s: unknown) => typeof s === "string" && /^\d{4}-\d\d-\d\dT\d\d:\
  * contract's lists, ids and codes by the contract's grammars, seconds as
  * integers from 1 to 60, a server key whose id is its own.
  */
-async function serverMaySend(endpoint: string, httpStatus: number, body: Record<string, unknown>): Promise<boolean> {
+async function serverMaySend(endpoint: string, httpStatus: number, body: Record<string, unknown>, request?: { sign?: { algorithm?: string } }): Promise<boolean> {
   const keys = Object.keys(body).sort().join(",");
   if (httpStatus !== 200) {
     const err = body.error as string;
@@ -96,7 +118,7 @@ async function serverMaySend(endpoint: string, httpStatus: number, body: Record<
   }
   switch (endpoint) {
     case "hello":
-      return keys === "contract,features,minContract" && body.contract === DEVICE_CONTRACT && body.minContract === DEVICE_CONTRACT && Array.isArray(body.features) && body.features.includes(PP_FEATURE);
+      return keys === "contract,features,minContract" && body.contract === DEVICE_CONTRACT && body.minContract === MIN_DEVICE_CONTRACT && Array.isArray(body.features) && body.features.includes(PP_FEATURE);
     case "enrol":
       if (body.status === "pending") return keys === "expiresAt,pollAfterSeconds,status,userCode" && isUserCode(body.userCode as string) && isTime(body.expiresAt) && isRetrySeconds(body.pollAfterSeconds);
       if (body.status === "rate_limited") return keys === "retryAfterSeconds,status" && isRetrySeconds(body.retryAfterSeconds);
@@ -111,6 +133,7 @@ async function serverMaySend(endpoint: string, httpStatus: number, body: Record<
       }
       return false;
     case "approvals":
+    case "approvals/sign":
       if (body.status === "pending") {
         return (
           keys === "action,approvalId,expiresAt,notified,status,tier,url" &&
@@ -125,7 +148,10 @@ async function serverMaySend(endpoint: string, httpStatus: number, body: Record<
       }
       if (body.status === "not_enrolled") return keys === "enrolUrl,status" && typeof body.enrolUrl === "string";
       if (["cooling_down", "rate_limited", "session_locked"].includes(body.status as string)) return keys === "retryAfterSeconds,status" && isRetrySeconds(body.retryAfterSeconds);
-      if (body.status === "refused") return keys === "code,status" && (APPROVALS_REFUSAL_CODES as readonly string[]).includes(body.code as string);
+      if (body.status === "refused") {
+        const codes: readonly string[] = endpoint === "approvals/sign" ? SIGN_APPROVALS_REFUSAL_CODES : APPROVALS_REFUSAL_CODES;
+        return keys === "code,status" && codes.includes(body.code as string);
+      }
       return false;
     case "approvals/get":
     case "approvals/cancel": {
@@ -147,13 +173,60 @@ async function serverMaySend(endpoint: string, httpStatus: number, body: Record<
         return keys === "code,ok" || (keys === "code,ok,retryAfterSeconds" && isRetrySeconds(body.retryAfterSeconds));
       }
       return false;
+    case "sign": {
+      if (body.ok === true) {
+        if (keys !== "ok,signature") return false;
+        // SB24: string algorithm ‖ string signature, the request's algorithm, its length
+        const blob = b64urlDecode(body.signature as string);
+        if (blob === null) return false;
+        const r = new SshReader(blob);
+        const alg = r.name(64);
+        const sig = r.string(4096);
+        const want = alg === "ssh-ed25519" ? 64 : alg === "ssh-mldsa44-ed25519" ? 2484 : -1;
+        return r.done() && alg === request?.sign?.algorithm && sig !== null && sig.length === want;
+      }
+      if (body.ok === false) {
+        if (!(DEVICE_SIGN_CODES as readonly string[]).includes(body.code as string)) return false;
+        return keys === "code,ok" || (keys === "code,ok,retryAfterSeconds" && isRetrySeconds(body.retryAfterSeconds));
+      }
+      return false;
+    }
     default:
       throw new Error(`unknown endpoint ${endpoint}`);
   }
 }
 
+/**
+ * The server's verdict on an `approvals` body (§13.5, revision 3; plan SR-D3, SR-D8): `review` and
+ * `binding.intent` both present or both absent; validate the binding; deviceId == keyid; recompute
+ * requestDigest; then read the review member and check it against the binding.
+ */
+async function approvalsVerdict(body: { binding: unknown; requestDigest: string; review?: unknown }, keyid: string): Promise<string> {
+  const r = validateBinding(body.binding);
+  if (!r.ok) return r.code;
+  if (r.binding.deviceId !== keyid) return "invalid_request";
+  if ((intentOf(r.binding) !== undefined) !== Object.hasOwn(body, "review")) return "invalid_request";
+  if ((await requestDigestHex(r.binding)) !== body.requestDigest) return "digest_mismatch";
+  if (Object.hasOwn(body, "review")) {
+    const m = validateReviewMember(body.review);
+    if (!m.ok) return m.code;
+    const c = await checkReviewAgainstBinding(m.member, r.binding);
+    if (!c.ok) return c.code;
+  }
+  return "accepted";
+}
+
+/** The server's verdict on an `approvals/sign` body (§13.10): read, recompute with the keyid, check. */
+async function signApprovalVerdict(body: { sign: unknown; requestDigest: string }, keyid: string): Promise<string> {
+  const r = readSignRequest(body.sign);
+  if (!r.ok) return r.code;
+  if ((await signRequestDigestHex(keyid, r.sign)) !== body.requestDigest) return "digest_mismatch";
+  const c = await checkSignRequest(r.sign);
+  return c.ok ? "accepted" : c.code;
+}
+
 describe("DeviceApi requests (PROTOCOL.md §13)", () => {
-  it("the wire vector directory holds exactly the eight files this suite consumes", () => {
+  it("the wire vector directory holds exactly the eleven files this suite consumes", () => {
     expect(readdirSync(join(TESTDATA, "wire")).sort()).toEqual(WIRE_FILES.map((f) => `${f}.json`).sort());
   });
 
@@ -171,10 +244,16 @@ describe("DeviceApi requests (PROTOCOL.md §13)", () => {
         expect(request.method, label).toBe("POST");
         expect(request.url, label).toBe(ORIGIN + target);
         expect(request.url.includes("?"), label).toBe(false);
-        expect(Buffer.byteLength(request.bodyText, "utf8"), label).toBeLessThanOrEqual(REQUEST_MAX);
+        const cap = SIGN_TARGETS.includes(target) ? SIGN_REQUEST_MAX : target === "/device/v1/approvals" ? APPROVALS_REQUEST_MAX : REQUEST_MAX;
+        expect(Buffer.byteLength(request.bodyText, "utf8"), label).toBeLessThanOrEqual(cap);
         const parsed = parseStrictJson(request.bodyText);
         expect(parsed, label).toEqual({ ok: true, value: request.body });
-        expect(Object.keys(request.body).sort(), label).toEqual([...DEVICE_REQUEST_MEMBERS[target as keyof typeof DEVICE_REQUEST_MEMBERS]].sort());
+        // every required member, and optional ones only from DEVICE_OPTIONAL_MEMBERS
+        const required: readonly string[] = DEVICE_REQUEST_MEMBERS[target as keyof typeof DEVICE_REQUEST_MEMBERS];
+        const optional: readonly string[] = DEVICE_OPTIONAL_MEMBERS[target as keyof typeof DEVICE_OPTIONAL_MEMBERS];
+        for (const k of required) expect(Object.hasOwn(request.body, k), `${label}: ${k}`).toBe(true);
+        for (const k of Object.keys(request.body)) expect(required.includes(k) || optional.includes(k), `${label}: ${k}`).toBe(true);
+        if (file === "approvals-v3" && server === undefined) expect(Object.keys(request.body), label).toEqual(["binding", "requestDigest", "review"]);
         const body = request.body;
         const signed = v.endpoint !== "hello";
         expect("signature-input" in request.headers, label).toBe(signed);
@@ -201,16 +280,25 @@ describe("DeviceApi requests (PROTOCOL.md §13)", () => {
           }
           case "approvals": {
             // §13.5: validate (invalid_request or, for a code-loading passEnv, policy), deviceId == keyid, recompute
-            const r = validateBinding(body.binding);
-            let verdict: string;
-            if (!r.ok) verdict = r.code;
-            else if (r.binding.deviceId !== keyid) verdict = "invalid_request";
-            else if ((await requestDigestHex(r.binding)) !== body.requestDigest) verdict = "digest_mismatch";
-            else verdict = "accepted";
+            const verdict = await approvalsVerdict(body, keyid);
             if (server === undefined) {
+              const want = file === "approvals-v3" ? V3 : MAIN;
               expect(verdict, label).toBe("accepted");
-              expect(body.binding, label).toEqual(MAIN.binding);
-              expect(body.requestDigest, label).toBe(MAIN.requestDigest);
+              expect(body.binding, label).toEqual(want.binding);
+              expect(body.requestDigest, label).toBe(want.requestDigest);
+              if (file === "approvals-v3") {
+                // the exact text, member order included, and the action of the same binding without intent
+                expect(JSON.stringify(body), label).toBe(request.bodyText);
+                const { intent: _, ...plain } = body.binding;
+                const withIntent = validateBinding(body.binding);
+                const without = validateBinding(plain);
+                if (!withIntent.ok || !without.ok) throw new Error(label);
+                const a = await buildDeviceDisplay(withIntent.binding, { name: "build-box", assurance: "software" });
+                const p = await buildDeviceDisplay(without.binding, { name: "build-box", assurance: "software" });
+                expect(a, label).toEqual(p);
+                const pending = v.responses.find((x: { name: string }) => x.name === "pending");
+                expect(a.ok && a.action, label).toBe(pending.body.action);
+              }
             } else {
               expect(server, label).toEqual({ httpStatus: 200, body: { status: "refused", code: verdict } });
             }
@@ -241,6 +329,35 @@ describe("DeviceApi requests (PROTOCOL.md §13)", () => {
             }
             break;
           }
+          case "approvals/sign": {
+            const verdict = await signApprovalVerdict(body, keyid);
+            if (server === undefined) {
+              expect(verdict, label).toBe("accepted");
+              expect(body, label).toEqual({ sign: SIGN_MAIN.sign, requestDigest: SIGN_MAIN.requestDigest });
+              // the pending action is the contract's own sign action for the vector device
+              const r = readSignRequest(body.sign);
+              const c = r.ok ? await checkSignRequest(r.sign) : null;
+              if (!c?.ok) throw new Error(label);
+              const pending = v.responses.find((x: { name: string }) => x.name === "pending");
+              expect((await buildSignDisplay(c.facts, { name: "build-box", assurance: "software" })).action, label).toBe(pending.body.action);
+            } else {
+              expect(server, label).toEqual({ httpStatus: 200, body: { status: "refused", code: verdict } });
+            }
+            break;
+          }
+          case "sign": {
+            expect(isApprovalId(body.approvalId), label).toBe(true);
+            expect(body.requestDigest, label).toMatch(/^[0-9a-f]{64}$/);
+            const r = readSignRequest(body.sign);
+            expect(r.ok, label).toBe(true);
+            if (server === undefined) {
+              expect(body.sign, label).toEqual(SIGN_MAIN.sign);
+              if (r.ok) expect(await signRequestDigestHex(keyid, r.sign), label).toBe(body.requestDigest);
+            } else {
+              expect((DEVICE_SIGN_CODES as readonly string[]).includes(server.body.code), label).toBe(true);
+            }
+            break;
+          }
           default:
             throw new Error(`unknown endpoint ${v.endpoint}`);
         }
@@ -248,10 +365,10 @@ describe("DeviceApi requests (PROTOCOL.md §13)", () => {
       }
     }
     expect(ran).toBe(expectedCount);
-    expect(ran).toBe(18);
+    expect(ran).toBe(18 + 7 + 5 + 6);
   });
 
-  it("the seven targets, the refused targets and the duplicate-member body of errors.json agree with the contract", () => {
+  it("the nine targets, the refused targets and the duplicate-member body of errors.json agree with the contract", () => {
     const v = vector("wire/errors.json");
     expect([...DEVICE_TARGETS]).toEqual([
       "/device/v1/hello",
@@ -261,6 +378,8 @@ describe("DeviceApi requests (PROTOCOL.md §13)", () => {
       "/device/v1/approvals/get",
       "/device/v1/approvals/cancel",
       "/device/v1/release",
+      "/device/v1/approvals/sign",
+      "/device/v1/sign",
     ]);
     expect(Object.isFrozen(DEVICE_TARGETS)).toBe(true);
     let targets = 0;
@@ -270,7 +389,7 @@ describe("DeviceApi requests (PROTOCOL.md §13)", () => {
       targets++;
     }
     expect(targets).toBe(v.targets.length);
-    expect(targets).toBe(11);
+    expect(targets).toBe(13);
     expect(v.targets.filter((t: { accepted: boolean }) => t.accepted).map((t: { target: string }) => t.target)).toEqual([...DEVICE_TARGETS]);
     let bodies = 0;
     for (const b of v.bodies) {
@@ -296,28 +415,38 @@ describe("DeviceApi requests (PROTOCOL.md §13)", () => {
       expectedCount += v.responses.length;
       for (const r of v.responses) {
         const label = `${file}: ${r.name}`;
-        const isHostile = r.client?.exit === 71;
+        // exit 71: hostile; exit 69: a server older than this contract (hello contract 2), which this server never sends
+        const isHostile = r.client?.exit === 71 || r.client?.exit === 69;
         const endpoint = file === "errors" ? "errors" : v.endpoint;
-        expect(await serverMaySend(endpoint, r.httpStatus, r.body), label).toBe(!isHostile);
+        expect(await serverMaySend(endpoint, r.httpStatus, r.body, v.request?.body), label).toBe(!isHostile);
         if (isHostile) hostile++;
         ran++;
       }
     }
     expect(ran).toBe(expectedCount);
-    expect([ran, hostile]).toEqual([64, 16]);
+    expect([ran, hostile]).toEqual([64 + 12 + 13 + 2, 16 + 2 + 2 + 1]);
   });
 });
 
 describe("DeviceApi constants (PROTOCOL.md §3, §12, §13; plan D9)", () => {
   it("the protocol constants are the documented values", () => {
-    expect(DEVICE_CONTRACT).toBe(1);
+    expect(DEVICE_CONTRACT).toBe(3);
+    expect(MIN_DEVICE_CONTRACT).toBe(1);
     expect(PP_FEATURE).toBe("pp-v1");
+    expect(APPROVALS_REQUEST_MAX).toBe(1_835_008);
+    expect(APPROVALS_REQUEST_MAX).toBe(SIGN_REQUEST_MAX);
     expect(REQUEST_MAX).toBe(65536);
     expect(WAIT_MS_MAX).toBe(25000);
     expect(PP_DEPLOYMENT).toBe("pp-device");
     expect(PP_PROVIDER).toBe("pp");
     expect(PP_CAPABILITY).toBe("pp:run");
     expect(PP_TARGET_KIND).toBe("device");
+    expect(SIGN_REQUEST_MAX).toBe(1_835_008);
+    expect(PP_SIGN_CAPABILITY).toBe("pp:ssh-sign");
+    expect(SSH_SIGN_TARGET_KIND).toBe("ssh-sign");
+    expect([...SIGN_APPROVALS_REFUSAL_CODES]).toEqual(["invalid_request", "policy", "digest_mismatch", "bad_data", "algorithm_not_allowed"]);
+    expect([...DEVICE_SIGN_CODES]).toEqual([...DEVICE_RELEASE_CODES, "algorithm_not_allowed", "key_mismatch", "bad_data", "not_signing_key"]);
+    expect(Object.isFrozen(SIGN_APPROVALS_REFUSAL_CODES) && Object.isFrozen(DEVICE_SIGN_CODES)).toBe(true);
     expect(DEVICE_HTTP_ERRORS).toEqual({
       invalid_request: 400,
       unauthorized: 401,
@@ -333,11 +462,26 @@ describe("DeviceApi constants (PROTOCOL.md §3, §12, §13; plan D9)", () => {
     expect([...APPROVALS_REFUSAL_CODES]).toEqual(["invalid_request", "policy", "digest_mismatch"]);
     expect([...DEVICE_RELEASE_CODES]).toEqual(["no_grant", "not_found", "entry_inactive", "too_short", "unavailable", "policy"]);
     expect([...DEVICE_APPROVAL_STATES]).toEqual(["pending", "approved", "denied", "expired", "failed", "cancelled"]);
-    for (const c of [DEVICE_HTTP_ERRORS, UNAUTHORIZED_REASONS, ENROL_REFUSAL_CODES, APPROVALS_REFUSAL_CODES, DEVICE_RELEASE_CODES, DEVICE_APPROVAL_STATES, DEVICE_REQUEST_MEMBERS]) {
+    for (const c of [DEVICE_HTTP_ERRORS, UNAUTHORIZED_REASONS, ENROL_REFUSAL_CODES, APPROVALS_REFUSAL_CODES, DEVICE_RELEASE_CODES, DEVICE_APPROVAL_STATES, DEVICE_REQUEST_MEMBERS, DEVICE_OPTIONAL_MEMBERS]) {
       expect(Object.isFrozen(c)).toBe(true);
     }
     for (const members of Object.values(DEVICE_REQUEST_MEMBERS)) expect(Object.isFrozen(members)).toBe(true);
+    for (const members of Object.values(DEVICE_OPTIONAL_MEMBERS)) expect(Object.isFrozen(members)).toBe(true);
     expect(Object.keys(DEVICE_REQUEST_MEMBERS)).toEqual([...DEVICE_TARGETS]);
+    expect(Object.keys(DEVICE_OPTIONAL_MEMBERS)).toEqual([...DEVICE_TARGETS]);
+    // revision 3 (SR-D3): review is the only optional member, on approvals only
+    for (const t of DEVICE_TARGETS) expect([...DEVICE_OPTIONAL_MEMBERS[t]], t).toEqual(t === "/device/v1/approvals" ? ["review"] : []);
+  });
+
+  it("DEVICE_TARGETS lists the nine targets; DEVICE_REQUEST_MEMBERS of the two sign targets", () => {
+    expect(DEVICE_TARGETS.length).toBe(9);
+    expect(DEVICE_TARGETS.slice(-2)).toEqual(SIGN_TARGETS);
+    expect([...DEVICE_REQUEST_MEMBERS["/device/v1/approvals/sign"]]).toEqual(["sign", "requestDigest"]);
+    expect([...DEVICE_REQUEST_MEMBERS["/device/v1/sign"]]).toEqual(["approvalId", "requestDigest", "sign"]);
+    for (const t of SIGN_TARGETS) expect(isDeviceTarget(t), t).toBe(true);
+    for (const t of ["/device/v1/sign/", "/device/v1/approvals/sign/", "/device/v1/Sign"]) expect(isDeviceTarget(t), t).toBe(false);
+    // the cap leaves room for the largest legal body (SB8): message, data and 8 binds at their caps
+    expect(SIGN_REQUEST_MAX).toBeGreaterThan(1_398_102 + 87_382 + 8 * (5462 + 171 + 5462));
   });
 
   it("isApprovalId and isUserCode agree with their pattern text", () => {
@@ -402,5 +546,38 @@ describe("refused child-environment names (PROTOCOL.md §14.1)", () => {
     expect(isEnvName("_" + "A".repeat(127))).toBe(true);
     expect(isEnvName("_" + "A".repeat(128))).toBe(false);
     for (const n of ["", "1A", "A-B", "A B", "É"]) expect(isEnvName(n), n).toBe(false);
+  });
+});
+
+describe("protocol revision 2: --no-masking (PROTOCOL.md §6.1, §13.2; plan NM1, NM12)", () => {
+  it("DEVICE_CONTRACT is 3, MIN_DEVICE_CONTRACT is 1, matching wire/hello.json", () => {
+    expect(DEVICE_CONTRACT).toBe(3);
+    expect(MIN_DEVICE_CONTRACT).toBe(1);
+    const ok = vector("wire/hello.json").responses.find((r: { name: string }) => r.name === "ok");
+    expect(ok.body.contract).toBe(DEVICE_CONTRACT);
+    expect(ok.body.minContract).toBe(MIN_DEVICE_CONTRACT);
+    // pp's enrol check (minContract <= 1 <= contract) still accepts this server
+    expect(MIN_DEVICE_CONTRACT <= 1 && 1 <= DEVICE_CONTRACT).toBe(true);
+    // SR-D4, SR-D31: a contract 2 server makes pp run exit 69
+    const old = vector("wire/hello.json").responses.find((r: { client?: { exit?: number } }) => r.client?.exit === 69);
+    expect(old.body.contract).toBe(2);
+    expect(old.body.contract < DEVICE_CONTRACT).toBe(true);
+  });
+
+  it("the unmasked wire text of request-digest.json parses with validateBinding to its case's digest", async () => {
+    const cases = vector("request-digest.json").cases.filter((c: { wire?: string; binding: object }) => c.wire !== undefined && Object.hasOwn(c.binding, "masking"));
+    expect(cases.length).toBe(3);
+    for (const c of cases) {
+      const parsed = parseStrictJson(c.wire);
+      if (!parsed.ok) throw new Error(`${c.name}: not strict JSON`);
+      expect(parsed.value, c.name).toEqual(c.binding);
+      expect(Object.keys(parsed.value as object).at(-1), c.name).toBe("masking");
+      const r = validateBinding(parsed.value);
+      if (!r.ok) throw new Error(`${c.name}: refused ${r.code}`);
+      expect(r.binding.masking, c.name).toBe("off");
+      expect(await requestDigestHex(r.binding), c.name).toBe(c.requestDigest);
+      // the stored form (JSON.stringify of the validated binding) is the wire text
+      expect(JSON.stringify(r.binding), c.name).toBe(c.wire);
+    }
   });
 });

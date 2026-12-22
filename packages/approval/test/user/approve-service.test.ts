@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 /** The site-passkey decision service (§5.4, §5.8; decisions 30, 31, 37, 38; C9, Y1, Y2). */
-import type { ApprovalRecord, Decision } from "@papers-please/contract";
+import { SITE_TARGET_KIND, type ApprovalRecord, type Decision, type SiteReleaseEntry } from "@papers-please/contract";
 import { describe, expect, it, vi } from "vitest";
 import { decisionChannelBattery, type DecisionSource } from "../../src/decision/battery";
 import { SitePasskeyChannel } from "../../src/decision/site-passkey";
@@ -11,6 +11,8 @@ import {
   beginApproval,
   passkeyDecision,
   sessionDecision,
+  timedOfferOf,
+  type OfferRecord,
 } from "../../src/user/approve-service";
 import { SUSPENDED_PAYLOAD_TITLE } from "../../src/push/webpush";
 import { get as getCredential, list as listCredentials } from "../../src/user/credentials";
@@ -890,7 +892,7 @@ describe("approve-service: timed standing approvals (Card F1)", () => {
 function copyRow(s: UserState, n: number, tag: string): void {
   for (let i = 0; i < n; i++) {
     s.storage.sql.exec(
-      "INSERT INTO standing SELECT ? || substr(standingId, 4), kind, callerKind, deviceId, deployment, label, spec, specDigest, createdAt, notAfter, fromApprovalId, credentialRef, policyVersion, uses, lastUsedAt, revokedAt, revokedBy, expiredAt FROM standing LIMIT 1",
+      "INSERT INTO standing SELECT ? || substr(standingId, 4), kind, callerKind, deviceId, deployment, label, spec, specDigest, createdAt, notAfter, fromApprovalId, credentialRef, policyVersion, uses, lastUsedAt, revokedAt, revokedBy, expiredAt, matcherKind, allowUnusedSecrets FROM standing LIMIT 1",
       tag + String(i).padStart(2, "0"),
     );
   }
@@ -901,6 +903,121 @@ async function oneRow(s: UserState, auth: SoftAuthenticator): Promise<void> {
   const b = await beganStanding(s, id, { standingLife: "60" });
   expect(await approveStanding(s, id, b.nonce, await auth.assert({ challenge: b.options.challenge, origin: ORIGIN, uv: true }))).toMatchObject({ ok: true });
 }
+
+describe("approve-service: timed standing approvals for a site release set (#72 SR7)", () => {
+  const SITE = "example.com";
+  const ENTRIES: SiteReleaseEntry[] = [
+    { host: "example.com", ref: "ppdevitem00000000000000001" },
+    { host: "login.example.com", ref: "ppdevitem00000000000000002", version: "3" },
+  ];
+  const setOffer = { callerKind: "provider" as const, assurance: null, entryRefs: ENTRIES.map((e) => e.ref), releaseRef: null, releaseSet: true, gitCollected: false, fieldsFit: true };
+  const plainOffer = { ...setOffer, entryRefs: [], releaseSet: false };
+  const rec = (targetKind: unknown): OfferRecord => ({
+    state: "pending",
+    tier: 2,
+    minTier: 2,
+    deployment: "codemode",
+    capability: "browser.login",
+    category: null,
+    targetKind,
+  }) as OfferRecord;
+
+  /** A pending set approval (as create-service.test's setInput); the approval id. */
+  async function setPending(s: UserState, entries: SiteReleaseEntry[] = ENTRIES, o: Parameters<typeof makeInput>[0] = {}, standing?: unknown): Promise<{ status: string; approvalId: string }> {
+    const base = await makeInput({ targetValue: `t-${Math.random()}`, ...o });
+    const input = { ...base, request: { ...base.request, target: { kind: SITE_TARGET_KIND, value: SITE }, display: { headline: `Sign in to ${SITE}`, facts: {}, items: entries.map((e) => e.host) }, releases: entries } };
+    return (await createApproval(s, { ...input, ...(standing !== undefined ? { standing } : {}) } as never, deps())) as { status: string; approvalId: string };
+  }
+
+  it("timedOfferOf offers a set approval: releaseSet true, anyBody false", () => {
+    const offered = timedOfferOf(ON, rec(SITE_TARGET_KIND), setOffer);
+    expect(offered).toMatchObject({ callerKind: "provider", releaseSet: true, anyBody: false, gitCollected: false });
+    // the control: a plain provider approval without a release still matches any body, and is not a set
+    expect(timedOfferOf(ON, rec("host"), plainOffer)).toMatchObject({ releaseSet: false, anyBody: true });
+    expect(timedOfferOf(ON, rec("host"), { ...plainOffer, releaseRef: "ppdevitem00000000000000001" })).toMatchObject({ releaseSet: false, anyBody: false });
+  });
+
+  it("not offered: a site record whose offer has releaseSet false; a non-string target kind; a set with one ref in neverEntries; fieldsFit false", () => {
+    // a site record without a stored set (the legacy plain site row), with or without a release ref
+    expect(timedOfferOf(ON, rec(SITE_TARGET_KIND), plainOffer)).toBeNull();
+    expect(timedOfferOf(ON, rec(SITE_TARGET_KIND), { ...plainOffer, releaseRef: "ppdevitem00000000000000001" })).toBeNull();
+    for (const releaseSet of [undefined, "true", 1]) expect(timedOfferOf(ON, rec(SITE_TARGET_KIND), { ...setOffer, releaseSet } as never), String(releaseSet)).toBeNull();
+    // a non-string target kind, or none
+    const { targetKind: _k, ...noKind } = rec("host");
+    expect(timedOfferOf(ON, noKind as OfferRecord, setOffer)).toBeNull();
+    for (const targetKind of [undefined, null, 0, {}]) expect(timedOfferOf(ON, rec(targetKind), setOffer), String(targetKind)).toBeNull();
+    // one ref of the set listed in neverEntries (SR4): never offered
+    expect(timedOfferOf(policyWith({ neverEntries: [ENTRIES[1]!.ref] }), rec(SITE_TARGET_KIND), setOffer)).toBeNull();
+    expect(timedOfferOf(policyWith({ neverEntries: ["ppdevitem00000000000000077"] }), rec(SITE_TARGET_KIND), setOffer)).not.toBeNull();
+    // a field over its cap
+    expect(timedOfferOf(ON, rec(SITE_TARGET_KIND), { ...setOffer, fieldsFit: false })).toBeNull();
+    // a set offer on a record of another target kind disagrees with itself: not offered (fail closed)
+    expect(timedOfferOf(ON, rec("host"), setOffer)).toBeNull();
+    // a set offer that claims a device caller
+    expect(timedOfferOf(ON, rec(SITE_TARGET_KIND), { ...setOffer, callerKind: "device" })).toBeNull();
+  });
+
+  it("approving with a timed choice creates a spec whose matcher has targetKind site, targetValue eq the site and releases from siteEntries, all eq, versions pinned as stored, no release", async () => {
+    await inUserDo(
+      async (s) => {
+        const auth = await enrolled(s);
+        const { approvalId: id } = await setPending(s);
+        const b = await beganStanding(s, id, { standingLife: "15" });
+        expect(await approveStanding(s, id, b.nonce, await auth.assert({ challenge: b.options.challenge, origin: ORIGIN, uv: true }))).toMatchObject({ ok: true, state: "approved" });
+        const a = getForOwner(s, id)!;
+        const rows = listStanding(s, ceilingsOf(ON));
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.spec).toStrictEqual({
+          kind: "timed",
+          life: { minutes: 15 },
+          limits: { notify: "history", usesPerHour: 30 },
+          matcher: {
+            callerKind: "provider",
+            deployment: a.deployment,
+            principal: a.principal,
+            capability: { eq: a.capability },
+            category: "destructive",
+            targetKind: SITE_TARGET_KIND,
+            targetValue: { eq: SITE },
+            releases: [
+              { host: "example.com", ref: { eq: "ppdevitem00000000000000001" } },
+              { host: "login.example.com", ref: { eq: "ppdevitem00000000000000002" }, version: "3" },
+            ],
+          },
+        });
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("the created row then decides the same set and not a changed one", async () => {
+    await inUserDo(
+      async (s) => {
+        const auth = await enrolled(s);
+        const { approvalId: id } = await setPending(s);
+        const b = await beganStanding(s, id, { standingLife: "60" });
+        expect(await approveStanding(s, id, b.nonce, await auth.assert({ challenge: b.options.challenge, origin: ORIGIN, uv: true }))).toMatchObject({ ok: true });
+        const standingId = listStanding(s, ceilingsOf(ON))[0]!.standingId;
+        const standing = { policy: ON.standing, alwaysAsk: false };
+        // the same set again: decided by the row, one use
+        const same = await setPending(s, ENTRIES, { sessionRef: "1111111111111111" }, standing);
+        expect(getForOwner(s, same.approvalId)).toMatchObject({ state: "approved", decidedBy: { subject: standingId } });
+        // a changed set (another version, another ref, a host more): asks the person
+        const changed: SiteReleaseEntry[][] = [
+          [ENTRIES[0]!, { ...ENTRIES[1]!, version: "4" }],
+          [ENTRIES[0]!, { ...ENTRIES[1]!, ref: "ppdevitem00000000000000009" }],
+          [...ENTRIES, { host: "www.example.com", ref: "ppdevitem00000000000000003" }],
+        ];
+        for (const [i, entries] of changed.entries()) {
+          const r = await setPending(s, entries, { sessionRef: `${i + 2}`.repeat(16) }, standing);
+          expect(getForOwner(s, r.approvalId), JSON.stringify(entries)).toMatchObject({ state: "pending", decidedBy: null });
+        }
+        expect(listStanding(s, ceilingsOf(ON))[0]!.uses).toBe(1);
+      },
+      { clock: clock() },
+    );
+  });
+});
 
 describe("approve-service: timed standing approvals, fix round 1", () => {
   it("at the live-row cap, approve is refused and the approval stays pending", async () => {
@@ -977,6 +1094,83 @@ describe("approve-service: timed standing approvals, fix round 1", () => {
       },
       { clock: clock() },
     );
+  });
+
+  it("a timed standing approval created from an unmasked request has masking off in its matcher, and one from a masked request has no masking key (#77 NM9)", async () => {
+    await inUserDo(
+      async (s) => {
+        const auth = await enrolled(s);
+        const made = async (o: { masking?: "off" }) => {
+          const d = await devicePendingIn(s, o);
+          const b = await beganStanding(s, d.approvalId, { standingLife: "60" });
+          // the rebuilt-and-compared spec at approve still matches what begin staged
+          expect(await approveStanding(s, d.approvalId, b.nonce, await auth.assert({ challenge: b.options.challenge, origin: ORIGIN, uv: true }))).toMatchObject({ ok: true, state: "approved" });
+          const row = listStanding(s, ceilingsOf(ON)).find((r) => r.fromApprovalId === d.approvalId)!;
+          expect(row.specDigest).toBe(b.digest);
+          return row.spec as { matcher: Record<string, unknown> };
+        };
+        const off = await made({ masking: "off" });
+        expect(off.matcher.masking).toBe("off");
+        const on = await made({});
+        expect(Object.hasOwn(on.matcher, "masking")).toBe(false);
+        // the two differ only in masking
+        const { masking: _m, ...rest } = off.matcher;
+        expect(Object.keys(rest).sort()).toEqual(Object.keys(on.matcher).sort());
+      },
+      { clock: clock() },
+    );
+  });
+
+  for (const bad of ["on", null, true, false, "", "OFF", 0]) {
+    it(`a stored binding with masking ${JSON.stringify(bad)} makes timedMatcherOf throw invalid_request: begin refuses, nothing staged (#77 NM9)`, async () => {
+      await inUserDo(
+        async (s) => {
+          await enrolled(s);
+          const d = await devicePendingIn(s);
+          const row = s.storage.sql.exec<{ binding: string }>("SELECT binding FROM device_binding WHERE approvalId = ?", d.approvalId).one();
+          s.storage.sql.exec("UPDATE device_binding SET binding = ? WHERE approvalId = ?", JSON.stringify({ ...(JSON.parse(row.binding) as object), masking: bad }), d.approvalId);
+          expect(await beginStanding(s, d.approvalId, { standingLife: "60" })).toEqual({ ok: false, reason: "standing", detail: "invalid" });
+          expect(stagedRows(s)).toHaveLength(0);
+        },
+        { clock: clock() },
+      );
+    });
+  }
+
+  it("a stored binding and a masking column that disagree make timedMatcherOf throw: begin refuses, nothing staged (#77 NM9, review S4)", async () => {
+    for (const [binding, column] of [[undefined, "off"], ["off", null]] as const) {
+      await inUserDo(
+        async (s) => {
+          await enrolled(s);
+          const d = await devicePendingIn(s, binding === undefined ? {} : { masking: binding });
+          s.storage.sql.exec("UPDATE approval SET masking = ? WHERE approvalId = ?", column, d.approvalId);
+          expect(await beginStanding(s, d.approvalId, { standingLife: "60" }), `${binding} vs ${column}`).toEqual({ ok: false, reason: "standing", detail: "invalid" });
+          expect(stagedRows(s)).toHaveLength(0);
+        },
+        { clock: clock() },
+      );
+    }
+  });
+
+  it("an unmasked request's stored binding turned masked (or masking changed) between begin and approve aborts the decision (#77 NM9)", async () => {
+    for (const change of [(b: Record<string, unknown>) => void delete b.masking, (b: Record<string, unknown>) => void (b.masking = "on")]) {
+      await inUserDo(
+        async (s) => {
+          const auth = await enrolled(s);
+          const d = await devicePendingIn(s, { masking: "off" });
+          const b = await beganStanding(s, d.approvalId, { standingLife: "60" });
+          const resp = await auth.assert({ challenge: b.options.challenge, origin: ORIGIN, uv: true });
+          const row = s.storage.sql.exec<{ binding: string }>("SELECT binding FROM device_binding WHERE approvalId = ?", d.approvalId).one();
+          const bind = JSON.parse(row.binding) as Record<string, unknown>;
+          change(bind);
+          s.storage.sql.exec("UPDATE device_binding SET binding = ? WHERE approvalId = ?", JSON.stringify(bind), d.approvalId);
+          expect(await approveStanding(s, d.approvalId, b.nonce, resp)).toEqual({ ok: false, reason: "refused", detail: "side_effects" });
+          expect(getForOwner(s, d.approvalId)!.state).toBe("pending");
+          expect(standingRows(s)).toHaveLength(0);
+        },
+        { clock: clock() },
+      );
+    }
   });
 
   it("a stored binding changed between begin and approve aborts the decision", async () => {
@@ -1205,6 +1399,215 @@ describe("approve-service: timed standing approvals need a stored subscription (
         const r = await approveStanding(s, id, b.nonce, await auth.assert({ challenge: b.options.challenge, origin: ORIGIN, uv: true }), policyWith({ minNotify: "digest" }));
         expect(r).toMatchObject({ ok: false, reason: "refused" });
         expect(getForOwner(s, id)!.state).toBe("pending");
+        expect(standingRows(s)).toHaveLength(0);
+      },
+      { clock: clock() },
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Signing requests (plan P10; SB17, SB17a, SB18, SB19, SB20)
+
+describe("approve-service: timed standing approvals for signing (plan P10)", async () => {
+  const { signPending, signPolicy, TAG } = await import("../support/sign-pending");
+  const { signCeilingsOf } = await import("../../src/user/sign-service");
+  const { standingOffer } = await import("../../src/user/standing");
+
+  const SIGN_ON = signPolicy({ usesPerHour: 100 }, { usesPerHour: 30 });
+  const SIGN_CEIL = signCeilingsOf(SIGN_ON)!;
+  const REPO = { root: "/home/u/repo", origin: "git@example.invalid:o/r.git" };
+  const signOffer = { callerKind: "sign" as const, assurance: "enclave-app-bound", entryRefs: ["ssh-key-ref"], releaseRef: null, releaseSet: false, gitCollected: false, fieldsFit: true, signMatchable: true, signAlgorithm: "ssh-ed25519", signForwarded: false };
+  const signRec: OfferRecord = { state: "pending", tier: 2, minTier: 2, deployment: "pp-device", capability: "pp:ssh-sign", category: null, targetKind: "ssh-sign" } as OfferRecord;
+
+  it("timedOfferOf offers a matchable signing request with the sign ceilings (sign.usesPerHour), never the standing ones", () => {
+    const o = timedOfferOf(SIGN_ON, signRec, signOffer);
+    expect(o).toMatchObject({ callerKind: "sign", ceilings: { maxDays: SIGN_ON.standing.maxDays, minNotify: "history", usesPerHour: 100 }, gitCollected: false, anyBody: false, releaseSet: false });
+    expect(o!.presets.length).toBeGreaterThan(0);
+  });
+
+  it("timedOfferOf does not offer a signing request that could never match (SB17a, SB18), nor with signing off, below either minimum assurance, or with its entry never auto-approved", () => {
+    expect(timedOfferOf(SIGN_ON, signRec, { ...signOffer, signMatchable: false })).toBeNull();
+    const { signMatchable: _m, ...noFlag } = signOffer;
+    expect(timedOfferOf(SIGN_ON, signRec, noFlag)).toBeNull();
+    expect(timedOfferOf(signPolicy({ enabled: false }), signRec, signOffer)).toBeNull();
+    expect(timedOfferOf(signPolicy({ minAssurance: "enclave-app-bound" }), signRec, { ...signOffer, assurance: "tpm" })).toBeNull();
+    expect(timedOfferOf(signPolicy({}, { minAssurance: "enclave-app-bound" }), signRec, { ...signOffer, assurance: "tpm" })).toBeNull();
+    expect(timedOfferOf(signPolicy({}, { neverEntries: ["ssh-key-ref"] }), signRec, signOffer)).toBeNull();
+    // a sign offer on a record that is not tier 2 or not pending: not offered
+    expect(timedOfferOf(SIGN_ON, { ...signRec, tier: 1 }, signOffer)).toBeNull();
+  });
+
+  it("timedOfferOf offers a signing row only when it could match under the current policy: the request's algorithm in sign.algorithms, a forwarded one only with sign.allowForwarded (review F3, SB20)", () => {
+    // the algorithm dropped from sign.algorithms since the request: no offer; still listed: offered
+    expect(timedOfferOf(signPolicy({ algorithms: ["ssh-mldsa44-ed25519"] }), signRec, signOffer)).toBeNull();
+    expect(timedOfferOf(signPolicy({ algorithms: ["ssh-mldsa44-ed25519"] }), signRec, { ...signOffer, signAlgorithm: "ssh-mldsa44-ed25519" })).not.toBeNull();
+    // no algorithm on the offer: fail closed
+    const { signAlgorithm: _a, ...noAlg } = signOffer;
+    expect(timedOfferOf(SIGN_ON, signRec, noAlg)).toBeNull();
+    // forwarded: only while sign.allowForwarded; a direct request is unaffected by it
+    expect(timedOfferOf(signPolicy({ allowForwarded: false }), signRec, { ...signOffer, signForwarded: true })).toBeNull();
+    expect(timedOfferOf(signPolicy({ allowForwarded: true }), signRec, { ...signOffer, signForwarded: true })).not.toBeNull();
+    expect(timedOfferOf(signPolicy({ allowForwarded: false }), signRec, signOffer)).not.toBeNull();
+  });
+
+  it("standingOffer carries the stored algorithm and forwarding, so the page offers nothing after the policy narrows (review F3)", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const p = await signPending(s, { purpose: "login", opts: { binds: 2 } }, { policy: SIGN_ON });
+        const offer = standingOffer(s, p.approvalId);
+        expect(offer).toMatchObject({ signAlgorithm: "ssh-ed25519", signForwarded: true });
+        const rec = getForOwner(s, p.approvalId)!;
+        expect(timedOfferOf(SIGN_ON, rec, offer)).not.toBeNull();
+        expect(timedOfferOf(signPolicy({ usesPerHour: 100, allowForwarded: false }, { usesPerHour: 30 }), rec, offer)).toBeNull();
+        expect(timedOfferOf(signPolicy({ usesPerHour: 100, algorithms: ["ssh-mldsa44-ed25519"] }, { usesPerHour: 30 }), rec, offer)).toBeNull();
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("approving a login with 24 h creates SB17's timed spec: device, entry, key, user, the one destination, the hop chain", async () => {
+    await inUserDo(
+      async (s) => {
+        const auth = await enrolled(s);
+        const p = await signPending(s, { purpose: "login", opts: { binds: 2 } }, { policy: SIGN_ON });
+        const b = await beganStanding(s, p.approvalId, { standingLife: "1440", standingUsesPerHour: "80" }, SIGN_ON);
+        const r = await approveStanding(s, p.approvalId, b.nonce, await auth.assert({ challenge: b.options.challenge, origin: ORIGIN, uv: true }), SIGN_ON);
+        expect(r).toMatchObject({ ok: true, state: "approved", standingCreated: true });
+        const rows = listStanding(s, ceilingsOf(SIGN_ON), SIGN_CEIL);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.spec).toStrictEqual({
+          kind: "timed",
+          life: { minutes: 1440 },
+          limits: { notify: "history", usesPerHour: 80 },
+          matcher: {
+            callerKind: "sign",
+            deviceId: p.deviceId,
+            entryRef: "ssh-key-ref",
+            keyFingerprint: p.keyFingerprint,
+            purpose: "login",
+            login: { user: "git-user-marker", destinations: [p.hosts[1]!.fingerprint], hops: [p.hosts[0]!.fingerprint] },
+          },
+        });
+        // listed under the sign ceilings: 80 per hour stands (the standing section's 30 would cut it)
+        expect(rows[0]!.effective?.usesPerHour).toBe(80);
+        expect(rows[0]!.policyUnavailable).toBe(false);
+        // without the sign ceilings a signing row is never listed under the standing ones: "policy unavailable"
+        for (const r of [listStanding(s, ceilingsOf(SIGN_ON)), listStanding(s, ceilingsOf(SIGN_ON), null), listStanding(s, ceilingsOf(SIGN_ON), { ...SIGN_CEIL, usesPerHour: 0 })]) {
+          expect(r[0]).toMatchObject({ policyUnavailable: true, effective: null });
+        }
+        expect(standingRows(s)[0]).toMatchObject({ callerKind: "device", matcherKind: "sign", deviceId: p.deviceId });
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("approving a git commit (and a tag) with 24 h creates a repo-scoped spec: namespace git, the repo root and origin", async () => {
+    await inUserDo(
+      async (s) => {
+        const auth = await enrolled(s);
+        for (const message of [undefined, TAG]) {
+          const p = await signPending(s, { purpose: "sshsig", opts: { repo: REPO, ...(message !== undefined ? { message } : {}) } }, { policy: SIGN_ON });
+          const b = await beganStanding(s, p.approvalId, { standingLife: "1440" }, SIGN_ON);
+          expect(await approveStanding(s, p.approvalId, b.nonce, await auth.assert({ challenge: b.options.challenge, origin: ORIGIN, uv: true }), SIGN_ON)).toMatchObject({ ok: true });
+        }
+        const rows = listStanding(s, ceilingsOf(SIGN_ON), SIGN_CEIL);
+        expect(rows).toHaveLength(2);
+        for (const row of rows) {
+          expect((row.spec as { matcher: unknown }).matcher).toMatchObject({ callerKind: "sign", purpose: "sshsig", entryRef: "ssh-key-ref", sshsig: { namespace: "git", repo: REPO } });
+          // no usesPerHour posted for a life above an hour: the row stores the sign ceiling
+          expect((row.spec as { limits: { usesPerHour: number } }).limits.usesPerHour).toBe(100);
+        }
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("a hash-only SSHSIG never matches a signing row (SB28a): with a git row and a login row for the same device, entry and key, it stays pending and no row is used", async () => {
+    await inUserDo(
+      async (s) => {
+        const auth = await enrolled(s);
+        const git = await signPending(s, { purpose: "sshsig", opts: { repo: REPO } }, { policy: SIGN_ON });
+        const deviceId = git.deviceId;
+        const login = await signPending(s, { purpose: "login" }, { policy: SIGN_ON, deviceId });
+        for (const p of [git, login]) {
+          const b = await beganStanding(s, p.approvalId, { standingLife: "1440" }, SIGN_ON);
+          expect(await approveStanding(s, p.approvalId, b.nonce, await auth.assert({ challenge: b.options.challenge, origin: ORIGIN, uv: true }), SIGN_ON)).toMatchObject({ ok: true, standingCreated: true });
+        }
+        expect(listStanding(s, ceilingsOf(SIGN_ON), SIGN_CEIL)).toHaveLength(2);
+        // signPending throws unless the answer is pending: a matched row would auto-approve
+        for (const opts of [{}, { hops: 2 }, { namespace: "file" }]) {
+          const h = await signPending(s, { purpose: "hash", opts }, { policy: SIGN_ON, deviceId });
+          expect(h.keyFingerprint).toBe(git.keyFingerprint);
+          expect(standingOffer(s, h.approvalId)?.signMatchable).toBe(false);
+        }
+        for (const row of listStanding(s, ceilingsOf(SIGN_ON), SIGN_CEIL)) expect(row.uses).toBe(0);
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("not offered (begin refuses not_offered, nothing staged): a plain publickey login, git without a repo, another namespace, a git message that is neither a commit nor a tag", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const shapes = [
+          { purpose: "login" as const, opts: { method: "publickey" as const } },
+          { purpose: "sshsig" as const, opts: {} },
+          { purpose: "sshsig" as const, opts: { namespace: "file" } },
+          { purpose: "sshsig" as const, opts: { repo: REPO, message: new TextEncoder().encode("not a git object\n") } },
+          // SB28a: a hash-only SSHSIG, direct or through a bound forwarded agent, is never standing
+          { purpose: "hash" as const, opts: {} },
+          { purpose: "hash" as const, opts: { hops: 2 } },
+        ];
+        for (const shape of shapes) {
+          const p = await signPending(s, shape, { policy: SIGN_ON });
+          const offer = standingOffer(s, p.approvalId);
+          expect(offer?.signMatchable).toBe(false);
+          expect(timedOfferOf(SIGN_ON, getForOwner(s, p.approvalId)!, offer)).toBeNull();
+          expect(await beginStanding(s, p.approvalId, { standingLife: "60" }, SIGN_ON)).toEqual({ ok: false, reason: "standing", detail: "not_offered" });
+        }
+        expect(stagedRows(s)).toHaveLength(0);
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("the posted rate is checked against sign.usesPerHour: above it is refused, never clamped", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const p = await signPending(s, { purpose: "login" }, { policy: SIGN_ON });
+        expect(await beginStanding(s, p.approvalId, { standingLife: "1440", standingUsesPerHour: "101" }, SIGN_ON)).toEqual({ ok: false, reason: "standing", detail: "invalid" });
+        const low = signPolicy({ usesPerHour: 5 }, { usesPerHour: 30 });
+        expect(await beginStanding(s, p.approvalId, { standingLife: "1440", standingUsesPerHour: "20" }, low)).toEqual({ ok: false, reason: "standing", detail: "invalid" });
+        expect(stagedRows(s)).toHaveLength(0);
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("the git-clean box is never accepted for a signing request", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const p = await signPending(s, { purpose: "sshsig", opts: { repo: REPO } }, { policy: SIGN_ON });
+        expect(await beginStanding(s, p.approvalId, { standingLife: "60", standingGitClean: "on" }, SIGN_ON)).toEqual({ ok: false, reason: "standing", detail: "invalid" });
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("signing turned off between begin and approve aborts the decision: pending, no row", async () => {
+    await inUserDo(
+      async (s) => {
+        const auth = await enrolled(s);
+        const p = await signPending(s, { purpose: "login" }, { policy: SIGN_ON });
+        const b = await beganStanding(s, p.approvalId, { standingLife: "60" }, SIGN_ON);
+        const r = await approveStanding(s, p.approvalId, b.nonce, await auth.assert({ challenge: b.options.challenge, origin: ORIGIN, uv: true }), signPolicy({ enabled: false, usesPerHour: 100 }, { usesPerHour: 30 }));
+        expect(r.ok).toBe(false);
+        expect(getForOwner(s, p.approvalId)!.state).toBe("pending");
         expect(standingRows(s)).toHaveLength(0);
       },
       { clock: clock() },

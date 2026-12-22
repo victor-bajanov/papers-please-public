@@ -58,7 +58,8 @@ pub enum Unexpected {
     BadApprovalId,
     /// `action` missing, not a string, or over 160 units.
     BadAction,
-    /// `retryAfterSeconds` missing where required, or not an integer in 1.. (capped at 60).
+    /// `retryAfterSeconds` missing where required, or not an integer in 1.. (capped at 60, or at a
+    /// day on an `approvals` create refusal).
     BadRetryAfter,
     /// `pollAfterSeconds` missing, or not an integer in 1.. (capped at 60).
     BadPollAfter,

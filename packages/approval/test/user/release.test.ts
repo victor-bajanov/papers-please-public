@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 /** Release grants in the user object (§5.10 "What verifyForRelease checks" 1–5; Q29, Q30; V6). */
 import { describe, expect, it, vi } from "vitest";
+import { siteReleaseSetRefOf, type SiteReleaseEntry, type VerifyForReleaseResult } from "@papers-please/contract";
+import { targetKey } from "../../src/display/target";
 import { redeem, revoke, writeGrant, type GrantSpec, type WriteGrantInput } from "../../src/user/grants";
 import { listHistory, OUTBOX_RETRY_MS, outboxRows } from "../../src/user/history";
 import { approverRefOf } from "../../src/user/approver-ref";
@@ -60,8 +62,11 @@ const redeemOnce = (s: UserState) => redeem(s.storage, { ...BASE, requestDigest:
 
 const VERIFIER = "vault-test";
 
+/** The tenant's live-hosts cap the verifier passes (RS-07, RS18); the policy default. */
+const CAP = 5;
+
 function args(grantId: string, over: Partial<VerifyReleaseInput> = {}): VerifyReleaseInput {
-  return { ...BASE, grantId, releaseRef: REL, approverRef: PIN, verifier: VERIFIER, ...over };
+  return { ...BASE, grantId, releaseRef: REL, approverRef: PIN, verifier: VERIFIER, liveHostsCap: CAP, ...over };
 }
 
 const releasedAt = (s: UserState, grantId: string) =>
@@ -864,5 +869,484 @@ describe("redeem and release grants (review R1)", () => {
       expect(redeem(s.storage, { ...BASE, requestDigest: reqDigest, displayDigest: D2 }, s.now())).toMatchObject({ ok: true, grantId: r.grantId });
       expect((await verifyForRelease(s.storage, args(r.grantId, { releaseRef }), s.now(), PIN)).ok).toBe(true);
     });
+  });
+});
+
+describe("the live-hosts cap in the release verify (RS-07; RS13-RS18, RS30)", () => {
+  /** A distinct request digest per grant, so each once grant is redeemed by its own request. */
+  const digestOf = (n: number) => n.toString(16).padStart(64, "0");
+  let seq = 1;
+
+  /** A reusable release grant for `hosts` on BASE's binding (no redeem needed), approved now. */
+  const reusable = (s: UserState, hosts: string[], over: Partial<WriteGrantInput> = {}, reuseSeconds = 3600) =>
+    grant(s, { reuseSeconds }, { requestDigest: digestOf(seq++), release: { releaseRef: REL, windowMs: WINDOW, hosts }, ...over });
+
+  /** A once release grant for `hosts`, redeemed at once. */
+  const redeemedOnce = (s: UserState, hosts: string[], over: Partial<WriteGrantInput> = {}) => {
+    const requestDigest = digestOf(seq++);
+    const g = grant(s, "once", { requestDigest, release: { releaseRef: REL, windowMs: WINDOW, hosts }, ...over });
+    expect(redeem(s.storage, { ...BASE, ...pickBinding(over), requestDigest, displayDigest: D2 }, s.now())).toMatchObject({ ok: true, grantId: g.grantId });
+    return g;
+  };
+  const pickBinding = (o: Partial<WriteGrantInput>) => ({
+    ...(o.deployment !== undefined ? { deployment: o.deployment } : {}),
+    ...(o.principal !== undefined ? { principal: o.principal } : {}),
+    ...(o.sessionRef !== undefined ? { sessionRef: o.sessionRef } : {}),
+    ...(o.capability !== undefined ? { capability: o.capability } : {}),
+    ...(o.targetKey !== undefined ? { targetKey: o.targetKey } : {}),
+  });
+
+  const verify = (s: UserState, grantId: string, over: Partial<VerifyReleaseInput> = {}): Promise<VerifyForReleaseResult> =>
+    verifyForRelease(s.storage, args(grantId, over), s.now(), PIN);
+  const capped = (retryAfterSeconds: number) => ({ ok: false, code: "too_many_live_hosts", retryAfterSeconds });
+  const releasedCount = (s: UserState) =>
+    s.storage.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM history WHERE event = 'grant.verified-for-release'`).one().n;
+  const host = (i: number) => `h${i}.example.com`;
+
+  it("five single releases on five hosts succeed and a sixth host is refused with too_many_live_hosts", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      for (let i = 1; i <= 5; i++) expect((await verify(s, reusable(s, [host(i)]).grantId)).ok, host(i)).toBe(true);
+      const sixth = reusable(s, [host(6)]);
+      const r = await verify(s, sixth.grantId);
+      expect(r).toEqual(capped(3600));
+      // exactly the coded shape: no lease, no expiry
+      expect(Object.keys(r).sort()).toEqual(["code", "ok", "retryAfterSeconds"]);
+    });
+  });
+
+  it("the refused sixth leaves its grant unreleased and writes no history row", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      for (let i = 1; i <= 5; i++) expect((await verify(s, redeemedOnce(s, [host(i)]).grantId)).ok).toBe(true);
+      const sixth = redeemedOnce(s, [host(6)]);
+      expect((await verify(s, sixth.grantId)).ok).toBe(false);
+      expect(releasedAt(s, sixth.grantId)).toBeNull();
+      expect(releasedCount(s)).toBe(5);
+      expect(outboxRows(s.storage.sql).filter((r) => r.entry.event === "grant.verified-for-release")).toHaveLength(5);
+      // the refusal burned nothing: once a slot is free the same once grant releases
+      const first = s.storage.sql.exec<{ grantId: string }>(`SELECT grantId FROM "grant" WHERE releasedAt IS NOT NULL ORDER BY releasedAt LIMIT 1`).one().grantId;
+      revoke(s.storage, first, "user", s.now());
+      expect((await verify(s, sixth.grantId)).ok).toBe(true);
+    });
+  });
+
+  it("retryAfterSeconds is the earliest live lease end, at least 1", async () => {
+    await rel();
+    await inUserDo(async (s, { clock }) => {
+      const t0 = s.now();
+      // lease ends: t0 + 3600 s, t0 + 600 s (the earliest), t0 + 100 s + 3600 s
+      expect((await verify(s, reusable(s, [host(1)]).grantId)).ok).toBe(true);
+      expect((await verify(s, reusable(s, [host(2)], {}, 600).grantId)).ok).toBe(true);
+      clock.set(t0 + 100_000);
+      expect((await verify(s, reusable(s, [host(3)]).grantId)).ok).toBe(true);
+      clock.set(t0 + 200_500);
+      const over = reusable(s, [host(4)]);
+      // (t0 + 600 000 - (t0 + 200 500)) / 1000 = 399.5, rounded up
+      expect(await verify(s, over.grantId, { liveHostsCap: 3 })).toEqual(capped(400));
+    });
+    await inUserDo(async (s, { clock }) => {
+      const t0 = s.now();
+      // a once grant released just before its 600 s window end: its lease runs 15 s past the release
+      const late = redeemedOnce(s, [host(1)]);
+      clock.set(t0 + 599_500);
+      expect((await verify(s, late.grantId)).ok).toBe(true);
+      // 1 ms before that lease end (t0 + 614 500): never 0, the whole second is 1
+      clock.set(t0 + 614_499);
+      expect(await verify(s, reusable(s, [host(2)]).grantId, { liveHostsCap: 1 })).toEqual(capped(1));
+      // at the lease end it no longer counts
+      clock.set(t0 + 614_500);
+      expect((await verify(s, reusable(s, [host(3)]).grantId, { liveHostsCap: 1 })).ok).toBe(true);
+    });
+  });
+
+  it("retryAfterSeconds is when enough leases have ended, not the first end: freeing one grant is not enough (RS16)", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      // lease ends: 600 s and 1200 s; a set of two new hosts at a cap of two fits only once both have ended
+      expect((await verify(s, reusable(s, [host(1)], {}, 600).grantId)).ok).toBe(true);
+      expect((await verify(s, reusable(s, [host(2)], {}, 1200).grantId)).ok).toBe(true);
+      const pair = reusable(s, [host(3), host(4)]);
+      expect(await verify(s, pair.grantId, { liveHostsCap: 2 })).toEqual(capped(1200));
+      // control: one new host fits once the first lease has ended
+      expect(await verify(s, reusable(s, [host(5)]).grantId, { liveHostsCap: 2 })).toEqual(capped(600));
+    });
+    await inUserDo(async (s) => {
+      // a host held by two grants is freed only when the later of them ends: h1 by A (600 s) and B (1200 s)
+      expect((await verify(s, reusable(s, [host(1)], {}, 600).grantId)).ok).toBe(true);
+      expect((await verify(s, reusable(s, [host(1), host(2)], {}, 1200).grantId)).ok).toBe(true);
+      expect(await verify(s, reusable(s, [host(3)]).grantId, { liveHostsCap: 2 })).toEqual(capped(1200));
+    });
+  });
+
+  it("a retry-after is advice for a new request: this grant's own release deadline does not bound it (RS16)", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      // the live lease ends at 1200 s; a once grant whose release window closes at 300 s is told 1200, not 3600: the
+      // consumer revokes it and asks again with a new approval once room frees (SEC-PP finding 4)
+      expect((await verify(s, reusable(s, [host(1)], {}, 1200).grantId)).ok).toBe(true);
+      const short = redeemedOnce(s, [host(2)], { release: { releaseRef: REL, windowMs: 300_000, hosts: [host(2)] } });
+      expect(await verify(s, short.grantId, { liveHostsCap: 1 })).toEqual(capped(1200));
+      expect(releasedAt(s, short.grantId)).toBeNull();
+      // a reusable grant's expiry before or after the lease end makes no difference
+      expect(await verify(s, reusable(s, [host(3)], {}, 900).grantId, { liveHostsCap: 1 })).toEqual(capped(1200));
+      expect(await verify(s, reusable(s, [host(3)], {}, 1201).grantId, { liveHostsCap: 1 })).toEqual(capped(1200));
+    });
+    await inUserDo(async (s, { clock }) => {
+      const t0 = s.now();
+      // the fit time t0 + 600 000 seen from t0 + 700: 599.3 s, rounded up to 600, whatever the grant's own window
+      expect((await verify(s, reusable(s, [host(1)], {}, 600).grantId)).ok).toBe(true);
+      clock.set(t0 + 700);
+      const tight = redeemedOnce(s, [host(2)], { release: { releaseRef: REL, windowMs: 599_800, hosts: [host(2)] } });
+      expect(await verify(s, tight.grantId, { liveHostsCap: 1 })).toEqual(capped(600));
+    });
+  });
+
+  it("a retry-after more than an hour away is clamped to 3600, 'not within the hour' (RS16)", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      // the only live lease ends in two hours, well before this day-long grant's own expiry; the earliest fit is then,
+      // so the answer is the ceiling
+      expect((await verify(s, reusable(s, [host(1)], {}, 7200).grantId)).ok).toBe(true);
+      expect(await verify(s, reusable(s, [host(2)], {}, 86_400).grantId, { liveHostsCap: 1 })).toEqual(capped(3600));
+      // one second inside the hour is still the real wait
+      expect((await verify(s, reusable(s, [host(3)], {}, 3599).grantId)).ok).toBe(true);
+      expect(await verify(s, reusable(s, [host(4)]).grantId, { liveHostsCap: 2 })).toEqual(capped(3599));
+    });
+  });
+
+  it("a set larger than the cap answers 3600 even with a host live", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      // a live host whose lease ends in 60 s: its end could never let a set of three through a cap of 2
+      expect((await verify(s, reusable(s, [host(9)], {}, 60).grantId)).ok).toBe(true);
+      const g = reusable(s, [host(1), host(2), host(3)]);
+      expect(await verify(s, g.grantId, { liveHostsCap: 2 })).toEqual(capped(3600));
+      expect(releasedAt(s, g.grantId)).toBeNull();
+      // control: one that fits alone takes its retry-after from that lease end
+      expect(await verify(s, reusable(s, [host(1), host(2)]).grantId, { liveHostsCap: 2 })).toEqual(capped(60));
+    });
+  });
+
+  it("a once release counts until the notAfter answered to the vault, past its own expiry", async () => {
+    await rel();
+    await inUserDo(async (s, { clock }) => {
+      const t0 = s.now();
+      const g = redeemedOnce(s, [host(1)]);
+      const r = await verify(s, g.grantId);
+      // the vault is told the window end (600 s), not the grant's 300 s redeem/check life
+      expect(r).toEqual({ ok: true, leaseSeconds: 15, expiresAt: new Date(t0 + WINDOW).toISOString() });
+      clock.set(g.expiresAt + 1);
+      expect(await verify(s, reusable(s, [host(2)]).grantId, { liveHostsCap: 1 })).toEqual(capped(Math.ceil((t0 + WINDOW - s.now()) / 1000)));
+      clock.set(t0 + WINDOW);
+      expect((await verify(s, reusable(s, [host(3)]).grantId, { liveHostsCap: 1 })).ok).toBe(true);
+    });
+  });
+
+  it("at a full cap an unknown grant id, a wrong releaseRef and a revoked grant each answer exactly { ok: false }", async () => {
+    await rel();
+    const wrongRef = await releaseRefOf("ppdevitem00000000000000001", "8");
+    await inUserDo(async (s) => {
+      for (let i = 1; i <= CAP; i++) expect((await verify(s, reusable(s, [host(i)]).grantId)).ok).toBe(true);
+      const g = reusable(s, [host(6)]);
+      // control: this grant would be refused by the cap
+      expect(await verify(s, g.grantId)).toEqual(capped(3600));
+      expect(await verify(s, newGrantId())).toStrictEqual({ ok: false });
+      expect(await verify(s, g.grantId, { releaseRef: wrongRef })).toStrictEqual({ ok: false });
+      revoke(s.storage, g.grantId, "user", s.now());
+      expect(await verify(s, g.grantId)).toStrictEqual({ ok: false });
+      expect(releasedAt(s, g.grantId)).toBeNull();
+    });
+  });
+
+  it("a damaged own releaseHosts value on a single-host grant takes one slot", async () => {
+    await rel();
+    for (const bad of ["x", "[]"]) {
+      await inUserDo(async (s) => {
+        expect((await verify(s, reusable(s, [host(1)]).grantId)).ok).toBe(true);
+        const g = reusable(s, [host(1)]);
+        s.storage.sql.exec(`UPDATE "grant" SET releaseHosts = ? WHERE grantId = ?`, bad, g.grantId);
+        // read as host(1) it would add nothing; damaged, it is one host of its own
+        expect(await verify(s, g.grantId, { liveHostsCap: 1 }), bad).toMatchObject({ ok: false, code: "too_many_live_hosts" });
+        expect((await verify(s, g.grantId, { liveHostsCap: 2 })).ok, bad).toBe(true);
+      });
+    }
+  });
+
+  it("a site verify of a grant whose releaseHosts is unreadable, or not the set's hosts, is unavailable and marks nothing (SEC-PP finding 2)", async () => {
+    await rel();
+    const set = [host(1), host(2), host(3)];
+    for (const bad of [null, "x", "[]", JSON.stringify([host(1)]), JSON.stringify([host(1), host(2), host(4)])]) {
+      await inUserDo(async (s) => {
+        const g = reusable(s, set);
+        s.storage.sql.exec(`UPDATE "grant" SET releaseHosts = ? WHERE grantId = ?`, bad, g.grantId);
+        // counted as one host it would fit a cap of 5 while releasing three: refused instead, whatever the cap
+        await expect(verify(s, g.grantId, { siteHosts: set }), String(bad)).rejects.toThrow("papers-please: unavailable");
+        expect(releasedAt(s, g.grantId), String(bad)).toBeNull();
+        expect(releasedCount(s), String(bad)).toBe(0);
+      });
+    }
+    await inUserDo(async (s) => {
+      // control: the stored hosts are the set's, so it releases and counts three
+      const g = reusable(s, set);
+      expect((await verify(s, g.grantId, { siteHosts: set })).ok).toBe(true);
+      expect(await verify(s, reusable(s, [host(9)]).grantId, { liveHostsCap: 3 })).toMatchObject({ code: "too_many_live_hosts" });
+    });
+  });
+
+  it("a malformed siteHosts refuses with exactly { ok: false }", async () => {
+    await rel();
+    const many = Array.from({ length: 17 }, (_, i) => `h${String(i).padStart(2, "0")}.example.com`);
+    const holey = [host(1)];
+    holey.length = 2;
+    for (const bad of ["x", [], [host(1)], many, [host(2), host(1)], [host(1), host(1)], [host(1), "Bad Host"], holey, [host(1), 7]]) {
+      await inUserDo(async (s) => {
+        const g = reusable(s, [host(1), host(2)]);
+        expect(await verify(s, g.grantId, { siteHosts: bad as string[] }), JSON.stringify(bad)).toStrictEqual({ ok: false });
+        expect(releasedAt(s, g.grantId)).toBeNull();
+      });
+    }
+  });
+
+  it("a set that alone exceeds the cap, with nothing live, is refused with the largest retry-after", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      const g = reusable(s, [host(1), host(2), host(3)]);
+      expect(await verify(s, g.grantId, { liveHostsCap: 2 })).toEqual(capped(3600));
+      expect(releasedAt(s, g.grantId)).toBeNull();
+    });
+  });
+
+  it("a set of three with three hosts live is refused; with two live it succeeds", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      const live = [1, 2, 3].map((i) => reusable(s, [host(i)]));
+      for (const g of live) expect((await verify(s, g.grantId)).ok).toBe(true);
+      const set = reusable(s, ["a.example.org", "b.example.org", "c.example.org"]);
+      expect((await verify(s, set.grantId)).ok).toBe(false);
+      expect(await verify(s, set.grantId)).toMatchObject({ code: "too_many_live_hosts" });
+      revoke(s.storage, live[0]!.grantId, "user", s.now());
+      expect((await verify(s, set.grantId)).ok).toBe(true);
+      expect(releasedAt(s, set.grantId)).toBe(s.now());
+    });
+  });
+
+  it("releasing a host that is already live does not take a second slot", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      for (let i = 1; i <= 5; i++) expect((await verify(s, reusable(s, [host(i)]).grantId)).ok).toBe(true);
+      // the same host again, alone and inside a set of live hosts: no new host, so no new slot
+      expect((await verify(s, reusable(s, [host(3)]).grantId)).ok).toBe(true);
+      expect((await verify(s, reusable(s, [host(1), host(2)]).grantId)).ok).toBe(true);
+      // a reusable grant verified again counts its own hosts once
+      const again = reusable(s, [host(4)]);
+      expect((await verify(s, again.grantId)).ok).toBe(true);
+      expect((await verify(s, again.grantId)).ok).toBe(true);
+      // one new host among live ones is still over
+      expect((await verify(s, reusable(s, [host(1), host(6)]).grantId)).ok).toBe(false);
+    });
+  });
+
+  it("revoking a live grant frees its hosts for the next release", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      const set = reusable(s, [host(1), host(2), host(3)]);
+      expect((await verify(s, set.grantId)).ok).toBe(true);
+      expect((await verify(s, reusable(s, [host(4), host(5)]).grantId)).ok).toBe(true);
+      const next = reusable(s, [host(6), host(7)]);
+      expect((await verify(s, next.grantId)).ok).toBe(false);
+      revoke(s.storage, set.grantId, "user", s.now());
+      expect((await verify(s, next.grantId)).ok).toBe(true);
+    });
+  });
+
+  it("an expired lease stops counting", async () => {
+    await rel();
+    await inUserDo(async (s, { clock }) => {
+      const t0 = s.now();
+      const short = reusable(s, [host(1)], {}, 60);
+      expect((await verify(s, short.grantId)).ok).toBe(true);
+      const g = reusable(s, [host(2)]);
+      clock.set(t0 + 59_999);
+      expect(await verify(s, g.grantId, { liveHostsCap: 1 })).toEqual(capped(1));
+      clock.set(t0 + 60_000);
+      expect((await verify(s, g.grantId, { liveHostsCap: 1 })).ok).toBe(true);
+    });
+  });
+
+  it("an approved but unreleased grant never counts", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      // approved (and redeemed or not) but never released
+      for (let i = 1; i <= 3; i++) reusable(s, [host(i)]);
+      redeemedOnce(s, [host(4)]);
+      grant(s, "once", { requestDigest: digestOf(seq++), release: { releaseRef: REL, windowMs: WINDOW, hosts: [host(5)] } });
+      expect((await verify(s, reusable(s, [host(6)]).grantId, { liveHostsCap: 1 })).ok).toBe(true);
+    });
+  });
+
+  it("two once grants approved within the cap but over it together: the first verify succeeds, the second is refused", async () => {
+    await rel();
+    // in order
+    await inUserDo(async (s) => {
+      expect((await verify(s, reusable(s, [host(1)]).grantId, { liveHostsCap: 3 })).ok).toBe(true);
+      const x = redeemedOnce(s, [host(2), host(3)]);
+      const y = redeemedOnce(s, [host(4), host(5)]);
+      expect((await verify(s, x.grantId, { liveHostsCap: 3 })).ok).toBe(true);
+      expect(await verify(s, y.grantId, { liveHostsCap: 3 })).toMatchObject({ ok: false, code: "too_many_live_hosts" });
+      expect(releasedAt(s, y.grantId)).toBeNull();
+    });
+    // in parallel through the object's RPC: exactly one wins
+    const stub = newHarnessStub();
+    const clock = testClock();
+    const [x, y] = await inUserDo(
+      (s) => [redeemedOnce(s, [host(2), host(3)]).grantId, redeemedOnce(s, [host(4), host(5)]).grantId] as const,
+      { stub, clock },
+    );
+    const results = await Promise.all(
+      [x, y].map((id) => inUserDo((s) => releaseRpc(s, { auditPort: recordingPort() }).verifyForRelease(args(id, { liveHostsCap: 3 })), { stub, clock })),
+    );
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    // the winner counts until the window end it answered (600 s), not its own 300 s once expiry; that is when a new
+    // request for the loser's hosts would fit, whatever the loser's own window (RS16, SEC-PP finding 4)
+    expect(results.filter((r) => !r.ok)).toEqual([{ ok: false, code: "too_many_live_hosts", retryAfterSeconds: 600 }]);
+  });
+
+  // That the device release path never reads the cap is structural (deviceRelease has its own statement and never
+  // calls verify); the end-to-end proof is the RS-12 probe of the live-hosts attack suite.
+  it("a released pp-device grant for the same principal and session ref does not count towards the provider session", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      // a released device grant (pp-device deployment, no release hosts) for the same principal and session ref
+      const device = reusable(s, [host(1)], { deployment: "pp-device" });
+      s.storage.sql.exec(`UPDATE "grant" SET releasedAt = ?, releaseHosts = NULL WHERE grantId = ?`, s.now(), device.grantId);
+      expect((await verify(s, reusable(s, [host(2)]).grantId, { liveHostsCap: 1 })).ok).toBe(true);
+      // the provider session's grants are live now; the device grant still verifies only through its own path,
+      // which takes no cap: VerifyReleaseInput is the only input with liveHostsCap, and the device release never
+      // calls verifyForRelease (its grant is on the pp-device binding the provider verify never matches)
+      expect(await verify(s, device.grantId)).toEqual({ ok: false });
+    });
+  });
+
+  it("a cap of 1 allows one host and refuses a second", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      expect((await verify(s, reusable(s, [host(1)]).grantId, { liveHostsCap: 1 })).ok).toBe(true);
+      expect(await verify(s, reusable(s, [host(2)]).grantId, { liveHostsCap: 1 })).toMatchObject({ code: "too_many_live_hosts" });
+      expect((await verify(s, reusable(s, [host(1)]).grantId, { liveHostsCap: 1 })).ok).toBe(true);
+    });
+  });
+
+  it("a legacy grant (no release hosts) counts as one host of its own, live or being released", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      const legacy = grant(s, { reuseSeconds: 3600 }, { requestDigest: digestOf(seq++) });
+      expect((await verify(s, legacy.grantId, { liveHostsCap: 1 })).ok).toBe(true);
+      expect((await verify(s, reusable(s, [host(1)]).grantId, { liveHostsCap: 1 })).ok).toBe(false);
+      expect((await verify(s, reusable(s, [host(1)]).grantId, { liveHostsCap: 2 })).ok).toBe(true);
+      const other = grant(s, { reuseSeconds: 3600 }, { requestDigest: digestOf(seq++) });
+      expect((await verify(s, other.grantId, { liveHostsCap: 2 })).ok).toBe(false);
+      expect((await verify(s, other.grantId, { liveHostsCap: 3 })).ok).toBe(true);
+    });
+  });
+
+  it("a missing or out-of-range liveHostsCap refuses", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      const g = reusable(s, [host(1)]);
+      for (const cap of [undefined, null, 0, -1, 101, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "5", 5n]) {
+        expect(await verify(s, g.grantId, { liveHostsCap: cap as never }), String(cap)).toEqual({ ok: false });
+        expect(releasedAt(s, g.grantId)).toBeNull();
+      }
+      const { liveHostsCap: _, ...without } = args(g.grantId);
+      expect(await verifyForRelease(s.storage, without as never, s.now(), PIN)).toEqual({ ok: false });
+      expect(releasedAt(s, g.grantId)).toBeNull();
+      expect((await verify(s, g.grantId, { liveHostsCap: 100 })).ok).toBe(true);
+    });
+  });
+
+  const SITE = "example.com";
+  const ENTRIES: SiteReleaseEntry[] = [
+    { host: "a.example.com", ref: "ppdevitem00000000000000001" },
+    { host: "b.example.com", ref: "ppdevitem00000000000000002", version: "3" },
+    { host: "example.com", ref: "ppdevitem00000000000000003" },
+  ].sort((p, q) => (p.host < q.host ? -1 : 1));
+  const setGrant = async (s: UserState, mode: GrantSpec) => {
+    const releaseRef = await siteReleaseSetRefOf(SITE, ENTRIES);
+    const siteKey = await targetKey({ kind: "site", value: SITE });
+    const g = grant(s, mode, { targetKey: siteKey, requestDigest: digestOf(seq++), release: { releaseRef, windowMs: WINDOW, hosts: ENTRIES.map((e) => e.host) } });
+    return { g, releaseRef, siteKey };
+  };
+
+  it("a set grant is matched only by its set ref and site target key; a single release ref for one of its hosts is refused", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      const { g, releaseRef, siteKey } = await setGrant(s, { reuseSeconds: 3600 });
+      for (const e of ENTRIES) {
+        const single = await releaseRefOf(e.ref, e.version);
+        const hostKey = await targetKey({ kind: "host", value: e.host });
+        for (const over of [{ releaseRef: single, targetKey: hostKey }, { releaseRef: single, targetKey: siteKey }, { releaseRef, targetKey: hostKey }]) {
+          expect(await verify(s, g.grantId, over), e.host).toEqual({ ok: false });
+        }
+      }
+      expect(releasedAt(s, g.grantId)).toBeNull();
+      expect(await verify(s, g.grantId, { releaseRef, targetKey: siteKey })).toMatchObject({ ok: true, leaseSeconds: 15 });
+    });
+  });
+
+  it("a once set grant released once is refused on reuse", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      const { g, releaseRef, siteKey } = await setGrant(s, "once");
+      const requestDigest = s.storage.sql.exec<{ requestDigest: string }>(`SELECT requestDigest FROM "grant" WHERE grantId = ?`, g.grantId).one().requestDigest;
+      expect(redeem(s.storage, { ...BASE, targetKey: siteKey, requestDigest, displayDigest: D2 }, s.now())).toMatchObject({ ok: true, grantId: g.grantId });
+      expect((await verify(s, g.grantId, { releaseRef, targetKey: siteKey })).ok).toBe(true);
+      expect(await verify(s, g.grantId, { releaseRef, targetKey: siteKey })).toEqual({ ok: false });
+      expect(releasedCount(s)).toBe(1);
+    });
+  });
+
+  it("a set ref computed from changed, reordered or extra entries does not match", async () => {
+    await rel();
+    await inUserDo(async (s) => {
+      const { g, siteKey } = await setGrant(s, { reuseSeconds: 3600 });
+      const variants: SiteReleaseEntry[][] = [
+        ENTRIES.map((e, i) => (i === 0 ? { ...e, ref: "ppdevitem00000000000000009" } : e)),
+        ENTRIES.map((e, i) => (i === 1 ? { host: e.host, ref: e.ref } : e)),
+        ENTRIES.map((e, i) => (i === 0 ? { ...e, version: "1" } : e)),
+        [...ENTRIES, { host: "c.example.com", ref: "ppdevitem00000000000000004" }].sort((p, q) => (p.host < q.host ? -1 : 1)),
+        ENTRIES.slice(0, 2),
+      ];
+      for (const v of variants) {
+        expect(await verify(s, g.grantId, { releaseRef: await siteReleaseSetRefOf(SITE, v), targetKey: siteKey }), JSON.stringify(v)).toEqual({ ok: false });
+      }
+      // a reordered set has no ref at all: the encoding refuses it
+      await expect(siteReleaseSetRefOf(SITE, [...ENTRIES].reverse())).rejects.toThrow();
+      expect(releasedAt(s, g.grantId)).toBeNull();
+    });
+  });
+
+  it("releaseRpc passes the cap refusal through and writes no AUDIT line and no history row", async () => {
+    await rel();
+    const lines: string[] = [];
+    const orig = console.log;
+    console.log = (...a: unknown[]) => {
+      lines.push(a.map(String).join(" "));
+    };
+    try {
+      await inUserDo(async (s, t) => {
+        expect((await verify(s, reusable(s, [host(1)]).grantId, { liveHostsCap: 1 })).ok).toBe(true);
+        const port = recordingPort();
+        const g = reusable(s, [host(2)]);
+        lines.length = 0;
+        expect(await releaseRpc(s, { auditPort: port }).verifyForRelease(args(g.grantId, { liveHostsCap: 1 }))).toEqual(capped(3600));
+        await t.settle();
+        expect(lines.filter((l) => l.startsWith("AUDIT "))).toEqual([]);
+        expect(port.rows.filter((r) => r.event === "grant.verified-for-release")).toHaveLength(0);
+        expect(releasedCount(s)).toBe(1);
+      });
+    } finally {
+      console.log = orig;
+    }
   });
 });

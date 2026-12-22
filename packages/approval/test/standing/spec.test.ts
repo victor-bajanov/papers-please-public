@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 import { RE2JS } from "re2js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SITE_TARGET_KIND } from "@papers-please/contract";
 import { INPUT_MAX_UNITS } from "../../src/standing/engine";
 import {
   CONDITIONS_MAX,
@@ -8,6 +9,7 @@ import {
   FIELD_MAX_UNITS,
   MAX_USES_MAX,
   NOT_BEFORE_PAST_SLACK_SECONDS,
+  SET_RE_REFS_MAX,
   SPEC_DIGEST_DOMAIN,
   TIMED_PRESET_MINUTES,
   canonicalSpec,
@@ -16,9 +18,11 @@ import {
   notAfterOf,
   parseStoredSpec,
   specDigest,
+  specDigestSync,
   timedPresets,
   validateSpec,
   type DeviceMatcher,
+  type ProviderMatcher,
   type StandingCeilings,
   type StandingSpec,
 } from "../../src/standing/spec";
@@ -74,6 +78,16 @@ function providerMatcher(o: Raw = {}): Raw {
   };
 }
 
+const SET_ENTRIES: Raw[] = [
+  { host: "a.example.com", ref: { eq: "cf:a" } },
+  { host: "b.example.com", ref: { eq: "cf:b" }, version: "3" },
+];
+
+/** A site release set matcher (SR1): kind site, the site as an `eq` target value, `releases` in byte order. */
+function setMatcher(releases: Raw[] = SET_ENTRIES, o: Raw = {}): Raw {
+  return providerMatcher({ capability: { eq: "site.signin" }, targetKind: SITE_TARGET_KIND, targetValue: { eq: "example.com" }, releases, ...o });
+}
+
 function configured(o: Raw = {}, limits: Raw = {}): Raw {
   return {
     kind: "configured",
@@ -106,6 +120,17 @@ function refused(raw: unknown, ceilings: StandingCeilings = CEIL, now = NOW): bo
 function ok(raw: unknown, ceilings: StandingCeilings = CEIL, now = NOW): StandingSpec {
   return validateSpec(raw, ceilings, now);
 }
+
+/** Digests of existing device and provider specs, computed by the code before sign specs existed. */
+const PINNED_DIGESTS: readonly string[] = [
+  "5142d5000fdc607c25d521c04423d0c3756f60ecf90ae2ae07f1bdbb689ccd4f",
+  "bebf70fac12a494e9752bef99cfe372388b0e66443f606ed6275a7febe66f2aa",
+  "2e0d366c3f269bd30fd398737ccc6c036dacdca300af5157107283d84ce88ff7",
+  "cd513eda8988b3a5d2a6d153433e68ede488f6592d0ddaf7c56d5fdfc42fb4e0",
+  "a3f9821944f4ceda2efc915b8e3b7a00db4983bb498eebc4bdfe2ed681fc2422",
+  "f908e092b62b67cca674acaac72946ef4110c49b884ae4aa55af05afa5eca010",
+  "798c301a5902dbf500581a011000bc472b1b44dd75b5ef64635b9bc2e02c3f9f",
+];
 
 function isDeepFrozen(v: unknown): boolean {
   if (v === null || typeof v !== "object") return true;
@@ -334,6 +359,167 @@ describe("validateSpec: strict shape", () => {
     ]) {
       expect(refused(p(o))).toBe(true);
     }
+  });
+
+  it("a provider spec with releases validates: site kind, eq site, 2 and 16 entries, eq and re refs, pinned and unpinned versions", () => {
+    const two = ok(configured({ matcher: setMatcher() }));
+    expect(two.matcher.callerKind).toBe("provider");
+    expect((two.matcher as ProviderMatcher).releases).toEqual(SET_ENTRIES);
+    expect(isDeepFrozen(two)).toBe(true);
+    const sixteen = Array.from({ length: 16 }, (_, i) => ({ host: `h${String(i).padStart(2, "0")}.example.com`, ref: { eq: `cf:${i}` } }));
+    expect(refused(configured({ matcher: setMatcher(sixteen) }))).toBe(false);
+    // the site itself is a host of its own set; re refs; pinned and unpinned versions
+    expect(
+      refused(configured({ matcher: setMatcher([{ host: "example.com", ref: { re: "cf:.*" }, version: "7" }, { host: "www.example.com", ref: { re: "[a-z]+" } }]) })),
+    ).toBe(false);
+    // a timed set spec: every field eq
+    expect(refused(timed({ matcher: setMatcher() }))).toBe(false);
+    // a registrable domain under a multi-label public suffix
+    expect(refused(configured({ matcher: setMatcher([{ host: "a.example.co.uk", ref: { eq: "r1" } }, { host: "b.example.co.uk", ref: { eq: "r2" } }], { targetValue: { eq: "example.co.uk" } }) }))).toBe(false);
+    // parseStoredSpec accepts it too (the re-read path)
+    expect(() => parseStoredSpec(configured({ matcher: setMatcher() }))).not.toThrow();
+  });
+
+  it("a set spec holds at most SET_RE_REFS_MAX (8) re refs (SR14): 8 accepted, 9 refused, on creation and re-read; 16 eq refs accepted", () => {
+    expect(SET_RE_REFS_MAX).toBe(8);
+    const host = (i: number) => `h${String(i).padStart(2, "0")}.example.com`;
+    const withRe = (n: number) => Array.from({ length: 16 }, (_, i) => ({ host: host(i), ref: i < n ? { re: `cf:${i}.*` } : { eq: `cf:${i}` } }));
+    expect(refused(configured({ matcher: setMatcher(withRe(8)) }))).toBe(false);
+    expect(() => parseStoredSpec(configured({ matcher: setMatcher(withRe(8)) }))).not.toThrow();
+    expect(refused(configured({ matcher: setMatcher(withRe(9)) }))).toBe(true);
+    let err: unknown;
+    try {
+      parseStoredSpec(configured({ matcher: setMatcher(withRe(9)) }));
+    } catch (e) {
+      err = e;
+    }
+    expect(isRefusal(err, "invalid_request")).toBe(true);
+    // 9 re refs in a 9-entry set, too
+    expect(refused(configured({ matcher: setMatcher(withRe(9).slice(0, 9)) }))).toBe(true);
+    expect(refused(configured({ matcher: setMatcher(withRe(0)) }))).toBe(false);
+    expect(() => parseStoredSpec(configured({ matcher: setMatcher(withRe(0)) }))).not.toThrow();
+  });
+
+  it("releases is refused: 1 entry, 17 entries, not an array, an entry with an unknown key, a missing host or ref, an own version undefined, a non-string host", () => {
+    const e = (i: number) => ({ host: `h${String(i).padStart(2, "0")}.example.com`, ref: { eq: `cf:${i}` } });
+    const cases: unknown[] = [
+      [e(0)],
+      Array.from({ length: 17 }, (_, i) => e(i)),
+      [],
+      "a.example.com",
+      null,
+      { 0: e(0), 1: e(1), length: 2 },
+      [e(0), { ...e(1), extra: 1 }],
+      [e(0), { ref: { eq: "cf:1" } }],
+      [e(0), { host: "h01.example.com" }],
+      [e(0), { ...e(1), version: undefined }],
+      [e(0), { ...e(1), version: 3 }],
+      [e(0), { host: 1, ref: { eq: "cf:1" } }],
+      [e(0), { host: ["h01.example.com"], ref: { eq: "cf:1" } }],
+      [e(0), null],
+      [e(0), "h01.example.com"],
+      [e(0), { ...e(1), ref: "cf:1" }],
+      [e(0), { ...e(1), ref: { eq: "cf:1", re: "cf:1" } }],
+    ];
+    for (const releases of cases) {
+      expect(refused(configured({ matcher: setMatcher(releases as Raw[]) })), JSON.stringify(releases)).toBe(true);
+      expect(() => parseStoredSpec(configured({ matcher: setMatcher(releases as Raw[]) })), JSON.stringify(releases)).toThrow();
+    }
+  });
+
+  it("releases with a target kind other than site is refused; site without releases is refused; release and releases together are refused", () => {
+    for (const targetKind of ["host", "Site", "sites", "mailbox"]) {
+      expect(refused(configured({ matcher: setMatcher(SET_ENTRIES, { targetKind }) })), targetKind).toBe(true);
+    }
+    // the site kind without releases: refused on creation and on re-read
+    const p = (o: Raw) => configured({ matcher: providerMatcher(o) });
+    expect(refused(p({ targetKind: SITE_TARGET_KIND, targetValue: { eq: "example.com" } }))).toBe(true);
+    expect(refused(timed({ matcher: providerMatcher({ targetKind: SITE_TARGET_KIND, targetValue: { eq: "example.com" } }) }))).toBe(true);
+    expect(refused(p({ targetKind: SITE_TARGET_KIND, targetValue: { eq: "example.com" }, release: { ref: { eq: "cf:a" } } }))).toBe(true);
+    // release and releases together
+    expect(refused(configured({ matcher: setMatcher(SET_ENTRIES, { release: { ref: { eq: "cf:a" } } }) }))).toBe(true);
+    // other kinds, including a near miss of the site kind, are still accepted without releases
+    for (const targetKind of ["host", "Site", "sites", "mailbox"]) expect(refused(p({ targetKind })), targetKind).toBe(false);
+  });
+
+  it("releases with targetValue re is refused, configured and timed", () => {
+    expect(refused(configured({ matcher: setMatcher(SET_ENTRIES, { targetValue: { re: "example\\.com" } }) }))).toBe(true);
+    expect(refused(timed({ matcher: setMatcher(SET_ENTRIES, { targetValue: { re: "example\\.com" } }) }))).toBe(true);
+  });
+
+  it("a host outside the site, a host on another registrable domain under a public suffix (a.github.io + b.github.io with site github.io), an unnormalised host or site, a single-label site: each refused", () => {
+    const pair = (a: string, b: string, site = "example.com") =>
+      configured({ matcher: setMatcher([{ host: a, ref: { eq: "r1" } }, { host: b, ref: { eq: "r2" } }], { targetValue: { eq: site } }) });
+    expect(refused(pair("a.example.com", "b.example.com"))).toBe(false);
+    for (const [a, b, site] of [
+      ["a.example.com", "b.example.org", "example.com"], // outside the site
+      ["a.example.com", "bexample.com", "example.com"], // not on a label boundary
+      ["a.github.io", "b.github.io", "github.io"], // the site is a public suffix: each host is its own registrable domain
+      ["a.co.uk", "b.co.uk", "co.uk"],
+      ["a.example.com", "B.example.com", "example.com"], // unnormalised host
+      ["a.example.com", "b.example.com.", "example.com"],
+      ["a.example.com", "b.example.com", "Example.com"], // unnormalised site
+      ["a.com", "b.com", "com"], // single-label site
+    ] as const) {
+      expect(refused(pair(a, b, site)), `${a} ${b} ${site}`).toBe(true);
+    }
+  });
+
+  it("hosts out of strict byte order or duplicated are refused, never re-sorted", () => {
+    const [a, b] = SET_ENTRIES;
+    expect(refused(configured({ matcher: setMatcher([b!, a!]) }))).toBe(true);
+    expect(refused(configured({ matcher: setMatcher([a!, { ...a!, ref: { eq: "cf:other" } }]) }))).toBe(true);
+    expect(refused(configured({ matcher: setMatcher([{ host: "b.example.com", ref: { eq: "r" } }, { host: "1.example.com", ref: { eq: "r" } }]) }))).toBe(true);
+    // an accepted spec keeps the given order
+    const kept = ok(configured({ matcher: setMatcher([{ host: "1.example.com", ref: { eq: "r1" } }, { host: "b.example.com", ref: { eq: "r2" } }]) }));
+    expect(canonicalSpec(kept)).toContain(`"releases":[{"host":"1.example.com","ref":{"eq":"r1"}},{"host":"b.example.com","ref":{"eq":"r2"}}]`);
+  });
+
+  it("an eq ref outside the release-ref grammar and a bad version are refused; a timed spec with an re ref is refused; a bad pattern is refused", () => {
+    const [a] = SET_ENTRIES;
+    const withB = (b: Raw) => configured({ matcher: setMatcher([a!, { host: "b.example.com", ...b }]) });
+    for (const b of [
+      { ref: { eq: "a b" } },
+      { ref: { eq: "a/b" } },
+      { ref: { eq: ".." } },
+      { ref: { eq: "r".repeat(129) } },
+      { ref: { eq: "r" }, version: "" },
+      { ref: { eq: "r" }, version: "a b" },
+      { ref: { re: "(" } },
+      { ref: { re: "" } },
+    ]) {
+      expect(refused(withB(b)), JSON.stringify(b)).toBe(true);
+    }
+    expect(refused(withB({ ref: { re: "a b|c/d" } }))).toBe(false); // a pattern is not held to the ref grammar
+    expect(refused(timed({ matcher: setMatcher([a!, { host: "b.example.com", ref: { re: "cf:.*" } }]) }))).toBe(true);
+  });
+
+  it("canonicalSpec of a releases spec lists entries in order with keys host, ref, version; two specs differing in one host, ref, version or order have different digests", () => {
+    const s = ok(configured({ matcher: setMatcher() }));
+    expect(canonicalSpec(s)).toContain(`"releases":[{"host":"a.example.com","ref":{"eq":"cf:a"}},{"host":"b.example.com","ref":{"eq":"cf:b"},"version":"3"}]`);
+    const variants: Raw[][] = [
+      SET_ENTRIES,
+      [SET_ENTRIES[0]!, { ...SET_ENTRIES[1]!, host: "c.example.com" }], // one host
+      [SET_ENTRIES[0]!, { ...SET_ENTRIES[1]!, ref: { eq: "cf:c" } }], // one ref
+      [SET_ENTRIES[0]!, { ...SET_ENTRIES[1]!, ref: { re: "cf:b" } }], // eq and re of the same text
+      [SET_ENTRIES[0]!, { ...SET_ENTRIES[1]!, version: "4" }], // one version
+      [SET_ENTRIES[0]!, { host: "b.example.com", ref: { eq: "cf:b" } }], // version unpinned
+      [{ ...SET_ENTRIES[0]!, ref: { eq: "cf:b" } }, { ...SET_ENTRIES[1]!, ref: { eq: "cf:a" } }], // the refs in the other order
+    ];
+    const digests = new Set(variants.map((v) => specDigestSync(ok(configured({ matcher: setMatcher(v) })))));
+    expect(digests.size).toBe(variants.length);
+  });
+
+  it("a stored spec with targetKind site and no releases re-reads as invalid (the damaged-row path)", () => {
+    // a row written before release sets: it is read as damaged, never as a spec that could match
+    const legacy = configured({ matcher: providerMatcher({ targetKind: SITE_TARGET_KIND, targetValue: { eq: "example.com" } }) });
+    let err: unknown;
+    try {
+      parseStoredSpec(JSON.parse(JSON.stringify(legacy)));
+    } catch (e) {
+      err = e;
+    }
+    expect(isRefusal(err, "invalid_request")).toBe(true);
   });
 
   it("returns a fresh, deeply frozen spec with sets in canonical order, and leaves the input alone", () => {
@@ -574,6 +760,45 @@ describe("canonical encoding and digest (§3.4)", () => {
     expect(await specDigest(provider)).toBe("a3f9821944f4ceda2efc915b8e3b7a00db4983bb498eebc4bdfe2ed681fc2422");
   });
 
+  it("digest vectors: specs without releases keep their digest", () => {
+    // SR9: pinned from the code before `releases` existed; a spec without it keeps its canonical form and digest
+    const timedDevice = ok(timed());
+    const withRelease = ok(configured({ matcher: providerMatcher({ release: { ref: { eq: "cf:token" }, version: "3" } }) }));
+    const noRelease = ok(configured({ matcher: providerMatcher({ capability: { re: "gmail\\..*" } }) }));
+    expect([timedDevice, withRelease, noRelease].map(specDigestSync)).toEqual([
+      "bebf70fac12a494e9752bef99cfe372388b0e66443f606ed6275a7febe66f2aa",
+      "beae01555665ec76d2b103a62f50c1c7fd3aee2e766b8da37a0318b92e92c516",
+      "f908e092b62b67cca674acaac72946ef4110c49b884ae4aa55af05afa5eca010",
+    ]);
+  });
+
+  it("digest vectors of existing device and provider specs are unchanged by signing specs (pinned before sign existed)", () => {
+    const specs = [
+      ok(configured()),
+      ok(timed()),
+      ok(timed({ matcher: deviceMatcher({ conditions: [{ label: "git tree", re: "clean" }] }) })),
+      ok(configured({ matcher: deviceMatcher({ cwd: { re: "/home/v/.*" }, passEnv: ["TERM_X"], conditions: [{ label: "git branch", re: "main" }] }) }, { maxUses: 3, minIntervalSeconds: 60 })),
+      ok(timed({ matcher: providerMatcher({ category: "email", release: { ref: { eq: "cf:token" }, version: "3" } }) }, { maxUses: 5 })),
+      ok(configured({ matcher: providerMatcher({ capability: { re: "gmail\\..*" } }) })),
+      ok(configured({ matcher: setMatcher() })),
+    ];
+    expect(specs.map(specDigestSync)).toEqual(PINNED_DIGESTS);
+  });
+
+  it("digest vectors: device specs without masking keep their digest", () => {
+    // NM7: pinned from the code before `masking` existed; absent masking adds no key
+    const specs = [
+      ok(timed()),
+      ok(configured({ matcher: deviceMatcher({ cwd: { re: "/home/v/.*" }, program: { re: "/usr/(local/)?bin/wrangler" }, passEnv: ["TERM_X", "EDITOR_X"] }) })),
+      ok(configured({ matcher: deviceMatcher({ conditions: [{ label: "git branch", re: "main" }, { label: "git tree", re: "clean" }] }) })),
+    ];
+    expect(specs.map(specDigestSync)).toEqual([
+      "bebf70fac12a494e9752bef99cfe372388b0e66443f606ed6275a7febe66f2aa",
+      "74eaf2385004981430dd31125de3ce1e81f1c43d18cf9febb6afcf48633bc6eb",
+      "2e67e3aa2a47e555f29fe3d558c1e330b70e30d6ade9691c72f733c8d8d9bde1",
+    ]);
+  });
+
   it("canonicalSpec and specDigest refuse anything that is not a valid spec", async () => {
     expect(unavailable(() => canonicalSpec({ kind: "configured" } as unknown as StandingSpec))).toBe(true);
     await expect(specDigest({ ...ok(configured()), extra: 1 } as unknown as StandingSpec)).rejects.toThrow("papers-please: unavailable");
@@ -727,5 +952,364 @@ describe("cost: each pattern is compiled once per parse (bare and anchored)", ()
     effectiveLimits(spec, CEIL);
     notAfterOf(spec, NOW);
     expect(compile).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Signing (SB17, SB17a, SB18)
+
+/** A valid OpenSSH SHA-256 fingerprint: `SHA256:`, 42 base64 characters and a last one whose two low bits are zero. */
+function fp(c: string): string {
+  return "SHA256:" + c.repeat(42) + "A";
+}
+const KEY_FP = fp("k");
+const DEST_A = fp("A");
+const DEST_B = fp("B");
+const HOP_1 = fp("h");
+const HOP_2 = fp("j");
+
+function signLogin(o: Raw = {}, login: Raw = {}): Raw {
+  return {
+    callerKind: "sign",
+    deviceId: DEVICE_ID,
+    entryRef: "ssh-deploy",
+    keyFingerprint: KEY_FP,
+    purpose: "login",
+    login: { user: "git", destinations: [DEST_A], hops: [], ...login },
+    ...o,
+  };
+}
+
+function signGit(o: Raw = {}, repo: Raw = { root: "/home/v/repo", origin: "git@github.com:v/repo.git" }): Raw {
+  return {
+    callerKind: "sign",
+    deviceId: DEVICE_ID,
+    entryRef: "ssh-git",
+    keyFingerprint: KEY_FP,
+    purpose: "sshsig",
+    sshsig: { namespace: "git", repo },
+    ...o,
+  };
+}
+
+describe("sign specs (SB17, SB17a, SB18)", () => {
+  it("a sign spec validates for login (1 and 16 destinations, hops [] and two hops) and for git (repo with and without origin)", () => {
+    const sixteen = Array.from({ length: 16 }, (_, i) => fp(String.fromCharCode(65 + i)));
+    const cases: Raw[] = [
+      signLogin(),
+      signLogin({}, { destinations: sixteen }),
+      signLogin({}, { destinations: [DEST_A, DEST_B], hops: [HOP_2, HOP_1] }),
+      signLogin({}, { hops: [HOP_1, HOP_1] }), // a chain may pass the same host twice; it is a chain, not a set
+      signLogin({}, { user: "u".repeat(255) }),
+      signLogin({}, { user: "vïctor" }),
+      signLogin({ entryRef: "a.b_c~d-e" }),
+      signLogin({}, { hops: Array.from({ length: 7 }, () => HOP_1) }),
+      signGit(),
+      signGit({}, { root: "/home/v/repo" }),
+      signGit({}, { root: "/" + "r".repeat(1023), origin: "o".repeat(1024) }),
+      signGit({}, { root: "/home/vïctor/répo" }),
+    ];
+    for (const m of cases) {
+      const spec = ok(configured({ matcher: m }));
+      expect(spec.matcher).toEqual(m);
+      expect(isDeepFrozen(spec)).toBe(true);
+      expect(parseStoredSpec(JSON.parse(canonicalSpec(spec)))).toEqual(spec);
+    }
+    // timed with exactly one destination
+    expect(ok(timed({ matcher: signLogin() })).matcher).toEqual(signLogin());
+    expect(ok(timed({ matcher: signLogin({}, { hops: [HOP_1] }) })).matcher).toEqual(signLogin({}, { hops: [HOP_1] }));
+    expect(ok(timed({ matcher: signGit() })).matcher).toEqual(signGit());
+  });
+
+  it("refused: a pattern anywhere, destinations unsorted or repeated or 17, a namespace other than git, sshsig without repo, login fields on sshsig and the reverse, a bad fingerprint or ref", () => {
+    const seventeen = Array.from({ length: 17 }, (_, i) => fp(String.fromCharCode(65 + i)));
+    const bad: Raw[] = [
+      // patterns, anywhere
+      signLogin({ entryRef: { re: ".*" } }),
+      signLogin({ entryRef: { eq: "ssh-deploy" } }),
+      signLogin({ keyFingerprint: { re: "SHA256:.*" } }),
+      signLogin({ deviceId: { eq: DEVICE_ID } }),
+      signLogin({}, { user: { re: ".*" } }),
+      signLogin({}, { destinations: [{ re: ".*" }] }),
+      signLogin({}, { destinations: { re: ".*" } }),
+      signLogin({}, { hops: [{ eq: HOP_1 }] }),
+      signLogin({}, { hops: { re: ".*" } }),
+      signGit({}, { root: { re: "/home/.*" } }),
+      signGit({}, { root: "/home/v/repo", origin: { re: ".*" } }),
+      signGit({ sshsig: { namespace: { re: "git" }, repo: { root: "/r" } } }),
+      // destinations
+      signLogin({}, { destinations: [DEST_B, DEST_A] }),
+      signLogin({}, { destinations: [DEST_A, DEST_A] }),
+      signLogin({}, { destinations: seventeen }),
+      signLogin({}, { destinations: [] }),
+      signLogin({}, { destinations: DEST_A }),
+      // hops
+      signLogin({}, { hops: Array.from({ length: 8 }, () => HOP_1) }),
+      signLogin({}, { hops: HOP_1 }),
+      signLogin({}, { hops: [null] }),
+      // namespace and repo
+      signGit({ sshsig: { namespace: "file", repo: { root: "/r" } } }),
+      signGit({ sshsig: { namespace: "Git", repo: { root: "/r" } } }),
+      signGit({ sshsig: { namespace: "git" } }),
+      signGit({ sshsig: { namespace: "git", repo: null } }),
+      signGit({}, {}),
+      signGit({}, { root: "relative/path" }),
+      signGit({}, { root: "" }),
+      signGit({}, { root: "/" + "r".repeat(1024) }),
+      signGit({}, { root: "/r\u0000" }),
+      signGit({}, { root: "/r\n" }),
+      signGit({}, { root: "/r\u0085" }),
+      signGit({}, { root: "/r\ud800" }),
+      signGit({}, { root: "/r", origin: "" }),
+      signGit({}, { root: "/r", origin: "o".repeat(1025) }),
+      signGit({}, { root: "/r", origin: "a\tb" }),
+      signGit({}, { root: "/" + "é".repeat(512) }), // 1025 UTF-8 bytes
+      signGit({}, { root: "/r", extra: 1 }),
+      signGit({ sshsig: { namespace: "git", repo: { root: "/r" }, extra: 1 } }),
+      // purpose and its section must agree, and only one section
+      signLogin({ purpose: "sshsig" }),
+      signGit({ purpose: "login" }),
+      signLogin({ sshsig: { namespace: "git", repo: { root: "/r" } } }),
+      signGit({ login: { user: "git", destinations: [DEST_A], hops: [] } }),
+      signLogin({ login: undefined }),
+      signLogin({ purpose: "other" }),
+      // login members
+      signLogin({}, { user: "" }),
+      signLogin({}, { user: "u".repeat(256) }),
+      signLogin({}, { user: "é".repeat(128) }), // 256 UTF-8 bytes
+      signLogin({}, { user: "a\nb" }),
+      signLogin({}, { user: "a​b" }),
+      signLogin({}, { user: "a\ud800" }),
+      signLogin({}, { user: 7 }),
+      signLogin({ login: { destinations: [DEST_A], hops: [] } }),
+      signLogin({ login: { user: "git", hops: [] } }),
+      signLogin({ login: { user: "git", destinations: [DEST_A] } }),
+      signLogin({}, { method: "publickey" }),
+      signLogin({}, { extra: 1 }),
+      // fingerprints
+      signLogin({ keyFingerprint: "SHA256:" + "k".repeat(42) + "B" }), // non-canonical last character
+      signLogin({ keyFingerprint: "SHA256:" + "k".repeat(43) + "=" }),
+      signLogin({ keyFingerprint: "SHA256:" + "k".repeat(42) }),
+      signLogin({ keyFingerprint: "SHA256:" + "k".repeat(44) }),
+      signLogin({ keyFingerprint: "sha256:" + "k".repeat(42) + "A" }),
+      signLogin({ keyFingerprint: "MD5:" + "k".repeat(42) + "A" }),
+      signLogin({ keyFingerprint: "SHA256:" + "-".repeat(42) + "A" }),
+      signLogin({ keyFingerprint: "SHA256:" + "_".repeat(42) + "A" }),
+      signLogin({}, { destinations: ["SHA256:" + "A".repeat(42) + "B"] }),
+      signLogin({}, { hops: ["SHA256:"] }),
+      // refs and devices
+      signLogin({ entryRef: "" }),
+      signLogin({ entryRef: "." }),
+      signLogin({ entryRef: ".." }),
+      signLogin({ entryRef: "a/b" }),
+      signLogin({ entryRef: "a b" }),
+      signLogin({ entryRef: "x".repeat(129) }),
+      signLogin({ entryRef: "op:vault" }),
+      signLogin({ deviceId: "ppd_short" }),
+      signLogin({ deviceId: undefined }),
+      // unknown and missing members
+      signLogin({ extra: 1 }),
+      signLogin({ algorithm: "ssh-ed25519" }),
+      signLogin({ entryVersion: "3" }),
+      ...(["callerKind", "deviceId", "entryRef", "keyFingerprint", "purpose"] as const).map((k) => {
+        const { [k]: _gone, ...rest } = signLogin();
+        return rest;
+      }),
+      signLogin({ callerKind: "Sign" }),
+    ];
+    for (const m of bad) {
+      expect(refused(configured({ matcher: m })), JSON.stringify(m)).toBe(true);
+      expect(refused(timed({ matcher: m })), JSON.stringify(m)).toBe(true);
+    }
+    // inherited members are not members
+    const inherited = Object.assign(Object.create({ purpose: "login" }) as Raw, signLogin());
+    delete inherited.purpose;
+    expect(refused(configured({ matcher: inherited }))).toBe(true);
+  });
+
+  it("a timed sign spec has exactly one destination", () => {
+    expect(ok(timed({ matcher: signLogin() })).kind).toBe("timed");
+    expect(refused(timed({ matcher: signLogin({}, { destinations: [DEST_A, DEST_B] }) }))).toBe(true);
+    // the configured path may name a set
+    expect(ok(configured({ matcher: signLogin({}, { destinations: [DEST_A, DEST_B] }) })).kind).toBe("configured");
+  });
+
+  it("sign specs digest by their facts: user, destinations, hops (and their order), repo, purpose, key and entry all count", async () => {
+    const base = specDigestSync(ok(configured({ matcher: signLogin() })));
+    const variants: Raw[] = [
+      signLogin({}, { user: "root" }),
+      signLogin({}, { destinations: [DEST_B] }),
+      signLogin({}, { destinations: [DEST_A, DEST_B] }),
+      signLogin({}, { hops: [HOP_1] }),
+      signLogin({}, { hops: [HOP_1, HOP_2] }),
+      signLogin({}, { hops: [HOP_2, HOP_1] }),
+      signLogin({ entryRef: "other" }),
+      signLogin({ keyFingerprint: fp("m") }),
+      signLogin({ deviceId: "ppd_" + "B".repeat(42) + "A" }),
+      signGit(),
+      signGit({}, { root: "/home/v/repo" }),
+      signGit({}, { root: "/home/v/other", origin: "git@github.com:v/repo.git" }),
+    ];
+    const seen = new Set([base]);
+    for (const v of variants) seen.add(specDigestSync(ok(configured({ matcher: v }))));
+    expect(seen.size).toBe(variants.length + 1);
+    // the canonical form, pinned
+    const spec = ok(timed({ matcher: signLogin({}, { hops: [HOP_1] }) }));
+    expect(canonicalSpec(spec)).toBe(
+      `{"kind":"timed","life":{"minutes":60},"limits":{"notify":"push","usesPerHour":30},"matcher":{"callerKind":"sign","deviceId":"${DEVICE_ID}","entryRef":"ssh-deploy","keyFingerprint":"${KEY_FP}","login":{"destinations":["${DEST_A}"],"hops":["${HOP_1}"],"user":"git"},"purpose":"login"}}`,
+    );
+    expect(await specDigest(spec)).toBe(await sha256Hex(lp(SPEC_DIGEST_DOMAIN), lp(canonicalSpec(spec))));
+  });
+
+  it("a sign spec's usesPerHour is held to the ceiling the caller passes (sign.usesPerHour)", () => {
+    const signCeil: StandingCeilings = { ...CEIL, usesPerHour: 60 };
+    expect(ok(configured({ matcher: signLogin() }, { usesPerHour: 60 }), signCeil).limits.usesPerHour).toBe(60);
+    expect(refused(configured({ matcher: signLogin() }, { usesPerHour: 61 }), signCeil)).toBe(true);
+    expect(refused(configured({ matcher: signLogin() }, { usesPerHour: 60 }), CEIL)).toBe(true);
+  });
+});
+
+describe("device masking (NM7)", () => {
+  it("a device spec with masking off validates, timed and configured; its canonical JSON has \"masking\":\"off\" and its digest differs from the same spec without it", () => {
+    for (const make of [timed, configured]) {
+      const off = ok(make({ matcher: deviceMatcher({ masking: "off" }) }));
+      const on = ok(make());
+      expect((off.matcher as DeviceMatcher).masking).toBe("off");
+      expect(canonicalSpec(off)).toContain('"masking":"off"');
+      expect(canonicalSpec(off)).toBe(canonicalSpec(on).replace('"passEnv":', '"masking":"off","passEnv":'));
+      expect(specDigestSync(off)).not.toBe(specDigestSync(on));
+      expect(isDeepFrozen(off)).toBe(true);
+      // and it re-reads from its stored JSON unchanged
+      expect(canonicalSpec(parseStoredSpec(JSON.parse(canonicalSpec(off))))).toBe(canonicalSpec(off));
+    }
+  });
+
+  it("masking \"on\", null, true, \"OFF\", \"\", a number, or an object is refused (invalid_request)", () => {
+    const values: unknown[] = ["on", null, true, false, "OFF", "", " off", "off ", 0, 1, {}, { off: true }, ["off"], undefined];
+    for (const masking of values) {
+      expect(refused(configured({ matcher: deviceMatcher({ masking }) })), String(masking)).toBe(true);
+      expect(refused(timed({ matcher: deviceMatcher({ masking }) })), String(masking)).toBe(true);
+      expect(() => parseStoredSpec(configured({ matcher: deviceMatcher({ masking }) })), String(masking)).toThrow();
+    }
+  });
+
+  it("masking is read as an own member only: an inherited masking is not a masking", () => {
+    // a plain record with a polluted Object.prototype: the inherited masking is never read
+    const proto = Object.prototype as Raw;
+    try {
+      proto.masking = "off";
+      for (const make of [timed, configured]) {
+        const spec = ok(make());
+        expect(Object.hasOwn(spec.matcher, "masking")).toBe(false);
+        expect(canonicalSpec(spec)).not.toContain("masking");
+      }
+      expect(specDigestSync(ok(timed()))).toBe("bebf70fac12a494e9752bef99cfe372388b0e66443f606ed6275a7febe66f2aa");
+    } finally {
+      delete proto.masking;
+    }
+  });
+
+  it("a device spec without masking re-reads unchanged and its canonical form has no masking key", () => {
+    for (const make of [timed, configured]) {
+      const spec = ok(make());
+      expect(Object.hasOwn(spec.matcher, "masking")).toBe(false);
+      expect(canonicalSpec(spec)).not.toContain("masking");
+      const again = parseStoredSpec(JSON.parse(canonicalSpec(spec)));
+      expect(canonicalSpec(again)).toBe(canonicalSpec(spec));
+      expect(Object.hasOwn(again.matcher, "masking")).toBe(false);
+    }
+  });
+
+  it("masking on a provider or sign spec is refused (unknown key)", () => {
+    expect(refused(configured({ matcher: providerMatcher({ masking: "off" }) }))).toBe(true);
+    expect(refused(configured({ matcher: setMatcher(SET_ENTRIES, { masking: "off" }) }))).toBe(true);
+    expect(refused(configured({ matcher: signLogin({ masking: "off" }) }))).toBe(true);
+    expect(refused(configured({ matcher: signGit({ masking: "off" }) }))).toBe(true);
+  });
+});
+
+describe("device review always (script review SR-D14, spec §4.4)", () => {
+  /** Pinned before `review` existed: three device specs (timed; configured with patterns; configured with conditions) and one with masking off. */
+  const PINNED_BEFORE_REVIEW: readonly string[] = [
+    "bebf70fac12a494e9752bef99cfe372388b0e66443f606ed6275a7febe66f2aa",
+    "74eaf2385004981430dd31125de3ce1e81f1c43d18cf9febb6afcf48633bc6eb",
+    "2e67e3aa2a47e555f29fe3d558c1e330b70e30d6ade9691c72f733c8d8d9bde1",
+    "1c748f068733167e27fd32fb1cc496c4a8635ad2a3f7b1f1f602ae83a52b2a3b",
+  ];
+
+  function pinnedSpecs(): StandingSpec[] {
+    return [
+      ok(timed()),
+      ok(configured({ matcher: deviceMatcher({ cwd: { re: "/home/v/.*" }, program: { re: "/usr/(local/)?bin/wrangler" }, passEnv: ["TERM_X", "EDITOR_X"] }) })),
+      ok(configured({ matcher: deviceMatcher({ conditions: [{ label: "git branch", re: "main" }, { label: "git tree", re: "clean" }] }) })),
+      ok(timed({ matcher: deviceMatcher({ masking: "off" }) })),
+    ];
+  }
+
+  it("digest vectors: device specs without review keep their digest", () => {
+    expect(pinnedSpecs().map(specDigestSync)).toEqual(PINNED_BEFORE_REVIEW);
+  });
+
+  it("a device spec with review always validates, timed and configured; its canonical JSON has \"review\":\"always\" and its digest differs from the same spec without it", () => {
+    for (const make of [timed, configured]) {
+      const always = ok(make({ matcher: deviceMatcher({ review: "always" }) }));
+      const auto = ok(make());
+      expect((always.matcher as DeviceMatcher).review).toBe("always");
+      // sorted keys: review is the matcher's last member
+      expect(canonicalSpec(always)).toBe(canonicalSpec(auto).replace('"requestLine":{"eq":"wrangler deploy"}', '"requestLine":{"eq":"wrangler deploy"},"review":"always"'));
+      expect(specDigestSync(always)).not.toBe(specDigestSync(auto));
+      expect(isDeepFrozen(always)).toBe(true);
+      expect(canonicalSpec(parseStoredSpec(JSON.parse(canonicalSpec(always))))).toBe(canonicalSpec(always));
+    }
+    // with masking off too: both members, each in the digest
+    const both = ok(configured({ matcher: deviceMatcher({ masking: "off", review: "always" }) }));
+    const maskOnly = ok(configured({ matcher: deviceMatcher({ masking: "off" }) }));
+    expect(canonicalSpec(both)).toContain('"masking":"off"');
+    expect(canonicalSpec(both)).toContain('"review":"always"');
+    expect(specDigestSync(both)).not.toBe(specDigestSync(maskOnly));
+  });
+
+  it("review of any other value is refused (invalid_request), on creation and re-read", () => {
+    const values: unknown[] = ["auto", "never", "on", "off", "Always", "ALWAYS", " always", "always ", "", null, true, false, 0, 1, {}, ["always"], { always: true }, undefined];
+    for (const review of values) {
+      expect(refused(configured({ matcher: deviceMatcher({ review }) })), String(review)).toBe(true);
+      expect(refused(timed({ matcher: deviceMatcher({ review }) })), String(review)).toBe(true);
+      expect(() => parseStoredSpec(configured({ matcher: deviceMatcher({ review }) })), String(review)).toThrow();
+    }
+  });
+
+  it("review on a provider or sign spec is refused (unknown key)", () => {
+    expect(refused(configured({ matcher: providerMatcher({ review: "always" }) }))).toBe(true);
+    expect(refused(timed({ matcher: providerMatcher({ review: "always" }) }))).toBe(true);
+    expect(refused(configured({ matcher: setMatcher(SET_ENTRIES, { review: "always" }) }))).toBe(true);
+    expect(refused(configured({ matcher: signLogin({ review: "always" }) }))).toBe(true);
+    expect(refused(configured({ matcher: signGit({ review: "always" }) }))).toBe(true);
+    // nor anywhere else in the spec
+    expect(refused(configured({ review: "always" }))).toBe(true);
+    expect(refused(configured({}, { review: "always" }))).toBe(true);
+  });
+
+  it("a spec without review keeps its canonical form: no review key, and it re-reads unchanged", () => {
+    for (const spec of pinnedSpecs()) {
+      expect(Object.hasOwn(spec.matcher, "review")).toBe(false);
+      expect(canonicalSpec(spec)).not.toContain("review");
+      const again = parseStoredSpec(JSON.parse(canonicalSpec(spec)));
+      expect(canonicalSpec(again)).toBe(canonicalSpec(spec));
+      expect(Object.hasOwn(again.matcher, "review")).toBe(false);
+    }
+  });
+
+  it("review is read as an own member only: an inherited review is not a review", () => {
+    const proto = Object.prototype as Raw;
+    try {
+      proto.review = "always";
+      for (const spec of pinnedSpecs()) {
+        expect(Object.hasOwn(spec.matcher, "review")).toBe(false);
+        expect(canonicalSpec(spec)).not.toContain("review");
+      }
+      expect(pinnedSpecs().map(specDigestSync)).toEqual(PINNED_BEFORE_REVIEW);
+    } finally {
+      delete proto.review;
+    }
   });
 });

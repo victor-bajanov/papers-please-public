@@ -29,6 +29,27 @@
  * burned (decision 60). Any unexpected throw after validation is
  * `unavailable` (V4).
  *
+ * `releaseSet` (RS-11, plan RS24) follows the same order for a site release
+ * set under one grant: props; arguments (`validateReleaseSetArgs`: the
+ * suffix rule and strict order of RS4, `invalid_request`); the caller's
+ * scope; the adapter; `canServe` for every entry; ready;
+ * `verifySiteRelease` with the site as target and the entries (a missing
+ * method, a throw or a timeout: `unavailable`); every entry fetched; every
+ * entry checked against its own host (`locator_mismatch` per entry). It is
+ * all or nothing: any refusal drops every value read and answers one code for
+ * the whole set; `notAfter` is the smallest of every entry's and the grant's.
+ * On both paths the value checks and the grant's expiry are read at one
+ * instant after the last fetch, so a grant that expired during the fetches
+ * releases nothing (`no_grant`) and an entry whose own limit passed is
+ * `entry_inactive`.
+ * One `vault.release-set` line per call, success or refusal.
+ *
+ * The verifier's one coded refusal, `too_many_live_hosts` (RS26), reaches the
+ * consumer on both `release` and `releaseSet` with its `retryAfterSeconds`
+ * clamped to a whole number of seconds in 1..`MAX_RETRY_AFTER` (rounded up);
+ * a cap refusal without a numeric retry-after is malformed and, like every
+ * other non-ok answer, `no_grant`.
+ *
  * The ready step is credentialed (plan §15 "C6 readiness needs a token",
  * R27): `ready` carries `vault.prime(scope)` of the caller's resolved
  * scope, so the port can send Connect the one token-bearing request that
@@ -54,6 +75,8 @@
  */
 import {
   locatorMatches,
+  RELEASE_SET_FEATURE,
+  siteReleaseSetRefOf,
   VAULT_LIMITS,
   type ConsumerApi,
   type GrantVerifierApi,
@@ -63,7 +86,9 @@ import {
   type ReleasedField,
   type ReleaseRefusalCode,
   type ReleaseResult,
+  type ReleaseSetResult,
   type VerifyForReleaseArgs,
+  type VerifySiteReleaseArgs,
 } from "@papers-please/contract";
 import type { ServingAdapter } from "../adapters/registry";
 import { auditLine, type AuditCode, type AuditEntry } from "../audit/log-line";
@@ -77,15 +102,15 @@ import { utf8ByteLength } from "../util/bytes";
 import { vaultRefusal, vaultRefusalCodeOf } from "../util/errors";
 import { ownValue } from "../util/own";
 import { C0_C1_CONTROL, isCleanText } from "../util/text";
-import { freshVaultError, isUnavailableVaultError } from "../util/vault-error";
+import { freshVaultError, isUnavailableVaultError, MAX_RETRY_AFTER } from "../util/vault-error";
 import { within } from "../util/within";
 import type { AdapterPort } from "./adapter-port";
 import { COLD_RETRY_DELAY_MS, COLD_RETRY_MIN_BUDGET_MS, CONNECT_READY_MS, CONNECT_READY_RETRY_AFTER_S, type ConnectReadiness } from "./connect-port";
 import { decodeListCursor, encodeListCursor, type ListPosition } from "./list-cursor";
-import { validateListArgs, validateReleaseArgs, type ValidReleaseArgs } from "./validate";
+import { validateListArgs, validateReleaseArgs, validateReleaseSetArgs, type ValidReleaseArgs, type ValidReleaseSetArgs } from "./validate";
 
 /** The methods the entrypoint serves; `releaseLease` is absent (Q39). */
-export const CONSUMER_API_METHODS = ["hello", "listEntries", "release"] as const;
+export const CONSUMER_API_METHODS = ["hello", "listEntries", "release", "releaseSet"] as const;
 
 export type ServedConsumerApi = Required<Pick<ConsumerApi, (typeof CONSUMER_API_METHODS)[number]>>;
 
@@ -128,7 +153,12 @@ export interface ConsumerDeps {
    * `ready(limitMs)` is the Connect port's (R5): the same transport.
    */
   adapterFor: AdapterPort;
-  verifier: Pick<GrantVerifierApi, "verifyForRelease">;
+  /**
+   * `verifySiteRelease` is optional here: an approvals build from before
+   * #70 lacks it at run time, and a set release then answers `unavailable`
+   * before anything is fetched (D43).
+   */
+  verifier: Pick<GrantVerifierApi, "verifyForRelease"> & Partial<Pick<GrantVerifierApi, "verifySiteRelease">>;
   now(): number;
   /** Lets an abandoned (timed-out) call settle quietly after the answer. */
   waitUntil(p: Promise<unknown>): void;
@@ -166,12 +196,30 @@ function grantOf(r: unknown, now: number): { leaseSeconds: number; expiresAtMs: 
   return { leaseSeconds, expiresAtMs };
 }
 
+type Refusal = Extract<ReleaseResult, { ok: false }>;
+
+/**
+ * The refusal for a verifier answer that is not a grant (RS26): a
+ * well-formed `too_many_live_hosts` passes with its `retryAfterSeconds`
+ * clamped to a whole number of seconds in 1..`MAX_RETRY_AFTER`, rounded up
+ * so the consumer never retries early; everything else, a cap refusal
+ * without a numeric retry-after included, is `no_grant`. Only own data
+ * properties are read.
+ */
+function verifierRefusal(r: unknown): Refusal {
+  if (typeof r !== "object" || r === null || Array.isArray(r)) return { ok: false, code: "no_grant" };
+  if (ownValue(r, "ok") !== false || ownValue(r, "code") !== "too_many_live_hosts") return { ok: false, code: "no_grant" };
+  const retry = ownValue(r, "retryAfterSeconds");
+  if (typeof retry !== "number" || Number.isNaN(retry)) return { ok: false, code: "no_grant" };
+  return { ok: false, code: "too_many_live_hosts", retryAfterSeconds: Math.min(MAX_RETRY_AFTER, Math.max(1, Math.ceil(retry))) };
+}
+
 /**
  * A release refusal for an adapter error (Q32 step 5): the error is first
  * sanitised as the adapter's own errors are (`freshVaultError`), and only
  * that clean code is mapped.
  */
-function fetchRefusal(e: unknown): ReleaseResult {
+function fetchRefusal(e: unknown): Refusal {
   const { code, retryAfterSeconds } = freshVaultError(e);
   if (code === "not_found") return { ok: false, code: "not_found" };
   if (code === "expired") return { ok: false, code: "entry_inactive" };
@@ -179,19 +227,24 @@ function fetchRefusal(e: unknown): ReleaseResult {
   return { ok: false, code: "unavailable" };
 }
 
-type Checked = { ok: true; fields: ReleasedField[]; locators: Locator[]; notAfter?: number } | { ok: false; code: ReleaseRefusalCode };
+/** A value check's refusal: never the verifier's cap code. */
+type Checked = { ok: true; fields: ReleasedField[]; locators: Locator[]; notAfter?: number } | { ok: false; code: Exclude<ReleaseRefusalCode, "too_many_live_hosts"> };
 
-/** The vault Worker's own checks on what the adapter read (Q32 step 6), into fresh objects. */
-function checkMaterial(m: unknown, args: ValidReleaseArgs, now: number): Checked {
+/**
+ * The vault Worker's own checks on what the adapter read (Q32 step 6), into
+ * fresh objects. `version` is the one asked for, if any; `host` is the
+ * normalised host the value is released for (validate.ts), which its
+ * locators must cover: for a set, each entry's own host.
+ */
+function checkMaterial(m: unknown, host: string, version: string | undefined, now: number): Checked {
   if (typeof m !== "object" || m === null || Array.isArray(m)) return { ok: false, code: "unavailable" };
-  if (args.version !== undefined && ownValue(m, "version") !== args.version) return { ok: false, code: "not_found" };
+  if (version !== undefined && ownValue(m, "version") !== version) return { ok: false, code: "not_found" };
   const notAfter = ownValue(m, "notAfter");
   if (notAfter !== undefined) {
     if (typeof notAfter !== "number" || !Number.isFinite(notAfter)) return { ok: false, code: "unavailable" };
     if (notAfter <= now) return { ok: false, code: "entry_inactive" };
   }
-  // already normalised (validate.ts); ordered as listEntries orders them
-  const host = args.target.value;
+  // ordered as listEntries orders them
   const locators = orderedLocators(ownValue(m, "locators"), host);
   if (!locatorMatches(locators, host)) return { ok: false, code: "locator_mismatch" };
 
@@ -314,7 +367,7 @@ export function createConsumerApi(props: unknown, deps: ConsumerDeps): ServedCon
     async hello(): Promise<HelloResult> {
       const { consumer } = await identify();
       await audit({ event: "vault.hello", consumer: consumer.deployment, code: "ok" });
-      return { contract: SERVED_CONTRACT, minContract: MIN_CONTRACT, features: [] };
+      return { contract: SERVED_CONTRACT, minContract: MIN_CONTRACT, features: [RELEASE_SET_FEATURE] };
     },
 
     async listEntries(raw): Promise<ListEntriesResult> {
@@ -412,11 +465,57 @@ export function createConsumerApi(props: unknown, deps: ConsumerDeps): ServedCon
       await audit(line);
       return result;
     },
+
+    async releaseSet(raw): Promise<ReleaseSetResult> {
+      const { consumer, config } = await identify();
+      const started = deps.now();
+      const line: AuditEntry = { event: "vault.release-set", consumer: consumer.deployment };
+      let args: ValidReleaseSetArgs;
+      let setRef: string;
+      try {
+        args = validateReleaseSetArgs(raw);
+        setRef = await siteReleaseSetRefOf(args.target.value, args.entries);
+      } catch {
+        line.code = "invalid_request";
+        await audit(line);
+        throw vaultRefusal("invalid_request");
+      }
+      // RS27: the set ref, the site and the host count, on every line from here; never a host
+      Object.assign(line, {
+        principal: args.caller.principal,
+        sessionRef: args.caller.sessionRef,
+        grantId: args.grantId,
+        setRef,
+        site: args.target.value,
+        count: args.entries.length,
+      });
+      let result: ReleaseSetResult;
+      try {
+        result = await releaseSetChecked(consumer, config, args, line);
+      } catch {
+        result = { ok: false, code: "unavailable" };
+      }
+      line.code = result.ok ? "ok" : result.code;
+      line.ms = deps.now() - started;
+      await audit(line);
+      return result;
+    },
   };
 
-  async function releaseChecked(consumer: CheckedConsumer, config: VaultConfig, args: ValidReleaseArgs, line: AuditEntry): Promise<ReleaseResult> {
+  /**
+   * The steps before the verify (Q32 steps 3 to 3c), shared by both release
+   * paths: the caller's own scope, the adapter, `canServe` for every
+   * `(ref, version)`, and the ready wait. A refusal here spends no grant.
+   */
+  async function beforeVerify(
+    consumer: CheckedConsumer,
+    config: VaultConfig,
+    principal: string,
+    wanted: ReadonlyArray<{ ref: string; version?: string }>,
+    line: AuditEntry,
+  ): Promise<{ ok: true; resolved: ResolvedScope; vault: ServingAdapter; connect: ConnectReadiness } | Refusal> {
     // step 3: the caller's own scope
-    const resolved = scopeFor(config.scopes, consumer.deployment, args.caller.principal);
+    const resolved = scopeFor(config.scopes, consumer.deployment, principal);
     if (resolved === null) return { ok: false, code: "no_grant" };
 
     // The adapter and its transport are built before the verify (CR#2): with no
@@ -427,19 +526,93 @@ export function createConsumerApi(props: unknown, deps: ConsumerDeps): ServedCon
     // A ref or version this adapter would refuse whatever the vault holds (for
     // Connect: not a 26-character id, not an integer version) is unavailable
     // before the verify too, so it does not use up a once grant (MYTHOS L3).
-    // Only `true` counts; a throw is unavailable.
-    let servable: unknown;
-    try {
-      servable = vault.canServe(args.ref, args.version);
-    } catch {
-      servable = false;
+    // Only `true` counts; a throw is unavailable. A set asks for every entry.
+    for (const w of wanted) {
+      let servable: unknown;
+      try {
+        servable = vault.canServe(w.ref, w.version);
+      } catch {
+        servable = false;
+      }
+      if (servable !== true) return { ok: false, code: "unavailable" };
     }
-    if (servable !== true) return { ok: false, code: "unavailable" };
 
     // C6, N5: the container is ready before the verifier is called; a timeout
     // spends no grant and the same approval works on the next try.
     const connect = await awaitReady(line, vault, resolved);
     if (connect === "timeout") return { ok: false, code: "unavailable", retryAfterSeconds: CONNECT_READY_RETRY_AFTER_S };
+    return { ok: true, resolved, vault, connect };
+  }
+
+  /** Step 5: one entry's fetch (V5), only ever after a verified grant. */
+  async function fetchOne(vault: ServingAdapter, resolved: ResolvedScope, ref: string, version: string | undefined, connect: ConnectReadiness): Promise<{ ok: true; material: unknown } | Refusal> {
+    const opts: { version?: string } = version === undefined ? {} : { version };
+    try {
+      return { ok: true, material: await adapterCall(() => vault.fetchEntry(resolved.scope, ref, opts), connect) };
+    } catch (e) {
+      return fetchRefusal(e);
+    }
+  }
+
+  async function releaseSetChecked(consumer: CheckedConsumer, config: VaultConfig, args: ValidReleaseSetArgs, line: AuditEntry): Promise<ReleaseSetResult> {
+    const ready = await beforeVerify(consumer, config, args.caller.principal, args.entries, line);
+    if (!ready.ok) return ready;
+    const { resolved, vault, connect } = ready;
+
+    // step 4: verify the set, with identity from props only (V7)
+    const verifySiteRelease = deps.verifier.verifySiteRelease;
+    if (typeof verifySiteRelease !== "function") return { ok: false, code: "unavailable" };
+    const verifyArgs: VerifySiteReleaseArgs = {
+      tenant: consumer.tenant,
+      deployment: consumer.deployment,
+      principal: args.caller.principal,
+      sessionRef: args.caller.sessionRef,
+      grantId: args.grantId,
+      capability: args.capability,
+      target: { kind: args.target.kind, value: args.target.value },
+      entries: args.entries.map((e) => (e.version === undefined ? { host: e.host, ref: e.ref } : { host: e.host, ref: e.ref, version: e.version })),
+      approverRef: resolved.approverRef,
+    };
+    let answer: unknown;
+    try {
+      answer = await within(() => verifySiteRelease.call(deps.verifier, verifyArgs), verifyMs, deps.waitUntil);
+    } catch {
+      return { ok: false, code: "unavailable" };
+    }
+    const grant = grantOf(answer, deps.now());
+    if (grant === null) return verifierRefusal(answer);
+
+    // step 5: every entry fetched, only now (V5); the first failure refuses the set
+    const materials: unknown[] = [];
+    for (const e of args.entries) {
+      const fetched = await fetchOne(vault, resolved, e.ref, e.version, connect);
+      if (!fetched.ok) return fetched;
+      materials.push(fetched.material);
+    }
+
+    // step 6: every entry checked against its own host, at one instant read
+    // after the last fetch; one failure refuses the whole set. An entry whose
+    // own limit has passed is entry_inactive (checkMaterial); a grant that
+    // expired while the entries were fetched is no_grant (review F1).
+    const at = deps.now();
+    const out: Array<{ host: string; ref: string; fields: ReleasedField[]; locators: Locator[] }> = [];
+    let notAfter = grant.expiresAtMs;
+    for (const [i, e] of args.entries.entries()) {
+      const checked = checkMaterial(materials[i], e.host, e.version, at);
+      if (!checked.ok) return { ok: false, code: checked.code };
+      out.push({ host: e.host, ref: e.ref, fields: checked.fields, locators: checked.locators });
+      if (checked.notAfter !== undefined) notAfter = Math.min(notAfter, checked.notAfter);
+    }
+    if (grant.expiresAtMs <= at) return { ok: false, code: "no_grant" };
+
+    // step 7: all or nothing, in the request's order, one lease
+    return { ok: true, entries: out, leaseSeconds: grant.leaseSeconds, notAfter };
+  }
+
+  async function releaseChecked(consumer: CheckedConsumer, config: VaultConfig, args: ValidReleaseArgs, line: AuditEntry): Promise<ReleaseResult> {
+    const ready = await beforeVerify(consumer, config, args.caller.principal, [args], line);
+    if (!ready.ok) return ready;
+    const { resolved, vault, connect } = ready;
 
     // step 4: verify, with identity from props only (V7)
     const verifyArgs: VerifyForReleaseArgs = {
@@ -463,20 +636,18 @@ export function createConsumerApi(props: unknown, deps: ConsumerDeps): ServedCon
       return { ok: false, code: "unavailable" };
     }
     const grant = grantOf(answer, deps.now());
-    if (grant === null) return { ok: false, code: "no_grant" };
+    if (grant === null) return verifierRefusal(answer);
 
     // step 5: only now, the fetch (V5)
-    const opts: { version?: string } = args.version === undefined ? {} : { version: args.version };
-    let material: unknown;
-    try {
-      material = await adapterCall(() => vault.fetchEntry(resolved.scope, args.ref, opts), connect);
-    } catch (e) {
-      return fetchRefusal(e);
-    }
+    const fetched = await fetchOne(vault, resolved, args.ref, args.version, connect);
+    if (!fetched.ok) return fetched;
 
-    // step 6: the vault Worker's own checks
-    const checked = checkMaterial(material, args, deps.now());
+    // step 6: the vault Worker's own checks, at one instant read after the
+    // fetch; a grant that expired during the fetch releases nothing (review F1)
+    const at = deps.now();
+    const checked = checkMaterial(fetched.material, args.target.value, args.version, at);
     if (!checked.ok) return { ok: false, code: checked.code };
+    if (grant.expiresAtMs <= at) return { ok: false, code: "no_grant" };
 
     // step 7
     const notAfter = checked.notAfter === undefined ? grant.expiresAtMs : Math.min(checked.notAfter, grant.expiresAtMs);

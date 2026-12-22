@@ -17,7 +17,8 @@ import {
   type DirectoryUser,
 } from "@papers-please/contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deviceColumnsOf, rowById } from "../../src/user/approvals";
+import v3Json from "../../../../clients/pp/testdata/wire/approvals-v3.json";
+import { deviceColumnsOf, displaySnapshotDigestOf, rowById } from "../../src/user/approvals";
 import { revoke as revokeGrant } from "../../src/user/grants";
 import {
   createDeviceApproval,
@@ -39,7 +40,7 @@ import {
   type VerifiedDeviceCall,
 } from "../../src/user/device-service";
 import { applyDecision } from "../../src/user/decide-service";
-import { approvalsRpc } from "../../src/user/create-service";
+import { approvalsRpc, createApprovalFor, type CreateApprovalInput } from "../../src/user/create-service";
 import { approverRefOf } from "../../src/user/approver-ref";
 import { getDevice, insertDevice, revokeDevice, type NewDevice } from "../../src/user/devices";
 import { listHistory } from "../../src/user/history";
@@ -106,6 +107,8 @@ interface BindingOpts {
   passEnv?: string[];
   context?: unknown[];
   deviceId?: string;
+  /** `pp run --no-masking`: the binding carries `masking: "off"` as its last member (#77 NM1). */
+  unmasked?: boolean;
 }
 
 /** A collected `script` entry (PROTOCOL §10.3) whose one fact is `script files` = `value`. */
@@ -127,6 +130,7 @@ async function bodyFor(key: Key, o: BindingOpts = {}): Promise<{ binding: Record
     ],
     passEnv: o.passEnv ?? [],
     context: o.context ?? [],
+    ...(o.unmasked === true ? { masking: "off" } : {}),
   };
   const v = validateBinding(structuredClone(binding), { allowCodeLoadingPassEnv: true });
   const requestDigest = v.ok ? await requestDigestHex(v.binding) : "0".repeat(64);
@@ -1639,6 +1643,7 @@ describe("revokeOwnDevice (D33 cascade)", () => {
           assurance: "tpm",
           entryRefs: ["cf-acct", "cf-prod-ref-marker"],
           releaseRef: null,
+          releaseSet: false,
           gitCollected: true,
           fieldsFit: true,
         });
@@ -1909,6 +1914,359 @@ describe("createDeviceApproval: the standing input (standing approvals Card E)",
         expect(approvalCount(s)).toBe(0);
         expect(standingLines(s)).toEqual([]);
         expect(s.storage.sql.exec<{ uses: number }>("SELECT uses FROM standing WHERE standingId = ?", row.standingId).one().uses).toBe(0);
+      },
+      { clock: clock() },
+    );
+  });
+});
+
+// #77 NM5, NM6: device.noMasking, checked at create before createApprovalFor (and so before standing matching), and
+// again at release.
+describe("createDeviceApproval and deviceRelease: device.noMasking (#77 NM5, NM6)", () => {
+  const REFS = ["cf-prod-ref-marker", "cf-acct"];
+  const allowing = (o: Partial<TenantPolicy["device"]> = {}): TenantPolicy => policyWith({ noMasking: { entries: REFS, minAssurance: "tpm" }, ...o });
+  const standingOn = (p: TenantPolicy): TenantPolicy =>
+    // minAssurance above the tpm device: a request that reached standing matching writes a standing.excluded line
+    ({ ...p, standing: { ...DEFAULT_POLICY.standing, enabled: true, minAssurance: "enclave-app-bound" } }) as TenantPolicy;
+  const standingLines = (s: UserState) => listHistory(s, 200).filter((h) => h.event.startsWith("standing.") && h.event !== "standing.created");
+  const refusals = (lines: string[]) => deviceLines(lines, "device.refused").map((l) => JSON.parse(l.slice("AUDIT ".length)) as Record<string, unknown>);
+
+  it("createDeviceApproval of an unmasked request under the default policy answers refused/policy, inserts no approval, writes one device.refused line with refusal masking, and calls no standing matcher", async () => {
+    await inUserDo(
+      async (s, t) => {
+        await enrolled(s);
+        const key = await newKey();
+        seedDevice(s, key);
+        const row = await makeRow(
+          s,
+          configuredRaw(deviceMatcher(key.deviceId, { cwd: { eq: "/home/u/secret-project" }, program: { eq: "/usr/bin/wrangler" }, requestLine: { re: "wrangler deploy .*" }, env: [{ name: "TOKEN", ref: "cf-prod-ref-marker", field: "credential" }, { name: "ACCOUNT", ref: "cf-acct", field: "account id" }], passEnv: [], conditions: [] })),
+          { credentialRef: (await import("../../src/util/lp")).ref12Sync("Y3JlZC0x") },
+        );
+        const lines = captureLog();
+        const r = await createDeviceApproval(s, createArgs(s, key, await bodyFor(key, { unmasked: true }), { policy: standingOn(policyWith()) }), deps());
+        await t.settle();
+        expect(r).toStrictEqual({ status: "refused", code: "policy" });
+        expect(approvalCount(s)).toBe(0);
+        const refused = refusals(lines);
+        expect(refused).toHaveLength(1);
+        expect(refused[0]).toMatchObject({ event: "device.refused", tenant: "acme", refusal: "masking", code: "policy" });
+        expect(Object.keys(refused[0]!).sort()).toStrictEqual(["code", "deployment", "deviceRef", "event", "refusal", "tenant", "ts", "userRef"]);
+        // no request content in any line
+        for (const l of lines) for (const marker of ["prod-argv-marker", "cf-prod-ref-marker", "secret-project", "laptop-name-marker"]) expect(l).not.toContain(marker);
+        // standing matching never ran: no standing line, the row unused
+        expect(standingLines(s)).toEqual([]);
+        expect(s.storage.sql.exec<{ uses: number }>("SELECT uses FROM standing WHERE standingId = ?", row.standingId).one().uses).toBe(0);
+        // the refusal came before createApprovalFor (which inserts the approval and runs standing matching); the same
+        // request masked gets past the policy check
+        const masked = await createDeviceApproval(s, createArgs(s, key, await bodyFor(key), { policy: standingOn(policyWith()) }), deps());
+        expect(masked).toMatchObject({ status: "pending" });
+        // control for the "no standing line" check above: the masked twin reached standing matching and left a line
+        await t.settle();
+        expect(standingLines(s).map((h) => h.event)).toContain("standing.excluded");
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("allowed by policy, it is created pending", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const key = await newKey();
+        seedDevice(s, key);
+        for (const policy of [allowing(), policyWith({ noMasking: { entries: ["*"], minAssurance: "tpm" } })]) {
+          const r = await createDeviceApproval(s, createArgs(s, key, await bodyFor(key, { unmasked: true }), { policy }), deps());
+          expect(r).toMatchObject({ status: "pending", notified: 1 });
+          expect(rowById(s.storage.sql, (r as { approvalId: string }).approvalId)!.state).toBe("pending");
+        }
+        // one entry missing from the list, or the device below the floor: refused
+        for (const policy of [policyWith({ noMasking: { entries: ["cf-acct"], minAssurance: "tpm" } }), policyWith({ noMasking: { entries: ["*"], minAssurance: "enclave-app-bound" } })]) {
+          expect(await createDeviceApproval(s, createArgs(s, key, await bodyFor(key, { unmasked: true }), { policy }), deps())).toStrictEqual({ status: "refused", code: "policy" });
+        }
+        expect(approvalCount(s)).toBe(2);
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("release re-check: policy tightened between approve and release (entry removed from noMasking.entries, or minAssurance raised above the device) answers policy, leaves the grant unredeemed, writes one masking line; restoring the policy then releases", async () => {
+    for (const tightened of [policyWith({ noMasking: { entries: ["cf-acct"], minAssurance: "tpm" } }), policyWith({ noMasking: { entries: REFS, minAssurance: "enclave-app-bound" } }), policyWith()]) {
+      await inUserDo(
+        async (s, t) => {
+          await enrolled(s);
+          const key = await newKey();
+          seedDevice(s, key);
+          const body = await bodyFor(key, { unmasked: true });
+          const c = await createDeviceApproval(s, createArgs(s, key, body, { policy: allowing() }), deps());
+          if (!("status" in c) || c.status !== "pending") throw new Error(JSON.stringify(c));
+          approve(s, c.approvalId);
+          const text = releaseBodyText({ approvalId: c.approvalId, requestDigest: body.requestDigest, recipientKey: body.binding.recipientKey as string });
+          const lines = captureLog();
+          expect(await deviceRelease(s, releaseArgs(s, key, text, { policy: tightened }), deps())).toStrictEqual({ ok: false, code: "policy" });
+          expect(grantOf(s, c.approvalId)).toStrictEqual({ consumedAt: null, releasedAt: null });
+          await t.settle();
+          expect(refusals(lines).map((l) => l.refusal)).toStrictEqual(["masking"]);
+          for (const l of lines) for (const marker of ["prod-argv-marker", "cf-prod-ref-marker", "secret-project", "laptop-name-marker"]) expect(l).not.toContain(marker);
+          expect((await deviceRelease(s, releaseArgs(s, key, text, { policy: allowing() }), deps())).ok).toBe(true);
+          vi.restoreAllMocks();
+        },
+        { clock: clock() },
+      );
+    }
+  });
+
+  // H1: the stored binding and the stored masking column (what the page showed) must agree at release, as S4 checks
+  // for timed standing; a disagreement is a damaged stored row: unavailable, nothing marked, no line
+  it("release refuses a stored binding whose masking disagrees with the stored masking column (unmasked with the column cleared, masked with it set to off) as unavailable, leaving the grant unredeemed; restoring the column then releases", async () => {
+    for (const c of [
+      { unmasked: true, tampered: null, restored: "off" },
+      { unmasked: false, tampered: "off", restored: null },
+    ]) {
+      await inUserDo(
+        async (s, t) => {
+          await enrolled(s);
+          const key = await newKey();
+          seedDevice(s, key);
+          const body = await bodyFor(key, c.unmasked ? { unmasked: true } : {});
+          const created = await createDeviceApproval(s, createArgs(s, key, body, { policy: allowing() }), deps());
+          if (!("status" in created) || created.status !== "pending") throw new Error(JSON.stringify(created));
+          approve(s, created.approvalId);
+          s.storage.sql.exec("UPDATE approval SET masking = ? WHERE approvalId = ?", c.tampered, created.approvalId);
+          const text = releaseBodyText({ approvalId: created.approvalId, requestDigest: body.requestDigest, recipientKey: body.binding.recipientKey as string });
+          const lines = captureLog();
+          expect(await deviceRelease(s, releaseArgs(s, key, text, { policy: allowing() }), deps()), JSON.stringify(c)).toStrictEqual({ ok: false, code: "unavailable" });
+          expect(grantOf(s, created.approvalId)).toStrictEqual({ consumedAt: null, releasedAt: null });
+          await t.settle();
+          expect(refusals(lines)).toStrictEqual([]);
+          for (const l of lines) for (const marker of ["prod-argv-marker", "cf-prod-ref-marker", "secret-project", "laptop-name-marker"]) expect(l).not.toContain(marker);
+          // control: with the column as the binding says, the same release goes through
+          s.storage.sql.exec("UPDATE approval SET masking = ? WHERE approvalId = ?", c.restored, created.approvalId);
+          expect((await deviceRelease(s, releaseArgs(s, key, text, { policy: allowing() }), deps())).ok).toBe(true);
+          vi.restoreAllMocks();
+        },
+        { clock: clock() },
+      );
+    }
+  });
+
+  // H1: the column changed after prepareRelease read it (deviceRelease runs synchronously up to prepareRelease's
+  // digest await, so a write right after the call lands between the two reads) is caught by the transaction's own check
+  it("release refuses unavailable when the masking column changes between prepareRelease and the transaction, leaving the grant unredeemed", async () => {
+    for (const c of [
+      { unmasked: true, tampered: null },
+      { unmasked: false, tampered: "off" },
+    ]) {
+      await inUserDo(
+        async (s) => {
+          await enrolled(s);
+          const key = await newKey();
+          seedDevice(s, key);
+          const body = await bodyFor(key, c.unmasked ? { unmasked: true } : {});
+          const created = await createDeviceApproval(s, createArgs(s, key, body, { policy: allowing() }), deps());
+          if (!("status" in created) || created.status !== "pending") throw new Error(JSON.stringify(created));
+          approve(s, created.approvalId);
+          const text = releaseBodyText({ approvalId: created.approvalId, requestDigest: body.requestDigest, recipientKey: body.binding.recipientKey as string });
+          const pending = deviceRelease(s, releaseArgs(s, key, text, { policy: allowing() }), deps());
+          s.storage.sql.exec("UPDATE approval SET masking = ? WHERE approvalId = ?", c.tampered, created.approvalId);
+          expect(await pending, JSON.stringify(c)).toStrictEqual({ ok: false, code: "unavailable" });
+          expect(grantOf(s, created.approvalId)).toStrictEqual({ consumedAt: null, releasedAt: null });
+        },
+        { clock: clock() },
+      );
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// S1: revision 3 bodies (script-review plan SR-D2, SR-D3, SR-D8, SR-D9, SR-D10)
+
+describe("createDeviceApproval with a revision 3 body (S1)", () => {
+  type Raw = Record<string, unknown>;
+  const V3 = v3Json.request.body as unknown as { binding: Raw; review: Raw };
+  const INTENT = V3.binding.intent as string;
+
+  /** wire/approvals-v3.json's body for `key`, edited, with its request digest recomputed. */
+  async function v3Body(key: Key, edit: (b: { binding: Raw; review?: Raw }) => void = () => undefined): Promise<Raw> {
+    const b = structuredClone({ binding: V3.binding, review: V3.review }) as { binding: Raw; review?: Raw };
+    b.binding.deviceId = key.deviceId;
+    edit(b);
+    const v = validateBinding(structuredClone(b.binding), { allowCodeLoadingPassEnv: true });
+    const requestDigest = v.ok ? await requestDigestHex(v.binding) : "0".repeat(64);
+    return { binding: b.binding, requestDigest, ...(b.review !== undefined ? { review: b.review } : {}) };
+  }
+
+  /** Deps that record what reaches `createApprovalFor`. */
+  function capturing(): { deps: DeviceServiceDeps; inputs: CreateApprovalInput[] } {
+    const inputs: CreateApprovalInput[] = [];
+    const base = deps();
+    return {
+      inputs,
+      deps: {
+        ...base,
+        createApprovalFor: (s, input, d) => {
+          inputs.push(input);
+          return createApprovalFor(s, input, d);
+        },
+      },
+    };
+  }
+
+  // the vector's binding: git dirty with untracked files; this test is about the review, not D32
+  const policy = () => policyWith({ minAssurance: "software" });
+
+  it("the intent becomes the record's reason and so changes displaySnapshotDigest, not displayDigest", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const key = await newKey();
+        seedDevice(s, key);
+        const recipientKey = (await newKey()).publicKey;
+        const withIntent = await v3Body(key, (b) => void (b.binding.recipientKey = recipientKey));
+        const without = await v3Body(key, (b) => {
+          b.binding.recipientKey = recipientKey;
+          delete b.binding.intent;
+          delete b.review;
+        });
+        const r1 = await createDeviceApproval(s, createArgs(s, key, withIntent, { policy: policy() }), deps());
+        const r2 = await createDeviceApproval(s, createArgs(s, key, without, { policy: policy() }), deps());
+        expect(r1).toMatchObject({ status: "pending" });
+        expect(r2).toMatchObject({ status: "pending" });
+        const a = rowById(s.storage.sql, (r1 as { approvalId: string }).approvalId)!;
+        const b = rowById(s.storage.sql, (r2 as { approvalId: string }).approvalId)!;
+        expect(a.reason).toBe(INTENT);
+        expect(b.reason).toBeNull();
+        expect(a.displayDigest).toBe(b.displayDigest);
+        expect(a.action).toBe(b.action);
+        expect(a.requestDigest).not.toBe(b.requestDigest);
+        expect(a.displaySnapshotDigest).not.toBe(b.displaySnapshotDigest);
+        // the snapshot digest is the stored record's, reason included
+        expect(await displaySnapshotDigestOf({ ...a, tenant: "acme" })).toBe(a.displaySnapshotDigest);
+        expect(await displaySnapshotDigestOf({ ...a, tenant: "acme", reason: null })).not.toBe(a.displaySnapshotDigest);
+        // the device history row carries no content: no intent (B7, invariant 5); the owner's read-time review join (S3, SR-D20) may show it
+        expect(JSON.stringify(listHistory(s, 50).map((h) => h.entry))).not.toContain(INTENT);
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("the review material reaches createApprovalFor as input.review with the trigger verdict, over the device row's own assurance", async () => {
+    for (const assurance of ["enclave-app-bound", "tpm", "software"] as const) {
+      await inUserDo(
+        async (s) => {
+          await enrolled(s);
+          const key = await newKey();
+          seedDevice(s, key, { assurance });
+          const c = capturing();
+          const r = await createDeviceApproval(s, createArgs(s, key, await v3Body(key), { policy: policy() }), c.deps);
+          expect(r, assurance).toMatchObject({ status: "pending" });
+          expect(c.inputs, assurance).toHaveLength(1);
+          const input = c.inputs[0]!;
+          expect(input.request.reason).toBe(INTENT);
+          const review = input.review!;
+          expect(review.kind).toBe("device");
+          if (review.revision !== 3) throw new Error("expected revision 3");
+          expect(review.material.files.map((f) => [f.role, f.kind])).toEqual([
+            ["program", "binary"],
+            ["argument", "text"],
+            ["import", "text"],
+          ]);
+          expect(review.material.contents.map((x) => x.idx)).toEqual([1, 2]);
+          // an honest `bash deploy.sh` from /usr/bin: the interpreter's binary record is not unverified at any level
+          expect(review.verdict, assurance).toEqual({ review: true, reasons: ["text-file", "unresolved"], unverified: false, unverifiedFiles: [] });
+          // the device row's assurance decides a withheld import: trusted at enclave-app-bound, unverified below it
+          const withheld = await v3Body(key, (b) => void delete ((b.review!.files as Raw[])[2]!).content);
+          const r2 = await createDeviceApproval(s, createArgs(s, key, withheld, { policy: policy() }), c.deps);
+          expect(r2, assurance).toMatchObject({ status: "pending" });
+          const v2 = c.inputs[1]!.review!;
+          if (v2.revision !== 3) throw new Error("expected revision 3");
+          if (assurance === "enclave-app-bound") expect(v2.verdict).toEqual({ review: true, reasons: ["text-file", "unresolved"], unverified: false, unverifiedFiles: [] });
+          else expect(v2.verdict, assurance).toEqual({ review: true, reasons: ["text-file", "unverified-file", "unresolved"], unverified: true, unverifiedFiles: [0, 2] });
+        },
+        { clock: clock() },
+      );
+    }
+  });
+
+  it("a revision 1/2 body reaches createApprovalFor with a verdict only and no reason", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const key = await newKey();
+        seedDevice(s, key);
+        const c = capturing();
+        const body = await v3Body(key, (b) => {
+          delete b.binding.intent;
+          delete b.review;
+        });
+        expect(await createDeviceApproval(s, createArgs(s, key, body, { policy: policy() }), c.deps)).toMatchObject({ status: "pending" });
+        const input = c.inputs[0]!;
+        expect(input.request.reason).toBeUndefined();
+        // the vector's script fact counts 3 files: in scope, later reviewMissing under the gate
+        expect(input.review).toEqual({ kind: "device", revision: 2, verdict: { review: true, reasons: ["script-files", "legacy-assurance"], unverified: false, unverifiedFiles: [] } });
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("the UserDO checks again: a mismatched review or an unpaired intent is refused invalid_request, nothing inserted, one device.refused line without a path", async () => {
+    await inUserDo(
+      async (s, t) => {
+        await enrolled(s);
+        const key = await newKey();
+        seedDevice(s, key);
+        const lines = captureLog();
+        const bad = [
+          await v3Body(key, (b) => void ((b.review!.files as Raw[])[1]!.sha256 = "0".repeat(64))),
+          await v3Body(key, (b) => void ((b.review!.unresolved as Raw[])[0]!.why = "outside")),
+          await v3Body(key, (b) => void delete b.review),
+          await v3Body(key, (b) => void delete b.binding.intent),
+          await v3Body(key, (b) => void (b.review!.extra = true)),
+        ];
+        for (const body of bad) {
+          expect(await createDeviceApproval(s, createArgs(s, key, body, { policy: policy() }), deps())).toEqual({ status: "refused", code: "invalid_request" });
+        }
+        expect(approvalCount(s)).toBe(0);
+        await t.settle();
+        const refused = deviceLines(lines, "device.refused");
+        expect(refused).toHaveLength(bad.length);
+        for (const l of refused) expect(l).toContain('"code":"invalid_request"');
+        const all = lines.join("\n");
+        for (const m of ["/home/dev", "deploy.sh", "L2hvbWUvZGV2", "get.example.invalid", INTENT]) expect(all).not.toContain(m);
+      },
+      { clock: clock() },
+    );
+  });
+
+  it("a request carrying a reason that is not its binding's intent is refused by createApprovalFor (checkDevice)", async () => {
+    await inUserDo(
+      async (s) => {
+        await enrolled(s);
+        const key = await newKey();
+        seedDevice(s, key);
+        for (const [edit, reason] of [
+          [(b: { binding: Raw; review?: Raw }) => void b, "Something else entirely"],
+          [(b: { binding: Raw; review?: Raw }) => void b, undefined],
+          [
+            (b: { binding: Raw; review?: Raw }) => {
+              delete b.binding.intent;
+              delete b.review;
+            },
+            INTENT,
+          ],
+        ] as const) {
+          const c: DeviceServiceDeps = {
+            ...deps(),
+            createApprovalFor: (st, input, d) => {
+              const request = { ...input.request };
+              if (reason === undefined) delete request.reason;
+              else request.reason = reason;
+              return createApprovalFor(st, { ...input, request }, d);
+            },
+          };
+          const body = await v3Body(key, edit);
+          expect(await createDeviceApproval(s, createArgs(s, key, body, { policy: policy() }), c)).toEqual({ status: "refused", code: "invalid_request" });
+        }
+        expect(approvalCount(s)).toBe(0);
       },
       { clock: clock() },
     );

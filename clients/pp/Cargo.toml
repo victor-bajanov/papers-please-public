@@ -16,6 +16,7 @@ members = [
     "crates/pp-hpke",
     "crates/pp-api",
     "crates/pp-cli",
+    "crates/pp-ssh",
 ]
 
 [workspace.package]
@@ -34,6 +35,7 @@ pp-sign = { path = "crates/pp-sign" }
 pp-hpke = { path = "crates/pp-hpke" }
 pp-api = { path = "crates/pp-api" }
 pp-cli = { path = "crates/pp-cli" }
+pp-ssh = { path = "crates/pp-ssh" }
 
 # External crates (plan §3 and Q2), exact pins.
 aho-corasick = { version = "=1.1.5" }

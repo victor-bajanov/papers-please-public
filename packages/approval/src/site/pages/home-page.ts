@@ -4,7 +4,10 @@
  * approvals, each headed by its plain action description (§4.8); their
  * device status (passkeys and push subscriptions, with links to
  * `/devices`); and their own recent history, which alone among the site's
- * pages shows the user's own display snapshots and reasons (Q16).
+ * pages shows the user's own display snapshots and reasons (Q16). A
+ * reviewed approval's rows carry a fixed verdict chip from the chain facts,
+ * and, while retained (30 days, SR-D20, SR-D39), the agent's intent and the
+ * model's description once, quoted and labelled (card UI).
  * Everything is cleaned and escaped; no script.
  */
 import type { ApprovalRecord } from "@papers-please/contract";
@@ -15,6 +18,9 @@ import { isId } from "../../util/ids";
 import { escapeHtml, htmlResponse } from "../headers";
 import { formatTime, isolated, text } from "./approval-page";
 import { STANDING_DECISION_ISSUER } from "./approval-blocks";
+import { isolatedQuote, REVIEW_TEXT } from "./review-box";
+import { LIMITS, REVIEW_LIMITS } from "@papers-please/contract";
+import { visiblyBlank } from "../../util/clean-text";
 import { renderLayout } from "./layout";
 
 export interface HomePageInput {
@@ -37,6 +43,8 @@ const EVENT_LABEL: Readonly<Record<string, string>> = Object.freeze({
   "approval.failed": "Failed",
   "approval.refused": "Refused",
   "subscription.removed": "Device notifications stopped",
+  // fixed words only: the row carries refs and the review's fixed facts, never request content (SR-D53)
+  "review.admin-read": "An admin read the review of this request",
 });
 
 function pendingList(p: HomePageInput["pending"]): string {
@@ -82,18 +90,57 @@ function labelOf(r: HistoryRow): string {
   return EVENT_LABEL[r.event]!;
 }
 
+/** The verdict chip of a reviewed approval's row (fixed words from the chain facts only), or "". */
+function verdictChip(r: HistoryRow): string {
+  const f = r.review?.facts;
+  if (f === undefined || f === null) return "";
+  let chip: [string, string] | null = null;
+  if (f.dangerous === true) chip = ["red", "Review: flagged as dangerous"];
+  else if (f.result === "matches") {
+    chip = Array.isArray(f.reasonCodes) && f.reasonCodes.includes("unused-secret") ? ["amber", "Review: unused secret"] : ["green", "Review: matches"];
+  }
+  else if (f.result === "incomplete") chip = ["red", "Review: incomplete"];
+  else if (f.result === "contradicts") chip = ["red", "Review: contradicts"];
+  else if (f.result === "not-reviewed") chip = ["amber", "Not reviewed"];
+  else if (f.result === "out-of-scope") chip = ["grey", "Not in review scope"];
+  return chip === null ? "" : ` <span class="verdict verdict-${chip[0]}">${escapeHtml(chip[1])}</span>`;
+}
+
+/** While retained (SR-D20): the intent and the model's description, quoted and labelled; nothing once purged (SR-D39). */
+function reviewTexts(r: HistoryRow): string {
+  const v = r.review;
+  if (v === undefined || v === null) return "";
+  let html = "";
+  if (typeof v.intent === "string" && !visiblyBlank(v.intent)) html += `<br><span class="muted">${escapeHtml(REVIEW_TEXT.agentSays)}:</span> ${isolatedQuote(v.intent, "reason", LIMITS.reason)}`;
+  if (typeof v.description === "string" && !visiblyBlank(v.description)) {
+    html += `<br><span class="muted">${escapeHtml(REVIEW_TEXT.model)}:</span> ${isolatedQuote(v.description, "review-description", REVIEW_LIMITS.description)}`;
+  }
+  return html;
+}
+
 function historyList(rows: HistoryRow[]): string {
   const shown = rows.filter((r) => EVENT_LABEL[r.event] !== undefined);
   if (shown.length === 0) return '<p class="muted">No history yet.</p>';
+  // a review's texts once per approval, on its newest row (the list is newest first)
+  const texted = new Set<string>();
   return (
     '<ul class="plain">' +
     shown
       .map((r) => {
         const action = snapshotAction(r.entry);
         const reason = typeof r.entry.reason === "string" ? r.entry.reason : null;
-        let li = `<strong>${escapeHtml(labelOf(r))}</strong> <span class="muted">${escapeHtml(formatTime(r.ts))}</span>`;
+        let li = `<strong>${escapeHtml(labelOf(r))}</strong> <span class="muted">${escapeHtml(formatTime(r.ts))}</span>${verdictChip(r)}`;
         if (action !== null) li += r.approvalId !== null && isId(r.approvalId) ? `<br><a href="/r/${escapeHtml(r.approvalId)}">${isolated(action)}</a>` : `<br>${isolated(action)}`;
+        // an admin read carries no action (its snapshot is the review's facts): link the request with fixed text (SR-D53)
+        else if (r.event === "review.admin-read" && r.approvalId !== null && isId(r.approvalId)) li += `<br><a href="/r/${escapeHtml(r.approvalId)}">Open this request</a>`;
         if (reason !== null) li += `<br><span class="muted">Stated reason (not verified): ${isolated(reason)}</span>`;
+        if (r.approvalId !== null && !texted.has(r.approvalId)) {
+          const t = reviewTexts(r);
+          if (t !== "") {
+            texted.add(r.approvalId);
+            li += t;
+          }
+        }
         return `<li>${li}</li>`;
       })
       .join("") +

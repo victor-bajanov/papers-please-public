@@ -230,8 +230,8 @@ fn a_nonce_store_purges_only_expired_records() {
 }
 
 #[test]
-fn at_path_other_than_the_seven_targets_is_refused_before_verification() {
-    assert_eq!(TARGETS.len(), 7);
+fn at_path_other_than_the_nine_targets_is_refused_before_verification() {
+    assert_eq!(TARGETS.len(), 9);
     let key = key();
     let s = signed(&key);
     let h = headers(&s);
@@ -268,7 +268,7 @@ fn at_path_other_than_the_seven_targets_is_refused_before_verification() {
 }
 
 #[test]
-fn every_one_of_the_seven_targets_is_signable_and_verifiable() {
+fn every_one_of_the_nine_targets_is_signable_and_verifiable() {
     let key = key();
     for path in TARGETS {
         let s =

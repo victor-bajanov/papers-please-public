@@ -21,12 +21,24 @@ use crate::error::{ApiError, Unexpected};
 
 /// The `retryAfterSeconds` the client uses is at most this (PROTOCOL.md §14.1).
 pub const RETRY_AFTER_CAP: u64 = 60;
+/// An `approvals` create refusal's `retryAfterSeconds` is at most this: a day, the longest
+/// limit window. The client prints it and exits rather than sleeping (PROTOCOL.md §14.1).
+pub const CREATE_WAIT_CAP: u64 = 86_400;
 /// `waitMs` is at most this (PROTOCOL.md §13.6).
 pub const WAIT_MS_MAX: u32 = 25_000;
 /// The client reads at most this many bytes of a response (PROTOCOL.md §3).
 pub const RESPONSE_MAX: usize = 1_048_576;
 /// Request bodies are at most this many bytes (PROTOCOL.md §3).
 pub const REQUEST_MAX: usize = 65_536;
+/// Request bodies of `approvals/sign` and `sign` are at most this many bytes (PROTOCOL.md §3, plan
+/// SB8).
+pub const SIGN_REQUEST_MAX: usize = 1_835_008;
+/// Request bodies of `approvals` are at most this many bytes (protocol revision 3, plan SR-D5): the
+/// review member carries up to 1 MiB of text as base64url.
+pub const APPROVALS_REQUEST_MAX: usize = 1_835_008;
+/// The lowest `hello` contract that takes `binding.intent` and the review member (protocol
+/// revision 3, plan SR-D4). `pp run` sends neither to a server below it.
+pub const INTENT_CONTRACT: u64 = 3;
 /// The action a server returns is at most this many UTF-16 code units (PROTOCOL.md §13.5).
 pub const ACTION_MAX_UNITS: usize = pp_core::display::MAX_ACTION;
 
@@ -34,7 +46,7 @@ pub const ACTION_MAX_UNITS: usize = pp_core::display::MAX_ACTION;
 // Endpoints
 // ---------------------------------------------------------------------------------------------
 
-/// The seven endpoints (PROTOCOL.md §13.1).
+/// The nine endpoints (PROTOCOL.md §13.1); the client calls the first seven.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Endpoint {
     Hello,
@@ -44,11 +56,15 @@ pub enum Endpoint {
     ApprovalsGet,
     ApprovalsCancel,
     Release,
+    /// `approvals/sign` (PROTOCOL.md §13.10).
+    SignApproval,
+    /// `sign` (PROTOCOL.md §13.11).
+    Sign,
 }
 
 impl Endpoint {
     /// Every endpoint, in PROTOCOL.md order.
-    pub const ALL: [Endpoint; 7] = [
+    pub const ALL: [Endpoint; 9] = [
         Endpoint::Hello,
         Endpoint::Enrol,
         Endpoint::EnrolStatus,
@@ -56,6 +72,8 @@ impl Endpoint {
         Endpoint::ApprovalsGet,
         Endpoint::ApprovalsCancel,
         Endpoint::Release,
+        Endpoint::SignApproval,
+        Endpoint::Sign,
     ];
 
     /// The exact request target, which is also `@path`.
@@ -68,6 +86,8 @@ impl Endpoint {
             Endpoint::ApprovalsGet => "/device/v1/approvals/get",
             Endpoint::ApprovalsCancel => "/device/v1/approvals/cancel",
             Endpoint::Release => "/device/v1/release",
+            Endpoint::SignApproval => "/device/v1/approvals/sign",
+            Endpoint::Sign => "/device/v1/sign",
         }
     }
 
@@ -79,6 +99,15 @@ impl Endpoint {
     /// `hello` is the only unsigned call (PROTOCOL.md §13.2).
     pub fn is_signed(self) -> bool {
         self != Endpoint::Hello
+    }
+
+    /// The largest request body the target takes (PROTOCOL.md §13.1).
+    pub fn request_max(self) -> usize {
+        match self {
+            Endpoint::SignApproval | Endpoint::Sign => SIGN_REQUEST_MAX,
+            Endpoint::Approvals => APPROVALS_REQUEST_MAX,
+            _ => REQUEST_MAX,
+        }
     }
 }
 
@@ -206,23 +235,359 @@ impl EnrolRequest {
     }
 }
 
-/// `approvals`: `{ binding, requestDigest }`.
+/// `approvals`: `{ binding, requestDigest }`, or at revision 3 `{ binding, requestDigest, review }`
+/// with `binding.intent` (plan SR-D3: the two go together).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateApprovalRequest {
     pub binding: WireBinding,
     pub request_digest: String,
+    /// Revision 3: the script provider's records and text content (plan SR-D7).
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub review: Option<WireReview>,
+}
+
+/// Present means `Some`: `null` is refused, as the reference reader refuses it, instead of being
+/// read as absent (absent members default to `None`).
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+fn encode_error() -> ApiError {
+    ApiError::Local(crate::error::LocalError::Encode)
 }
 
 impl CreateApprovalRequest {
-    /// The request for a validated binding, with its `requestDigest` (PROTOCOL.md §6).
+    /// The revision 1/2 request for a validated binding without an intent, with its
+    /// `requestDigest` (PROTOCOL.md §6). A binding with an intent needs
+    /// [`CreateApprovalRequest::with_review`].
     pub fn new(binding: &CoreBinding) -> Result<CreateApprovalRequest, ApiError> {
-        let request_digest = pp_core::digest::request_digest_hex(binding)
-            .map_err(|_| ApiError::Local(crate::error::LocalError::Encode))?;
+        if binding.intent().is_some() {
+            return Err(encode_error());
+        }
+        let request_digest =
+            pp_core::digest::request_digest_hex(binding).map_err(|_| encode_error())?;
         Ok(CreateApprovalRequest {
             binding: WireBinding::from_core(binding),
             request_digest,
+            review: None,
         })
+    }
+
+    /// The revision 3 request: a binding with an intent and the review member. Refused locally
+    /// (never sent) when the binding has no intent, a list is over its cap, a record carries
+    /// content without being a text file bound by content, or the content is over 1 MiB in total
+    /// (plan SR-D7).
+    pub fn with_review(
+        binding: &CoreBinding,
+        review: WireReview,
+    ) -> Result<CreateApprovalRequest, ApiError> {
+        if binding.intent().is_none() || !review.within_caps() || !review.content_ok() {
+            return Err(encode_error());
+        }
+        let request_digest =
+            pp_core::digest::request_digest_hex(binding).map_err(|_| encode_error())?;
+        Ok(CreateApprovalRequest {
+            binding: WireBinding::from_core(binding),
+            request_digest,
+            review: Some(review),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The review member (protocol revision 3, plan SR-D7)
+// ---------------------------------------------------------------------------------------------
+
+/// Most file records: the program, 255 argument files and 32 imports.
+pub const REVIEW_MAX_FILES: usize = 288;
+/// Most argument files.
+pub const REVIEW_MAX_ARGUMENTS: usize = 255;
+/// Most followed imports.
+pub const REVIEW_MAX_IMPORTS: usize = 32;
+/// Most inline argv indices.
+pub const REVIEW_MAX_INLINE: usize = 16;
+/// Most unresolved entries.
+pub const REVIEW_MAX_UNRESOLVED: usize = 64;
+/// Most remote entries.
+pub const REVIEW_MAX_REMOTE: usize = 64;
+/// Longest path, in bytes.
+pub const REVIEW_PATH_MAX: usize = 4096;
+/// Longest remote target, in characters (clean ASCII).
+pub const REVIEW_TARGET_MAX: usize = 512;
+/// Most decoded text content one review member carries, in total.
+pub const REVIEW_CONTENT_MAX: usize = 1_048_576;
+
+/// `{ files, inline, unresolved, remote }`, in that order. Paths are base64url of the raw bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireReview {
+    pub files: Vec<WireReviewFile>,
+    /// argv indices of inline code (`bash -c`), ascending.
+    pub inline: Vec<u32>,
+    pub unresolved: Vec<WireUnresolved>,
+    pub remote: Vec<WireRemote>,
+}
+
+impl WireReview {
+    /// Whether every list is within its cap (files 1 to 288, inline 16, unresolved 64, remote
+    /// 64). The server checks these before it decodes any element (plan SR-D32).
+    pub fn within_caps(&self) -> bool {
+        (1..=REVIEW_MAX_FILES).contains(&self.files.len())
+            && self.inline.len() <= REVIEW_MAX_INLINE
+            && self.unresolved.len() <= REVIEW_MAX_UNRESOLVED
+            && self.remote.len() <= REVIEW_MAX_REMOTE
+    }
+
+    /// Whether content rides only on text files bound by content, at most
+    /// [`REVIEW_CONTENT_MAX`] decoded bytes in total (counted from the canonical base64url
+    /// length, as the server counts it).
+    pub fn content_ok(&self) -> bool {
+        let mut total = 0usize;
+        for f in &self.files {
+            if let Some(c) = &f.content {
+                if f.kind != ReviewKind::Text || f.binding != ReviewBinding::Content {
+                    return false;
+                }
+                total = total.saturating_add(c.len() / 4 * 3 + (c.len() % 4).saturating_sub(1));
+            }
+        }
+        total <= REVIEW_CONTENT_MAX
+    }
+}
+
+/// The role byte of a record: program 0x00, argument 0x01, import 0x02.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewRole {
+    Program,
+    Argument,
+    Import,
+}
+
+/// The kind byte of a record: binary 0x00, text 0x01.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewKind {
+    Binary,
+    Text,
+}
+
+/// How a file is bound: by content (with its SHA-256), by size only over 256 MiB, or by size only
+/// because it could not be read (PROTOCOL.md §10.3 tags 0x01, 0x00, 0x02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewBinding {
+    Content,
+    Over,
+    Unreadable,
+}
+
+/// A file's binding as the client builds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileBound {
+    /// Bound by content; `content` is the text sent for review (from the same read that hashed
+    /// it), `None` for a binary file or one past the content budget.
+    Content {
+        sha256: [u8; 32],
+        content: Option<Vec<u8>>,
+    },
+    Over,
+    Unreadable,
+}
+
+/// `{ path, real, role, size, x, kind, binding, sha256?, content? }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireReviewFile {
+    pub path: String,
+    pub real: String,
+    pub role: ReviewRole,
+    /// Decimal.
+    pub size: String,
+    pub x: bool,
+    pub kind: ReviewKind,
+    pub binding: ReviewBinding,
+    /// Lower-case hex; present exactly when bound by content.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sha256: Option<String>,
+    /// Canonical base64url of the bytes; only for a text file bound by content.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub content: Option<String>,
+}
+
+impl WireReviewFile {
+    /// A record from raw bytes.
+    pub fn new(
+        path: &[u8],
+        real: &[u8],
+        role: ReviewRole,
+        size: u64,
+        x: bool,
+        kind: ReviewKind,
+        bound: FileBound,
+    ) -> WireReviewFile {
+        let (binding, sha256, content) = match bound {
+            FileBound::Content { sha256, content } => (
+                ReviewBinding::Content,
+                Some(pp_core::hex::encode(&sha256)),
+                content.map(|c| encode_b64url(&c)),
+            ),
+            FileBound::Over => (ReviewBinding::Over, None, None),
+            FileBound::Unreadable => (ReviewBinding::Unreadable, None, None),
+        };
+        WireReviewFile {
+            path: encode_b64url(path),
+            real: encode_b64url(real),
+            role,
+            size: size.to_string(),
+            x,
+            kind,
+            binding,
+            sha256,
+            content,
+        }
+    }
+}
+
+/// Why a local import was not followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UnresolvedWhy {
+    Dynamic,
+    Outside,
+    Depth,
+    Count,
+    Size,
+    Unreadable,
+}
+
+impl UnresolvedWhy {
+    /// Every reason, in the vectors' order.
+    pub const ALL: [UnresolvedWhy; 6] = [
+        UnresolvedWhy::Dynamic,
+        UnresolvedWhy::Outside,
+        UnresolvedWhy::Depth,
+        UnresolvedWhy::Count,
+        UnresolvedWhy::Size,
+        UnresolvedWhy::Unreadable,
+    ];
+
+    /// The wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UnresolvedWhy::Dynamic => "dynamic",
+            UnresolvedWhy::Outside => "outside",
+            UnresolvedWhy::Depth => "depth",
+            UnresolvedWhy::Count => "count",
+            UnresolvedWhy::Size => "size",
+            UnresolvedWhy::Unreadable => "unreadable",
+        }
+    }
+}
+
+/// `{ path, why }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireUnresolved {
+    pub path: String,
+    pub why: UnresolvedWhy,
+}
+
+impl WireUnresolved {
+    pub fn new(path: &[u8], why: UnresolvedWhy) -> WireUnresolved {
+        WireUnresolved {
+            path: encode_b64url(path),
+            why,
+        }
+    }
+}
+
+/// What a line that fetches and runs remote code does (heuristic).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteKind {
+    #[serde(rename = "pipe-shell")]
+    PipeShell,
+    #[serde(rename = "download-exec")]
+    DownloadExec,
+    #[serde(rename = "pip")]
+    Pip,
+    #[serde(rename = "npm")]
+    Npm,
+    #[serde(rename = "git-clone")]
+    GitClone,
+    #[serde(rename = "docker")]
+    Docker,
+    #[serde(rename = "go-run")]
+    GoRun,
+    #[serde(rename = "eval-subst")]
+    EvalSubst,
+    #[serde(rename = "base64-shell")]
+    Base64Shell,
+}
+
+impl RemoteKind {
+    /// Every kind, in the vectors' order.
+    pub const ALL: [RemoteKind; 9] = [
+        RemoteKind::PipeShell,
+        RemoteKind::DownloadExec,
+        RemoteKind::Pip,
+        RemoteKind::Npm,
+        RemoteKind::GitClone,
+        RemoteKind::Docker,
+        RemoteKind::GoRun,
+        RemoteKind::EvalSubst,
+        RemoteKind::Base64Shell,
+    ];
+
+    /// The wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RemoteKind::PipeShell => "pipe-shell",
+            RemoteKind::DownloadExec => "download-exec",
+            RemoteKind::Pip => "pip",
+            RemoteKind::Npm => "npm",
+            RemoteKind::GitClone => "git-clone",
+            RemoteKind::Docker => "docker",
+            RemoteKind::GoRun => "go-run",
+            RemoteKind::EvalSubst => "eval-subst",
+            RemoteKind::Base64Shell => "base64-shell",
+        }
+    }
+}
+
+/// `{ file, line, kind, target }`; `file` names a record of the set (plan SR-D32).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireRemote {
+    pub file: String,
+    pub line: u32,
+    pub kind: RemoteKind,
+    pub target: String,
+}
+
+impl WireRemote {
+    pub fn new(file: &[u8], line: u32, kind: RemoteKind, target: &str) -> WireRemote {
+        WireRemote {
+            file: encode_b64url(file),
+            line,
+            kind,
+            target: target.to_owned(),
+        }
     }
 }
 
@@ -261,6 +626,151 @@ impl ReleaseRequest {
             approval_id: approval_id.as_str().to_owned(),
             request_digest: request_digest.to_owned(),
             recipient_key: encode_b64url(recipient_key),
+        }
+    }
+}
+
+/// The length of a base64url text, for hand-written `Debug` impls: data, messages, signatures,
+/// host keys and session ids never reach a log through `{:?}` (plan §4 invariant 5).
+struct Chars(usize);
+
+impl std::fmt::Debug for Chars {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} chars", self.0)
+    }
+}
+
+/// One `session-bind@openssh.com` as received (PROTOCOL.md §6.4): base64url of the host key blob,
+/// the session id and the host's signature blob, and the forwarding flag. `Debug` shows lengths.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WireBind {
+    pub host_key: String,
+    pub session_id: String,
+    pub signature: String,
+    pub forwarding: bool,
+}
+
+/// `login = { binds }`: every bind of the agent connection, in the order received.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WireLogin {
+    pub binds: Vec<WireBind>,
+}
+
+/// `repo = { root, origin? }`, as `pp ssh-sign` collected it (D15, SB29a). `Debug` shows lengths:
+/// a path can name a person.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WireRepo {
+    pub root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+/// `sshsig = { message, repo? }`: base64url of the message the signed data hashes; or, hash-only
+/// (plan SB28a, an SSHSIG asked for on the agent socket), `{ binds? }`: no message, no repo, and
+/// the session binds received on that agent connection when there were any.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WireSshsig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<WireRepo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binds: Option<Vec<WireBind>>,
+}
+
+/// The `sign` member of `approvals/sign` and `sign` (PROTOCOL.md §6.4, plan SB7), byte fields as
+/// canonical base64url. Member order is the vectors'. The caller checks every field against its
+/// cap before encoding it (plan SB9). `Debug` shows the refs, the algorithm, the purpose and
+/// lengths only.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WireSign {
+    pub entry_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_version: Option<String>,
+    pub public_key: String,
+    pub algorithm: String,
+    pub purpose: String,
+    pub data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<WireLogin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sshsig: Option<WireSshsig>,
+}
+
+impl std::fmt::Debug for WireBind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WireBind")
+            .field("host_key", &Chars(self.host_key.len()))
+            .field("session_id", &Chars(self.session_id.len()))
+            .field("signature", &Chars(self.signature.len()))
+            .field("forwarding", &self.forwarding)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for WireRepo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WireRepo")
+            .field("root", &Chars(self.root.len()))
+            .field("origin", &self.origin.as_ref().map(|o| Chars(o.len())))
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for WireSshsig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WireSshsig")
+            .field("message", &self.message.as_ref().map(|m| Chars(m.len())))
+            .field("repo", &self.repo)
+            .field("binds", &self.binds)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for WireSign {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WireSign")
+            .field("entry_ref", &self.entry_ref)
+            .field("entry_version", &self.entry_version)
+            .field("public_key", &Chars(self.public_key.len()))
+            .field("algorithm", &self.algorithm)
+            .field("purpose", &self.purpose)
+            .field("data", &Chars(self.data.len()))
+            .field("login", &self.login)
+            .field("sshsig", &self.sshsig)
+            .finish()
+    }
+}
+
+/// `approvals/sign`: `{ sign, requestDigest }` (PROTOCOL.md §13.10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateSignApprovalRequest {
+    pub sign: WireSign,
+    pub request_digest: String,
+}
+
+/// `sign`: `{ approvalId, requestDigest, sign }` (PROTOCOL.md §13.11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignRequest {
+    pub approval_id: String,
+    pub request_digest: String,
+    pub sign: WireSign,
+}
+
+impl SignRequest {
+    /// The sign call for `approval_id`, with exactly the request that was approved.
+    pub fn new(approval_id: &ApprovalId, approved: &CreateSignApprovalRequest) -> SignRequest {
+        SignRequest {
+            approval_id: approval_id.as_str().to_owned(),
+            request_digest: approved.request_digest.clone(),
+            sign: approved.sign.clone(),
         }
     }
 }
@@ -379,9 +889,10 @@ pub enum EnrolStatus {
     Expired,
 }
 
-/// The answer to `approvals` (design §4.2 `RequestResult` minus `link_required`, plus `refused`).
+/// The answer to `approvals` (design §4.2 `RequestResult` minus `link_required`, plus `refused`),
+/// and, with `R` = [`SignCreateRefusal`], to `approvals/sign` (PROTOCOL.md §13.10).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CreateOutcome {
+pub enum CreateOutcome<R = CreateRefusal> {
     /// The server's `action`, `url`, `tier` and `notified` are checked or ignored, never kept.
     Pending {
         approval_id: ApprovalId,
@@ -390,6 +901,7 @@ pub enum CreateOutcome {
     },
     /// The owner has no passkey. `enrolUrl` is never kept.
     NotEnrolled,
+    /// `retry_after` here and in the next two is the real wait, capped at a day, not 60.
     CoolingDown {
         retry_after: u64,
     },
@@ -399,8 +911,11 @@ pub enum CreateOutcome {
     SessionLocked {
         retry_after: u64,
     },
-    Refused(CreateRefusal),
+    Refused(R),
 }
+
+/// The answer to `approvals/sign`.
+pub type SignCreateOutcome = CreateOutcome<SignCreateRefusal>;
 
 /// `refused` codes of `approvals`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -488,6 +1003,132 @@ pub struct ApprovalStatus {
     /// Capped at 60.
     pub retry_after: Option<u64>,
 }
+
+/// `refused` codes of `approvals/sign`: those of `approvals` plus `bad_data` (a §6.4 check
+/// failed) and `algorithm_not_allowed` (PROTOCOL.md §13.10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignCreateRefusal {
+    InvalidRequest,
+    Policy,
+    DigestMismatch,
+    BadData,
+    AlgorithmNotAllowed,
+}
+
+impl SignCreateRefusal {
+    /// Every code, in PROTOCOL.md order.
+    pub const ALL: [SignCreateRefusal; 5] = [
+        SignCreateRefusal::InvalidRequest,
+        SignCreateRefusal::Policy,
+        SignCreateRefusal::DigestMismatch,
+        SignCreateRefusal::BadData,
+        SignCreateRefusal::AlgorithmNotAllowed,
+    ];
+
+    /// The wire code.
+    pub fn code(self) -> &'static str {
+        match self {
+            SignCreateRefusal::InvalidRequest => "invalid_request",
+            SignCreateRefusal::Policy => "policy",
+            SignCreateRefusal::DigestMismatch => "digest_mismatch",
+            SignCreateRefusal::BadData => "bad_data",
+            SignCreateRefusal::AlgorithmNotAllowed => "algorithm_not_allowed",
+        }
+    }
+
+    fn parse(s: &str) -> Option<SignCreateRefusal> {
+        SignCreateRefusal::ALL.into_iter().find(|c| c.code() == s)
+    }
+}
+
+/// `{ ok: false, code }` codes of `sign`: those of `release` plus four (PROTOCOL.md §13.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignRefusal {
+    NoGrant,
+    NotFound,
+    EntryInactive,
+    TooShort,
+    Unavailable,
+    Policy,
+    AlgorithmNotAllowed,
+    /// The entry's key is not `publicKey`.
+    KeyMismatch,
+    /// A §6.4 check failed in the vault.
+    BadData,
+    /// The entry holds no signing key (D19).
+    NotSigningKey,
+}
+
+impl SignRefusal {
+    /// Every code, in PROTOCOL.md order.
+    pub const ALL: [SignRefusal; 10] = [
+        SignRefusal::NoGrant,
+        SignRefusal::NotFound,
+        SignRefusal::EntryInactive,
+        SignRefusal::TooShort,
+        SignRefusal::Unavailable,
+        SignRefusal::Policy,
+        SignRefusal::AlgorithmNotAllowed,
+        SignRefusal::KeyMismatch,
+        SignRefusal::BadData,
+        SignRefusal::NotSigningKey,
+    ];
+
+    /// The wire code.
+    pub fn code(self) -> &'static str {
+        match self {
+            SignRefusal::NoGrant => "no_grant",
+            SignRefusal::NotFound => "not_found",
+            SignRefusal::EntryInactive => "entry_inactive",
+            SignRefusal::TooShort => "too_short",
+            SignRefusal::Unavailable => "unavailable",
+            SignRefusal::Policy => "policy",
+            SignRefusal::AlgorithmNotAllowed => "algorithm_not_allowed",
+            SignRefusal::KeyMismatch => "key_mismatch",
+            SignRefusal::BadData => "bad_data",
+            SignRefusal::NotSigningKey => "not_signing_key",
+        }
+    }
+
+    /// The code for the wire string.
+    pub fn parse(s: &str) -> Option<SignRefusal> {
+        SignRefusal::ALL.into_iter().find(|c| c.code() == s)
+    }
+}
+
+/// The answer to `sign`. `Debug` shows the signature's length only.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SignOutcome {
+    /// The SSH signature blob (`string algorithm ‖ string signature`), checked for the request's
+    /// algorithm and its length (plan SB24) and otherwise returned as is.
+    Signed { signature: Vec<u8> },
+    Refused {
+        code: SignRefusal,
+        /// Capped at 60.
+        retry_after: Option<u64>,
+    },
+}
+
+impl std::fmt::Debug for SignOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SignOutcome::Signed { signature } => f
+                .debug_struct("Signed")
+                .field("signature", &format_args!("{} bytes", signature.len()))
+                .finish(),
+            SignOutcome::Refused { code, retry_after } => f
+                .debug_struct("Refused")
+                .field("code", code)
+                .field("retry_after", retry_after)
+                .finish(),
+        }
+    }
+}
+
+/// The signature length of each algorithm pp asks for (PROTOCOL.md §13.11; `ssh-agent.json`
+/// `signatureLengths`).
+pub const SIGNATURE_LENGTHS: [(&str, usize); 2] =
+    [("ssh-ed25519", 64), ("ssh-mldsa44-ed25519", 2484)];
 
 /// The answer to `release`. `values` hold ciphertext only; open them with
 /// `pp_hpke::RecipientKey::open_release`, which yields `SecretValue`s.
@@ -583,6 +1224,14 @@ fn seconds(v: &serde_json::Value) -> Option<u64> {
 
 fn required_retry(v: Option<&serde_json::Value>) -> Result<u64, ApiError> {
     retry(v)?.ok_or(unexpected(Unexpected::BadRetryAfter))
+}
+
+/// A create refusal's required `retryAfterSeconds`: like [`required_retry`], but capped at
+/// [`CREATE_WAIT_CAP`], since the client only prints it (#56).
+fn required_wait(v: Option<&serde_json::Value>) -> Result<u64, ApiError> {
+    v.and_then(|n| n.as_u64().filter(|s| n.is_u64() && *s >= 1))
+        .map(|s| s.min(CREATE_WAIT_CAP))
+        .ok_or(unexpected(Unexpected::BadRetryAfter))
 }
 
 fn time(s: Option<&str>) -> Result<u64, ApiError> {
@@ -735,7 +1384,11 @@ pub fn parse_enrol_status(status: u16, body: &[u8]) -> Result<EnrolStatus, ApiEr
 
 /// `approvals` (PROTOCOL.md §13.5). For `pending`, `approvalId` must match its grammar and
 /// `action` must be a string of at most 160 UTF-16 units; `action` is then dropped.
-pub fn parse_create(status: u16, body: &[u8]) -> Result<CreateOutcome, ApiError> {
+fn parse_create_with<R>(
+    status: u16,
+    body: &[u8],
+    refusal: fn(&str) -> Option<R>,
+) -> Result<CreateOutcome<R>, ApiError> {
     ok_or_http(status, body)?;
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -766,21 +1419,88 @@ pub fn parse_create(status: u16, body: &[u8]) -> Result<CreateOutcome, ApiError>
         }
         "not_enrolled" => Ok(CreateOutcome::NotEnrolled),
         "cooling_down" => Ok(CreateOutcome::CoolingDown {
-            retry_after: required_retry(r.retry_after_seconds.as_ref())?,
+            retry_after: required_wait(r.retry_after_seconds.as_ref())?,
         }),
         "rate_limited" => Ok(CreateOutcome::RateLimited {
-            retry_after: required_retry(r.retry_after_seconds.as_ref())?,
+            retry_after: required_wait(r.retry_after_seconds.as_ref())?,
         }),
         "session_locked" => Ok(CreateOutcome::SessionLocked {
-            retry_after: required_retry(r.retry_after_seconds.as_ref())?,
+            retry_after: required_wait(r.retry_after_seconds.as_ref())?,
         }),
         "refused" => r
             .code
             .as_deref()
-            .and_then(CreateRefusal::parse)
+            .and_then(refusal)
             .map(CreateOutcome::Refused)
             .ok_or(unexpected(Unexpected::UnknownCode)),
         _ => Err(unexpected(Unexpected::UnknownStatus)),
+    }
+}
+
+/// Parses an `approvals` answer.
+pub fn parse_create(status: u16, body: &[u8]) -> Result<CreateOutcome, ApiError> {
+    parse_create_with(status, body, CreateRefusal::parse)
+}
+
+/// Parses an `approvals/sign` answer: as `approvals`, with the sign refusal codes (PROTOCOL.md
+/// §13.10). A 404 is `Rejected { status: 404 }`: the server cannot sign.
+pub fn parse_sign_create(status: u16, body: &[u8]) -> Result<SignCreateOutcome, ApiError> {
+    parse_create_with(status, body, SignCreateRefusal::parse)
+}
+
+/// Checks a signature blob for `algorithm` (plan SB24): `string algorithm ‖ string signature`,
+/// the algorithm the request's, the signature of its fixed length, nothing after. No
+/// cryptographic check: the signature is not secret, and a bad one only fails the login.
+fn signature_blob_ok(blob: &[u8], algorithm: &str) -> bool {
+    fn string(b: &[u8]) -> Option<(&[u8], &[u8])> {
+        let (len, rest) = b.split_first_chunk::<4>()?;
+        let len = usize::try_from(u32::from_be_bytes(*len)).ok()?;
+        (len <= rest.len()).then(|| rest.split_at(len))
+    }
+    let Some(&(_, want_len)) = SIGNATURE_LENGTHS.iter().find(|(a, _)| *a == algorithm) else {
+        return false;
+    };
+    let Some((alg, rest)) = string(blob) else {
+        return false;
+    };
+    let Some((sig, rest)) = string(rest) else {
+        return false;
+    };
+    alg == algorithm.as_bytes() && sig.len() == want_len && rest.is_empty()
+}
+
+/// Parses a `sign` answer for a request whose algorithm is `algorithm` (PROTOCOL.md §13.11). A
+/// signature that is not canonical base64url, or whose blob fails the SB24 check, is
+/// `Unexpected::Malformed` (exit 71).
+pub fn parse_sign(status: u16, body: &[u8], algorithm: &str) -> Result<SignOutcome, ApiError> {
+    ok_or_http(status, body)?;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Raw {
+        ok: bool,
+        signature: Option<String>,
+        code: Option<String>,
+        retry_after_seconds: Option<serde_json::Value>,
+    }
+    let r: Raw = json(body)?;
+    if r.ok {
+        let signature = r
+            .signature
+            .as_deref()
+            .and_then(decode_b64url)
+            .filter(|b| signature_blob_ok(b, algorithm))
+            .ok_or(unexpected(Unexpected::Malformed))?;
+        Ok(SignOutcome::Signed { signature })
+    } else {
+        let code = r
+            .code
+            .as_deref()
+            .and_then(SignRefusal::parse)
+            .ok_or(unexpected(Unexpected::UnknownCode))?;
+        Ok(SignOutcome::Refused {
+            code,
+            retry_after: retry(r.retry_after_seconds.as_ref())?,
+        })
     }
 }
 
@@ -1224,6 +1944,47 @@ mod tests {
     }
 
     #[test]
+    fn a_create_refusal_keeps_the_real_wait_up_to_a_day() {
+        // #56: `pp` prints the wait and exits, so it is not capped at the 60 s poll cap.
+        assert_eq!(
+            parse_create(200, br#"{"status":"rate_limited","retryAfterSeconds":155}"#),
+            Ok(CreateOutcome::RateLimited { retry_after: 155 })
+        );
+        assert_eq!(
+            parse_create(200, br#"{"status":"cooling_down","retryAfterSeconds":600}"#),
+            Ok(CreateOutcome::CoolingDown { retry_after: 600 })
+        );
+        assert_eq!(
+            parse_create(
+                200,
+                br#"{"status":"session_locked","retryAfterSeconds":3600}"#
+            ),
+            Ok(CreateOutcome::SessionLocked { retry_after: 3600 })
+        );
+        assert_eq!(
+            parse_create(
+                200,
+                br#"{"status":"rate_limited","retryAfterSeconds":200000}"#
+            ),
+            Ok(CreateOutcome::RateLimited {
+                retry_after: CREATE_WAIT_CAP
+            })
+        );
+        assert_eq!(CREATE_WAIT_CAP, 86_400);
+        // Everything else the client waits on is still capped at 60.
+        assert_eq!(
+            parse_enrol(200, br#"{"status":"rate_limited","retryAfterSeconds":600}"#),
+            Ok(EnrolOutcome::RateLimited { retry_after: 60 })
+        );
+        assert_eq!(
+            http_error(429, br#"{"error":"rate_limited","retryAfterSeconds":600}"#),
+            ApiError::RateLimited {
+                retry_after: Some(60)
+            }
+        );
+    }
+
+    #[test]
     fn hello_outside_the_contract_range_or_without_pp_v1_is_refused() {
         let out = Err(ApiError::Unexpected(Unexpected::HelloOutOfRange));
         for body in [
@@ -1241,6 +2002,22 @@ mod tests {
             ),
             Ok(Hello {
                 contract: 3,
+                min_contract: 1
+            })
+        );
+    }
+
+    /// Protocol revision 2 (`--no-masking`): the server answers contract 2 with minContract 1,
+    /// which the unchanged enrol range accepts; the client reads the contract to gate the flag.
+    #[test]
+    fn hello_with_contract_2_and_min_contract_1_is_accepted() {
+        assert_eq!(
+            parse_hello(
+                200,
+                br#"{"contract":2,"minContract":1,"features":["pp-v1"]}"#
+            ),
+            Ok(Hello {
+                contract: 2,
                 min_contract: 1
             })
         );
@@ -1344,12 +2121,641 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_paths_are_the_seven_targets() {
+    fn endpoint_paths_are_the_nine_targets() {
         let paths: Vec<&str> = Endpoint::ALL.iter().map(|e| e.path()).collect();
         assert_eq!(paths, pp_sign::TARGETS);
         for e in Endpoint::ALL {
             assert_eq!(Endpoint::from_path(e.path()), Some(e));
         }
         assert_eq!(Endpoint::from_path("/device/v1/approvals/"), None);
+    }
+}
+
+/// The sign targets (PROTOCOL.md §6.4, §13.10, §13.11; plan SB7, SB24).
+#[cfg(test)]
+mod sign_tests {
+    use super::*;
+
+    fn vector(name: &str) -> serde_json::Value {
+        let path = format!(
+            "{}/../../testdata/wire/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_slice(&std::fs::read(path).expect("vector")).expect("json")
+    }
+
+    fn body_text(v: &serde_json::Value) -> &str {
+        v["request"]["bodyText"].as_str().expect("bodyText")
+    }
+
+    #[test]
+    fn both_sign_bodies_round_trip_the_vectors_byte_for_byte() {
+        let v = vector("approvals-sign");
+        let req: CreateSignApprovalRequest =
+            serde_json::from_str(body_text(&v)).expect("approvals/sign body");
+        assert_eq!(serde_json::to_string(&req).unwrap(), body_text(&v));
+        let v = vector("sign");
+        let req: SignRequest = serde_json::from_str(body_text(&v)).expect("sign body");
+        assert_eq!(serde_json::to_string(&req).unwrap(), body_text(&v));
+        // Every negative request of both files parses, except the one with an unknown member,
+        // which the strict reader refuses.
+        for name in ["approvals-sign", "sign"] {
+            let v = vector(name);
+            for n in v["negativeRequests"].as_array().unwrap() {
+                let text = n["request"]["bodyText"].as_str().unwrap();
+                let parsed = if name == "sign" {
+                    serde_json::from_str::<SignRequest>(text).is_ok()
+                } else {
+                    serde_json::from_str::<CreateSignApprovalRequest>(text).is_ok()
+                };
+                assert_eq!(parsed, n["rule"] != "§6.4 strict reader", "{}", n["name"]);
+            }
+        }
+    }
+
+    #[test]
+    fn optional_members_are_left_out_not_null() {
+        let sign = WireSign {
+            entry_ref: "r".into(),
+            entry_version: None,
+            public_key: "AA".into(),
+            algorithm: "ssh-ed25519".into(),
+            purpose: "sshsig".into(),
+            data: "AA".into(),
+            login: None,
+            sshsig: Some(WireSshsig {
+                message: Some("AA".into()),
+                repo: Some(WireRepo {
+                    root: "/w".into(),
+                    origin: None,
+                }),
+                binds: None,
+            }),
+        };
+        assert_eq!(
+            serde_json::to_string(&sign).unwrap(),
+            r#"{"entryRef":"r","publicKey":"AA","algorithm":"ssh-ed25519","purpose":"sshsig","data":"AA","sshsig":{"message":"AA","repo":{"root":"/w"}}}"#
+        );
+    }
+
+    #[test]
+    fn a_hash_only_sshsig_has_no_message_member() {
+        let mut sign = WireSign {
+            entry_ref: "r".into(),
+            entry_version: None,
+            public_key: "AA".into(),
+            algorithm: "ssh-ed25519".into(),
+            purpose: "sshsig".into(),
+            data: "AA".into(),
+            login: None,
+            sshsig: Some(WireSshsig {
+                message: None,
+                repo: None,
+                binds: None,
+            }),
+        };
+        assert_eq!(
+            serde_json::to_string(&sign).unwrap(),
+            r#"{"entryRef":"r","publicKey":"AA","algorithm":"ssh-ed25519","purpose":"sshsig","data":"AA","sshsig":{}}"#
+        );
+        sign.sshsig = Some(WireSshsig {
+            message: None,
+            repo: None,
+            binds: Some(vec![WireBind {
+                host_key: "AA".into(),
+                session_id: "AA".into(),
+                signature: "AA".into(),
+                forwarding: true,
+            }]),
+        });
+        let text = serde_json::to_string(&sign).unwrap();
+        assert!(
+            text.ends_with(r#""sshsig":{"binds":[{"hostKey":"AA","sessionId":"AA","signature":"AA","forwarding":true}]}}"#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<WireSign>(&text).unwrap(), sign);
+    }
+
+    #[test]
+    fn debug_never_shows_data_message_or_signatures() {
+        let marker = "MARKERMARKERMARKER";
+        let sign = WireSign {
+            entry_ref: "r".into(),
+            entry_version: Some("v1".into()),
+            public_key: marker.into(),
+            algorithm: "ssh-ed25519".into(),
+            purpose: "login".into(),
+            data: marker.into(),
+            login: Some(WireLogin {
+                binds: vec![WireBind {
+                    host_key: marker.into(),
+                    session_id: marker.into(),
+                    signature: marker.into(),
+                    forwarding: false,
+                }],
+            }),
+            sshsig: Some(WireSshsig {
+                message: Some(marker.into()),
+                repo: Some(WireRepo {
+                    root: marker.into(),
+                    origin: Some(marker.into()),
+                }),
+                binds: Some(vec![WireBind {
+                    host_key: marker.into(),
+                    session_id: marker.into(),
+                    signature: marker.into(),
+                    forwarding: true,
+                }]),
+            }),
+        };
+        let a = CreateSignApprovalRequest {
+            sign: sign.clone(),
+            request_digest: "d".into(),
+        };
+        let s = SignRequest {
+            approval_id: "AAAAAAAAAAAAAAAAAAAAAA".into(),
+            request_digest: "d".into(),
+            sign,
+        };
+        for text in [format!("{a:?}"), format!("{s:#?}")] {
+            assert!(!text.contains(marker), "{text}");
+            assert!(text.contains("ssh-ed25519"), "{text}");
+        }
+        let o = SignOutcome::Signed {
+            signature: marker.as_bytes().to_vec(),
+        };
+        let text = format!("{o:?}");
+        assert!(!text.contains(marker) && !text.contains("77, 65"), "{text}");
+    }
+
+    #[test]
+    fn the_sign_targets_take_bodies_up_to_1_75_mib() {
+        assert_eq!(SIGN_REQUEST_MAX, 1_835_008);
+        for e in Endpoint::ALL {
+            let want = match e {
+                Endpoint::SignApproval | Endpoint::Sign => SIGN_REQUEST_MAX,
+                Endpoint::Approvals => APPROVALS_REQUEST_MAX,
+                _ => REQUEST_MAX,
+            };
+            assert_eq!(e.request_max(), want, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn approvals_sign_answers_parse_like_approvals_plus_the_sign_codes() {
+        let v = vector("approvals-sign");
+        for r in v["responses"].as_array().unwrap() {
+            let body = serde_json::to_vec(&r["body"]).unwrap();
+            let got = parse_sign_create(200, &body);
+            let name = r["name"].as_str().unwrap();
+            if r.get("client").is_some() {
+                assert!(got.is_err(), "{name}");
+                continue;
+            }
+            let got = got.expect("parses");
+            match name {
+                "pending" => assert!(matches!(got, CreateOutcome::Pending { .. })),
+                "not_enrolled" => assert_eq!(got, CreateOutcome::NotEnrolled),
+                "cooling_down" => assert_eq!(got, CreateOutcome::CoolingDown { retry_after: 30 }),
+                "rate_limited" => assert_eq!(got, CreateOutcome::RateLimited { retry_after: 60 }),
+                "session_locked" => {
+                    assert_eq!(got, CreateOutcome::SessionLocked { retry_after: 300 })
+                }
+                n => {
+                    let code = n.strip_prefix("refused: ").expect("a refusal");
+                    assert_eq!(
+                        got,
+                        CreateOutcome::Refused(SignCreateRefusal::parse(code).unwrap()),
+                        "{n}"
+                    );
+                }
+            }
+        }
+        for c in SignCreateRefusal::ALL {
+            let body = format!(r#"{{"status":"refused","code":"{}"}}"#, c.code());
+            assert_eq!(
+                parse_sign_create(200, body.as_bytes()),
+                Ok(CreateOutcome::Refused(c))
+            );
+        }
+        for code in ["bad_data", "algorithm_not_allowed"] {
+            let body = format!(r#"{{"status":"refused","code":"{code}"}}"#);
+            // `approvals` (release) does not know the sign codes.
+            assert_eq!(
+                parse_create(200, body.as_bytes()),
+                Err(ApiError::Unexpected(Unexpected::UnknownCode))
+            );
+        }
+        assert_eq!(
+            parse_sign_create(200, br#"{"status":"refused","code":"no_grant"}"#),
+            Err(ApiError::Unexpected(Unexpected::UnknownCode))
+        );
+        assert_eq!(
+            parse_sign_create(404, br#"{"error":"not_found"}"#),
+            Err(ApiError::Rejected { status: 404 })
+        );
+    }
+
+    #[test]
+    fn the_sign_refusal_tables_are_exact() {
+        let create: Vec<&str> = SignCreateRefusal::ALL.iter().map(|c| c.code()).collect();
+        assert_eq!(
+            create,
+            [
+                "invalid_request",
+                "policy",
+                "digest_mismatch",
+                "bad_data",
+                "algorithm_not_allowed"
+            ]
+        );
+        let sign: Vec<&str> = SignRefusal::ALL.iter().map(|c| c.code()).collect();
+        assert_eq!(
+            sign,
+            [
+                "no_grant",
+                "not_found",
+                "entry_inactive",
+                "too_short",
+                "unavailable",
+                "policy",
+                "algorithm_not_allowed",
+                "key_mismatch",
+                "bad_data",
+                "not_signing_key"
+            ]
+        );
+    }
+
+    #[test]
+    fn sign_answers_follow_the_vectors_and_the_blob_is_checked() {
+        let v = vector("sign");
+        for r in v["responses"].as_array().unwrap() {
+            let body = serde_json::to_vec(&r["body"]).unwrap();
+            let got = parse_sign(200, &body, "ssh-ed25519");
+            let name = r["name"].as_str().unwrap();
+            if r.get("client").is_some() {
+                assert_eq!(
+                    got,
+                    Err(ApiError::Unexpected(Unexpected::Malformed)),
+                    "{name}"
+                );
+                continue;
+            }
+            match name {
+                "ok" => {
+                    let want =
+                        pp_core::wire::decode_b64url(r["body"]["signature"].as_str().unwrap())
+                            .unwrap();
+                    assert_eq!(got, Ok(SignOutcome::Signed { signature: want }));
+                }
+                _ => {
+                    let code = r["body"]["code"].as_str().unwrap();
+                    assert_eq!(
+                        got,
+                        Ok(SignOutcome::Refused {
+                            code: SignRefusal::parse(code).unwrap(),
+                            retry_after: r["body"]["retryAfterSeconds"].as_u64()
+                        }),
+                        "{name}"
+                    );
+                }
+            }
+        }
+        // The right blob for another request's algorithm is refused too.
+        let ok = &v["responses"][0]["body"];
+        assert_eq!(
+            parse_sign(200, &serde_json::to_vec(ok).unwrap(), "ssh-mldsa44-ed25519"),
+            Err(ApiError::Unexpected(Unexpected::Malformed))
+        );
+    }
+
+    fn blob(alg: &str, sig_len: usize, extra: &[u8]) -> String {
+        let mut b = Vec::new();
+        b.extend_from_slice(&u32::try_from(alg.len()).unwrap().to_be_bytes());
+        b.extend_from_slice(alg.as_bytes());
+        b.extend_from_slice(&u32::try_from(sig_len).unwrap().to_be_bytes());
+        b.extend(std::iter::repeat_n(7u8, sig_len));
+        b.extend_from_slice(extra);
+        pp_core::wire::encode_b64url(&b)
+    }
+
+    #[test]
+    fn a_signature_blob_must_have_the_algorithm_and_length_of_the_request() {
+        let ok = |alg: &str, len: usize, extra: &[u8], want: &str| {
+            let body = format!(r#"{{"ok":true,"signature":"{}"}}"#, blob(alg, len, extra));
+            parse_sign(200, body.as_bytes(), want)
+        };
+        assert!(matches!(
+            ok("ssh-ed25519", 64, b"", "ssh-ed25519"),
+            Ok(SignOutcome::Signed { .. })
+        ));
+        assert!(matches!(
+            ok("ssh-mldsa44-ed25519", 2484, b"", "ssh-mldsa44-ed25519"),
+            Ok(SignOutcome::Signed { .. })
+        ));
+        let bad = Err(ApiError::Unexpected(Unexpected::Malformed));
+        assert_eq!(ok("ssh-ed25519", 65, b"", "ssh-ed25519"), bad);
+        assert_eq!(ok("ssh-ed25519", 64, b"\0", "ssh-ed25519"), bad);
+        assert_eq!(
+            ok("ssh-mldsa44-ed25519", 2483, b"", "ssh-mldsa44-ed25519"),
+            bad
+        );
+        assert_eq!(ok("ssh-ed25519", 64, b"", "ssh-rsa"), bad);
+        assert_eq!(ok("ssh-rsa", 64, b"", "ssh-rsa"), bad);
+        for body in [
+            r#"{"ok":true}"#,
+            r#"{"ok":true,"signature":"AA=="}"#,
+            r#"{"ok":true,"signature":7}"#,
+            r#"{"ok":false,"code":"frob"}"#,
+            r#"{"ok":false,"code":"key_mismatch","retryAfterSeconds":0}"#,
+        ] {
+            assert!(
+                parse_sign(200, body.as_bytes(), "ssh-ed25519").is_err(),
+                "{body}"
+            );
+        }
+        assert_eq!(
+            parse_sign(
+                200,
+                br#"{"ok":false,"code":"unavailable","retryAfterSeconds":90}"#,
+                "ssh-ed25519"
+            ),
+            Ok(SignOutcome::Refused {
+                code: SignRefusal::Unavailable,
+                retry_after: Some(60)
+            })
+        );
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    fn vector(name: &str) -> serde_json::Value {
+        let path = format!(
+            "{}/../../testdata/wire/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_slice(&std::fs::read(path).expect("vector")).expect("json")
+    }
+
+    fn b64(v: &serde_json::Value) -> Vec<u8> {
+        decode_b64url(v.as_str().expect("string")).expect("base64url")
+    }
+
+    fn unhex(s: &str) -> [u8; 32] {
+        let v: Vec<u8> = (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+            .collect();
+        v.try_into().expect("32 bytes")
+    }
+
+    fn parse<T: serde::de::DeserializeOwned>(v: &serde_json::Value) -> T {
+        serde_json::from_value(v.clone()).expect("parses")
+    }
+
+    /// The review member of `approvals-v3.json`, rebuilt from raw bytes with the constructors.
+    fn review_from_raw(m: &serde_json::Value) -> WireReview {
+        let files = m["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .map(|f| {
+                let bound = match f["binding"].as_str() {
+                    Some("content") => FileBound::Content {
+                        sha256: unhex(f["sha256"].as_str().expect("sha256")),
+                        content: f.get("content").map(b64),
+                    },
+                    Some("over") => FileBound::Over,
+                    _ => FileBound::Unreadable,
+                };
+                WireReviewFile::new(
+                    &b64(&f["path"]),
+                    &b64(&f["real"]),
+                    parse(&f["role"]),
+                    f["size"].as_str().expect("size").parse().expect("u64"),
+                    f["x"].as_bool().expect("x"),
+                    parse(&f["kind"]),
+                    bound,
+                )
+            })
+            .collect();
+        let unresolved = m["unresolved"]
+            .as_array()
+            .expect("unresolved")
+            .iter()
+            .map(|u| WireUnresolved::new(&b64(&u["path"]), parse(&u["why"])))
+            .collect();
+        let remote = m["remote"]
+            .as_array()
+            .expect("remote")
+            .iter()
+            .map(|r| {
+                WireRemote::new(
+                    &b64(&r["file"]),
+                    u32::try_from(r["line"].as_u64().expect("line")).expect("u32"),
+                    parse(&r["kind"]),
+                    r["target"].as_str().expect("target"),
+                )
+            })
+            .collect();
+        WireReview {
+            files,
+            inline: parse(&m["inline"]),
+            unresolved,
+            remote,
+        }
+    }
+
+    /// Revision 3 (plan R1): the approvals body with a review member, built from the validated
+    /// binding (intent included) and raw bytes, serialises byte for byte as the vector.
+    #[test]
+    fn the_approvals_body_with_a_review_member_serialises_as_approvals_v3() {
+        let v = vector("approvals-v3");
+        let body = &v["request"]["body"];
+        let text = v["request"]["bodyText"].as_str().expect("bodyText");
+        let core = parse::<WireBinding>(&body["binding"])
+            .into_core()
+            .expect("valid binding");
+        assert_eq!(core.intent(), Some("Deploys the site build to staging"));
+        let req = CreateApprovalRequest::with_review(&core, review_from_raw(&body["review"]))
+            .expect("request");
+        assert_eq!(serde_json::to_string(&req).expect("json"), text);
+        assert_eq!(
+            req.request_digest,
+            body["requestDigest"].as_str().expect("d")
+        );
+        // And the text parses strictly back to the same request.
+        let back: CreateApprovalRequest = serde_json::from_str(text).expect("parses");
+        assert_eq!(back, req);
+        assert!(text.len() <= APPROVALS_REQUEST_MAX);
+    }
+
+    /// The review member and `binding.intent` go together (plan SR-D3): a binding with an intent
+    /// is not sent without a review, nor a review without an intent.
+    #[test]
+    fn intent_and_review_are_sent_together_or_not_at_all() {
+        let v = vector("approvals-v3");
+        let body = &v["request"]["body"];
+        let core = parse::<WireBinding>(&body["binding"])
+            .into_core()
+            .expect("valid binding");
+        assert_eq!(
+            CreateApprovalRequest::new(&core),
+            Err(ApiError::Local(crate::error::LocalError::Encode))
+        );
+        let plain = CoreBinding::new(core.to_input()).expect("valid");
+        assert_eq!(
+            CreateApprovalRequest::with_review(&plain, review_from_raw(&body["review"])),
+            Err(ApiError::Local(crate::error::LocalError::Encode))
+        );
+        // A revision 1/2 request carries no review member at all.
+        let req = CreateApprovalRequest::new(&plain).expect("request");
+        assert_eq!(req.review, None);
+        assert!(
+            !serde_json::to_string(&req)
+                .expect("json")
+                .contains("review")
+        );
+    }
+
+    /// A list over its cap is not sent (plan SR-D7): files 1 to 288, inline 16, unresolved 64,
+    /// remote 64.
+    #[test]
+    fn a_review_member_over_a_list_cap_is_not_sent() {
+        let v = vector("approvals-v3");
+        let body = &v["request"]["body"];
+        let core = parse::<WireBinding>(&body["binding"])
+            .into_core()
+            .expect("valid binding");
+        let base = review_from_raw(&body["review"]);
+        let over: [fn(&mut WireReview); 8] = [
+            // Content on a binary record, or on one not bound by content (sec-R1 MINOR-3).
+            |r| r.files[0].content = Some(encode_b64url(b"x")),
+            |r| {
+                r.files[2].binding = ReviewBinding::Over;
+                r.files[2].sha256 = None;
+            },
+            // Over 1 MiB of decoded content in total.
+            |r| {
+                let big = encode_b64url(&vec![b'a'; REVIEW_CONTENT_MAX]);
+                r.files[1].content = Some(big);
+            },
+            |r| r.files.clear(),
+            |r| {
+                let f = r.files[0].clone();
+                r.files.resize(REVIEW_MAX_FILES + 1, f);
+            },
+            |r| r.inline = (1..=17).collect(),
+            |r| {
+                let u = r.unresolved[0].clone();
+                r.unresolved.resize(REVIEW_MAX_UNRESOLVED + 1, u);
+            },
+            |r| {
+                let x = r.remote[0].clone();
+                r.remote.resize(REVIEW_MAX_REMOTE + 1, x);
+            },
+        ];
+        for (i, f) in over.iter().enumerate() {
+            let mut r = base.clone();
+            f(&mut r);
+            assert_eq!(
+                CreateApprovalRequest::with_review(&core, r),
+                Err(ApiError::Local(crate::error::LocalError::Encode)),
+                "{i}"
+            );
+        }
+        assert!(CreateApprovalRequest::with_review(&core, base).is_ok());
+    }
+
+    /// The member is read strictly: unknown or missing members and strings outside the fixed
+    /// vocabularies are refused (a role is never an inherited name).
+    #[test]
+    fn the_review_member_is_parsed_strictly() {
+        let v = vector("approvals-v3");
+        let review = &v["request"]["body"]["review"];
+        assert!(serde_json::from_value::<WireReview>(review.clone()).is_ok());
+        let mut bad = Vec::new();
+        let mut x = review.clone();
+        x["extra"] = serde_json::json!(1);
+        bad.push(x);
+        let mut x = review.clone();
+        x.as_object_mut().expect("o").remove("remote");
+        bad.push(x);
+        for (member, value) in [
+            ("role", serde_json::json!("constructor")),
+            ("role", serde_json::json!("__proto__")),
+            ("kind", serde_json::json!("data")),
+            ("binding", serde_json::json!("hash")),
+            ("x", serde_json::json!(1)),
+            ("size", serde_json::json!(19)),
+            ("note", serde_json::json!("x")),
+        ] {
+            let mut x = review.clone();
+            x["files"][0][member] = value;
+            bad.push(x);
+        }
+        let mut x = review.clone();
+        x["unresolved"][0]["why"] = serde_json::json!("missing");
+        bad.push(x);
+        let mut x = review.clone();
+        x["remote"][0]["kind"] = serde_json::json!("curl");
+        bad.push(x);
+        let mut x = review.clone();
+        x["remote"][0]["line"] = serde_json::json!(1.5);
+        bad.push(x);
+        let mut x = review.clone();
+        x["inline"] = serde_json::json!(["1"]);
+        bad.push(x);
+        for (i, b) in bad.into_iter().enumerate() {
+            assert!(serde_json::from_value::<WireReview>(b).is_err(), "{i}");
+        }
+        // Every fixed vocabulary serialises as the vector files spell it.
+        let kinds: Vec<String> = RemoteKind::ALL
+            .iter()
+            .map(|k| serde_json::to_string(k).expect("json"))
+            .collect();
+        assert_eq!(
+            kinds.join(","),
+            "\"pipe-shell\",\"download-exec\",\"pip\",\"npm\",\"git-clone\",\"docker\",\"go-run\",\"eval-subst\",\"base64-shell\""
+        );
+        let whys: Vec<String> = UnresolvedWhy::ALL
+            .iter()
+            .map(|k| serde_json::to_string(k).expect("json"))
+            .collect();
+        assert_eq!(
+            whys.join(","),
+            "\"dynamic\",\"outside\",\"depth\",\"count\",\"size\",\"unreadable\""
+        );
+    }
+
+    /// Revision 3: a server at contract 3 parses; contract 2 parses too (the enrol range is
+    /// unchanged) and is below [`INTENT_CONTRACT`], which is what `pp run` gates on (SR-D4).
+    #[test]
+    fn hello_contract_3_parses_and_contract_2_is_below_the_intent_contract() {
+        let v = vector("hello");
+        let responses = v["responses"].as_array().expect("responses");
+        let ok = serde_json::to_vec(&responses[0]["body"]).expect("json");
+        assert_eq!(
+            parse_hello(200, &ok),
+            Ok(Hello {
+                contract: 3,
+                min_contract: 1
+            })
+        );
+        assert_eq!(INTENT_CONTRACT, 3);
+        let old = serde_json::to_vec(&responses[1]["body"]).expect("json");
+        assert_eq!(responses[1]["client"]["exit"], 69);
+        let h = parse_hello(200, &old).expect("parses");
+        assert!(h.contract < INTENT_CONTRACT);
+    }
+
+    #[test]
+    fn approvals_take_bodies_up_to_1_75_mib() {
+        assert_eq!(APPROVALS_REQUEST_MAX, 1_835_008);
+        assert_eq!(Endpoint::Approvals.request_max(), APPROVALS_REQUEST_MAX);
     }
 }

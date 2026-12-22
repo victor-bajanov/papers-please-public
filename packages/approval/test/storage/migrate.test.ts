@@ -14,6 +14,9 @@ const columns = (sql: SqlStorage, table: string): string[] =>
     .toArray()
     .map((r) => r.name);
 
+/** The step 10 (sign message) columns of a row written before it. */
+const NO_MESSAGE = { signMessage: null, signMessageLength: null, signMessageEncoding: null };
+
 const tables = (sql: SqlStorage): string[] =>
   sql
     .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name")
@@ -327,8 +330,9 @@ describe("USER_SCHEMA step 3: the script state column (D65)", () => {
       ensureUserSchema(sql);
       expect(schemaVersion(sql)).toBe(USER_SCHEMA.length);
       expect(USER_SCHEMA.length).toBeGreaterThanOrEqual(5);
-      expect(columns(sql, "approval").at(-1)).toBe("scriptState");
-      expect(sql.exec("SELECT * FROM approval").toArray()).toEqual(before.map((r) => ({ ...r, scriptState: null })));
+      // step 6 (RS-04) appends siteEntries after it, step 7 (ssh sign) signRequest, step 8 (no masking) masking and step 10 (sign message) its three columns
+      expect(columns(sql, "approval").slice(-7)).toEqual(["scriptState", "siteEntries", "signRequest", "masking", "signMessage", "signMessageLength", "signMessageEncoding"]);
+      expect(sql.exec("SELECT * FROM approval").toArray()).toEqual(before.map((r) => ({ ...r, scriptState: null, siteEntries: null, signRequest: null, masking: null, ...NO_MESSAGE })));
       const seen: string[] = [];
       const counting = new Proxy(sql, {
         get(target, prop) {
@@ -397,7 +401,8 @@ describe("USER_SCHEMA step 4: the entry label table (approval redesign card C)",
       expect(USER_SCHEMA.length).toBeGreaterThanOrEqual(5);
       expect(USER_SCHEMA[4]!.name).toBe("entry labels");
       expect(columns(sql, "entry_label")).toEqual(["ref", "label", "updatedAt"]);
-      expect(sql.exec("SELECT * FROM approval").toArray()).toEqual(before);
+      // only steps 6 (RS-04), 7 (ssh sign), 8 (no masking) and 10 (sign message) touch the approval rows: their new columns read NULL
+      expect(sql.exec("SELECT * FROM approval").toArray()).toEqual(before.map((r) => ({ ...r, siteEntries: null, signRequest: null, masking: null, ...NO_MESSAGE })));
       expect(sql.exec("SELECT COUNT(*) AS n FROM entry_label").one()).toEqual({ n: 0 });
       sql.exec("INSERT INTO entry_label (ref, label, updatedAt) VALUES ('r', 'L', 1)");
       expect(() => sql.exec("INSERT INTO entry_label (ref, label, updatedAt) VALUES ('r', 'M', 2)")).toThrow(/UNIQUE|PRIMARY KEY/);
@@ -466,8 +471,7 @@ describe("USER_SCHEMA step 5: standing approvals (Card D1, SA9)", () => {
       seedAtStep4(sql);
       const before = dumpAll(sql);
       for (const t of STANDING_TABLES) expect(tables(sql)).not.toContain(t);
-      ensureUserSchema(sql);
-      expect(USER_SCHEMA).toHaveLength(6);
+      expect(migrate(sql, USER_SCHEMA.slice(0, 6))).toBe(6);
       expect(USER_SCHEMA[5]!.name).toBe("standing approvals");
       expect(schemaVersion(sql)).toBe(6);
       // every table and row that was there is exactly as it was; only the new tables were added
@@ -517,8 +521,7 @@ describe("USER_SCHEMA step 5: standing approvals (Card D1, SA9)", () => {
       // the version write was lost (the step ran outside a transaction): the next call re-runs it and keeps the row
       expect(schemaVersion(sql)).toBe(5);
       USER_SCHEMA[5]!.up(sql);
-      ensureUserSchema(sql);
-      expect(schemaVersion(sql)).toBe(6);
+      expect(migrate(sql, USER_SCHEMA.slice(0, 6))).toBe(6);
       expect(sql.exec("SELECT standingId, uses FROM standing").toArray()).toEqual([{ standingId: "s1", uses: 0 }]);
     });
   });
@@ -545,6 +548,279 @@ describe("USER_SCHEMA step 5: standing approvals (Card D1, SA9)", () => {
       expect(() => sql.exec("INSERT INTO standing_use (standingId, ts, approvalId) VALUES ('t', 2, 'a')")).toThrow(/UNIQUE/);
       sql.exec("INSERT INTO standing_meta (id, digestWatermark) VALUES (0, 1)");
       expect(() => sql.exec("INSERT INTO standing_meta (id, digestWatermark) VALUES (1, 1)")).toThrow(/CHECK constraint/);
+    });
+  });
+});
+
+describe("USER_SCHEMA step 6: site release set columns (RS-04, RS22)", () => {
+  /** A phase-1-shaped object with an approval and a grant row, taken to step 5 (version 6). */
+  function seedAtStep5(sql: SqlStorage): void {
+    for (const ddl of PHASE1_USER_DDL) sql.exec(ddl);
+    sql.exec(
+      `INSERT INTO approval (approvalId, approvalRef, approverUserId, idempotencyKey, deployment, provider, capability, targetKind,
+         targetValue, targetKey, sessionRef, principal, display, action, requestDigest, displayDigest, tier, minTier, policyVersion,
+         grantSpec, policy, channel, state, createdAt, expiresAt, displaySnapshotDigest)
+       VALUES ('a1', 'ref', 'u1', 'idem', 'gmail-test', 'gmail', 'gmail:send', 'email', 'x@example.test', 'tk', 'sess', 'p',
+         '{}', 'act', 'rd', 'dd', 2, 2, 1, '{}', '{}', 'push', 'approved', 1, 2, 'dsd')`,
+    );
+    sql.exec(
+      `INSERT INTO "grant" (grantId, approvalId, deployment, principal, capability, targetKey, sessionRef, mode, createdAt, expiresAt)
+       VALUES ('g1', 'a1', 'gmail-test', 'p', 'gmail:send', 'tk', 'sess', 'once', 1, 2)`,
+    );
+    expect(migrate(sql, USER_SCHEMA.slice(0, 6))).toBe(6);
+  }
+
+  it("the seventh step is the site release set step", () => {
+    expect(USER_SCHEMA.length).toBeGreaterThanOrEqual(9);
+    expect(USER_SCHEMA[6]!.name).toBe("site release sets");
+  });
+
+  it("step 6 adds approval.siteEntries and grant.releaseHosts and can run twice", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep5(sql);
+      expect(columns(sql, "approval")).not.toContain("siteEntries");
+      expect(columns(sql, "grant")).not.toContain("releaseHosts");
+      const approvalsBefore = sql.exec("SELECT * FROM approval").toArray();
+      expect(migrate(sql, USER_SCHEMA.slice(0, 7))).toBe(7);
+      expect(schemaVersion(sql)).toBe(7);
+      expect(columns(sql, "approval").at(-1)).toBe("siteEntries");
+      expect(columns(sql, "grant").at(-1)).toBe("releaseHosts");
+      // existing rows are kept and read NULL in the new columns
+      expect(sql.exec("SELECT * FROM approval").toArray()).toEqual(approvalsBefore.map((r) => ({ ...r, siteEntries: null })));
+      expect(sql.exec(`SELECT grantId, releaseHosts FROM "grant"`).toArray()).toEqual([{ grantId: "g1", releaseHosts: null }]);
+      // a step that ran without its version write converges: running it again is not an error
+      USER_SCHEMA[6]!.up(sql);
+      USER_SCHEMA[6]!.up(sql);
+      sql.exec("UPDATE schema_meta SET version = 6 WHERE id = 0");
+      expect(migrate(sql, USER_SCHEMA.slice(0, 7))).toBe(7);
+      expect(schemaVersion(sql)).toBe(7);
+      expect(columns(sql, "approval").filter((c) => c === "siteEntries")).toHaveLength(1);
+      expect(columns(sql, "grant").filter((c) => c === "releaseHosts")).toHaveLength(1);
+    });
+  });
+});
+
+describe("USER_SCHEMA step 7: ssh sign (plan SB16, SB17)", () => {
+  /** An object at step 6 (version 7) with an approval row and a standing row. */
+  function seedAtStep6(sql: SqlStorage): void {
+    for (const ddl of PHASE1_USER_DDL) sql.exec(ddl);
+    sql.exec(
+      `INSERT INTO approval (approvalId, approvalRef, approverUserId, idempotencyKey, deployment, provider, capability, targetKind,
+         targetValue, targetKey, sessionRef, principal, display, action, requestDigest, displayDigest, tier, minTier, policyVersion,
+         grantSpec, policy, channel, state, createdAt, expiresAt, displaySnapshotDigest)
+       VALUES ('a1', 'ref', 'u1', 'idem', 'gmail-test', 'gmail', 'gmail:send', 'email', 'x@example.test', 'tk', 'sess', 'p',
+         '{}', 'act', 'rd', 'dd', 2, 2, 1, '{}', '{}', 'push', 'approved', 1, 2, 'dsd')`,
+    );
+    expect(migrate(sql, USER_SCHEMA.slice(0, 7))).toBe(7);
+    sql.exec(
+      `INSERT INTO standing (standingId, kind, callerKind, deviceId, deployment, label, spec, specDigest, createdAt, notAfter, fromApprovalId,
+         credentialRef, policyVersion) VALUES ('s1', 'timed', 'device', 'd', NULL, NULL, '{}', 'x', 1, 2, NULL, 'c', 1)`,
+    );
+  }
+
+  it("is the eighth step, named ssh sign", () => {
+    expect(USER_SCHEMA[7]!.name).toBe("ssh sign");
+  });
+
+  it("adds approval.signRequest and standing.matcherKind; old rows read NULL in both, every other value is kept", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep6(sql);
+      const approvals = sql.exec("SELECT * FROM approval").toArray();
+      const standing = sql.exec("SELECT * FROM standing").toArray();
+      expect(columns(sql, "approval")).not.toContain("signRequest");
+      expect(columns(sql, "standing")).not.toContain("matcherKind");
+      expect(migrate(sql, USER_SCHEMA.slice(0, 8))).toBe(8);
+      expect(schemaVersion(sql)).toBe(8);
+      expect(columns(sql, "approval").at(-1)).toBe("signRequest");
+      expect(columns(sql, "standing").at(-1)).toBe("matcherKind");
+      expect(sql.exec("SELECT * FROM approval").toArray()).toEqual(approvals.map((r) => ({ ...r, signRequest: null })));
+      expect(sql.exec("SELECT * FROM standing").toArray()).toEqual(standing.map((r) => ({ ...r, matcherKind: null })));
+    });
+  });
+
+  it("matcherKind takes only 'sign' or NULL", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep6(sql);
+      ensureUserSchema(sql);
+      sql.exec("UPDATE standing SET matcherKind = 'sign' WHERE standingId = 's1'");
+      sql.exec("UPDATE standing SET matcherKind = NULL WHERE standingId = 's1'");
+      for (const v of ["device", "provider", "SIGN", ""]) {
+        expect(() => sql.exec("UPDATE standing SET matcherKind = ? WHERE standingId = 's1'", v), v).toThrow(/CHECK constraint failed/);
+      }
+    });
+  });
+
+  it("is idempotent: a step that ran without its version write converges; a re-run at the current version is one statement", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep6(sql);
+      USER_SCHEMA[7]!.up(sql);
+      USER_SCHEMA[7]!.up(sql);
+      expect(schemaVersion(sql)).toBe(7);
+      expect(migrate(sql, USER_SCHEMA.slice(0, 8))).toBe(8);
+      expect(schemaVersion(sql)).toBe(8);
+      expect(columns(sql, "approval").filter((c) => c === "signRequest")).toHaveLength(1);
+      expect(columns(sql, "standing").filter((c) => c === "matcherKind")).toHaveLength(1);
+      const seen: string[] = [];
+      const counting = new Proxy(sql, {
+        get(target, prop) {
+          if (prop === "exec") {
+            return (q: string, ...b: SqlStorageValue[]) => {
+              seen.push(q);
+              return target.exec(q, ...b);
+            };
+          }
+          return Reflect.get(target, prop, target) as unknown;
+        },
+      });
+      migrate(counting, USER_SCHEMA.slice(0, 8));
+      expect(seen).toEqual(["SELECT version FROM schema_meta WHERE id = 0"]);
+    });
+  });
+});
+
+describe("USER_SCHEMA step 8: no masking (pp run --no-masking, NM4)", () => {
+  /** An object at step 7 (version 8) with a device-less approval row. */
+  function seedAtStep7(sql: SqlStorage): void {
+    for (const ddl of PHASE1_USER_DDL) sql.exec(ddl);
+    sql.exec(
+      `INSERT INTO approval (approvalId, approvalRef, approverUserId, idempotencyKey, deployment, provider, capability, targetKind,
+         targetValue, targetKey, sessionRef, principal, display, action, requestDigest, displayDigest, tier, minTier, policyVersion,
+         grantSpec, policy, channel, state, createdAt, expiresAt, displaySnapshotDigest)
+       VALUES ('a1', 'ref', 'u1', 'idem', 'gmail-test', 'gmail', 'gmail:send', 'email', 'x@example.test', 'tk', 'sess', 'p',
+         '{}', 'act', 'rd', 'dd', 2, 2, 1, '{}', '{}', 'push', 'approved', 1, 2, 'dsd')`,
+    );
+    expect(migrate(sql, USER_SCHEMA.slice(0, 8))).toBe(8);
+  }
+
+  it("the ninth step (step 8) is named no masking", () => {
+    expect(USER_SCHEMA.length).toBeGreaterThanOrEqual(9);
+    expect(USER_SCHEMA[8]!.name).toBe("no masking");
+  });
+
+  it("step 8 adds approval.masking; a row written before it reads NULL; the CHECK refuses 'on' and any value but 'off'", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep7(sql);
+      const approvals = sql.exec("SELECT * FROM approval").toArray();
+      expect(columns(sql, "approval")).not.toContain("masking");
+      expect(migrate(sql, USER_SCHEMA.slice(0, 9))).toBe(9);
+      expect(columns(sql, "approval").at(-1)).toBe("masking");
+      // every row an older build wrote reads NULL (masked); every other value is kept
+      expect(sql.exec("SELECT * FROM approval").toArray()).toEqual(approvals.map((r) => ({ ...r, masking: null })));
+      sql.exec("UPDATE approval SET masking = 'off' WHERE approvalId = 'a1'");
+      sql.exec("UPDATE approval SET masking = NULL WHERE approvalId = 'a1'");
+      for (const v of ["on", "OFF", "", "0", "false"]) {
+        expect(() => sql.exec("UPDATE approval SET masking = ? WHERE approvalId = 'a1'", v), v).toThrow(/CHECK constraint failed/);
+      }
+      for (const v of [0, 1]) {
+        expect(() => sql.exec("UPDATE approval SET masking = ? WHERE approvalId = 'a1'", v), String(v)).toThrow(/CHECK constraint failed/);
+      }
+    });
+  });
+
+  it("is idempotent: a step that ran without its version write converges; a re-run at the current version is one statement", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep7(sql);
+      USER_SCHEMA[8]!.up(sql);
+      USER_SCHEMA[8]!.up(sql);
+      expect(schemaVersion(sql)).toBe(8);
+      ensureUserSchema(sql);
+      expect(schemaVersion(sql)).toBe(USER_SCHEMA.length);
+      expect(columns(sql, "approval").filter((c) => c === "masking")).toHaveLength(1);
+      const seen: string[] = [];
+      const counting = new Proxy(sql, {
+        get(target, prop) {
+          if (prop === "exec") {
+            return (q: string, ...b: SqlStorageValue[]) => {
+              seen.push(q);
+              return target.exec(q, ...b);
+            };
+          }
+          return Reflect.get(target, prop, target) as unknown;
+        },
+      });
+      ensureUserSchema(counting);
+      expect(seen).toEqual(["SELECT version FROM schema_meta WHERE id = 0"]);
+    });
+  });
+});
+
+describe("USER_SCHEMA step 9: the sign key label table (plan 2026-12-18 ssh key title)", () => {
+  /** An object at step 8 (version 9) with one approval row and one entry label. */
+  function seedAtStep8(sql: SqlStorage): void {
+    for (const ddl of PHASE1_USER_DDL) sql.exec(ddl);
+    sql.exec(
+      `INSERT INTO approval (approvalId, approvalRef, approverUserId, idempotencyKey, deployment, provider, capability, targetKind,
+         targetValue, targetKey, sessionRef, principal, display, action, requestDigest, displayDigest, tier, minTier, policyVersion,
+         grantSpec, policy, channel, state, createdAt, expiresAt, displaySnapshotDigest)
+       VALUES ('a1', 'ref', 'u1', 'idem', 'gmail-test', 'gmail', 'gmail:send', 'email', 'x@example.test', 'tk', 'sess', 'p',
+         '{}', 'act', 'rd', 'dd', 2, 2, 1, '{}', '{}', 'push', 'approved', 1, 2, 'dsd')`,
+    );
+    expect(migrate(sql, USER_SCHEMA.slice(0, 9))).toBe(9);
+    sql.exec("INSERT INTO entry_label (ref, label, updatedAt) VALUES ('r', 'L', 1)");
+  }
+
+  it("the tenth step (step 9) is named sign key labels", () => {
+    expect(USER_SCHEMA.length).toBeGreaterThanOrEqual(10);
+    expect(USER_SCHEMA[9]!.name).toBe("sign key labels");
+  });
+
+  it("migrates from the previous version: adds sign_key_label ((ref, fingerprint) primary key, label, consumedAt and updatedAt not null), keeps every approval row", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep8(sql);
+      const approvals = sql.exec("SELECT * FROM approval").toArray();
+      expect(tables(sql)).not.toContain("sign_key_label");
+      expect(migrate(sql, USER_SCHEMA.slice(0, 10))).toBe(10);
+      expect(schemaVersion(sql)).toBe(10);
+      expect(columns(sql, "sign_key_label")).toEqual(["ref", "fingerprint", "label", "consumedAt", "updatedAt"]);
+      // a new table only: every approval row and the release label store are untouched
+      expect(sql.exec("SELECT * FROM approval").toArray()).toEqual(approvals);
+      expect(sql.exec("SELECT ref, label, updatedAt FROM entry_label").toArray()).toEqual([{ ref: "r", label: "L", updatedAt: 1 }]);
+      expect(sql.exec("SELECT COUNT(*) AS n FROM sign_key_label").one()).toEqual({ n: 0 });
+      sql.exec("INSERT INTO sign_key_label (ref, fingerprint, label, consumedAt, updatedAt) VALUES ('r', 'f', 'L', 1, 1)");
+      // the same ref with another fingerprint, and another ref with the same fingerprint, are other rows
+      sql.exec("INSERT INTO sign_key_label (ref, fingerprint, label, consumedAt, updatedAt) VALUES ('r', 'g', 'L', 1, 1)");
+      sql.exec("INSERT INTO sign_key_label (ref, fingerprint, label, consumedAt, updatedAt) VALUES ('s', 'f', 'L', 1, 1)");
+      expect(() => sql.exec("INSERT INTO sign_key_label (ref, fingerprint, label, consumedAt, updatedAt) VALUES ('r', 'f', 'M', 2, 2)")).toThrow(/UNIQUE|PRIMARY KEY/);
+      expect(() => sql.exec("INSERT INTO sign_key_label (ref, fingerprint, label, consumedAt, updatedAt) VALUES (NULL, 'h', 'L', 2, 2)")).toThrow(/NOT NULL/);
+      expect(() => sql.exec("INSERT INTO sign_key_label (ref, fingerprint, label, consumedAt, updatedAt) VALUES ('t', NULL, 'L', 2, 2)")).toThrow(/NOT NULL/);
+      expect(() => sql.exec("INSERT INTO sign_key_label (ref, fingerprint, label, consumedAt, updatedAt) VALUES ('t', 'h', NULL, 2, 2)")).toThrow(/NOT NULL/);
+      expect(() => sql.exec("INSERT INTO sign_key_label (ref, fingerprint, label, consumedAt, updatedAt) VALUES ('t', 'h', 'L', 1, NULL)")).toThrow(/NOT NULL/);
+      expect(() => sql.exec("INSERT INTO sign_key_label (ref, fingerprint, label, consumedAt, updatedAt) VALUES ('t', 'h', 'L', NULL, 2)")).toThrow(/NOT NULL/);
+    });
+  });
+
+  it("is idempotent: a step that ran without its version write converges, rows kept; a re-run at the current version is one statement", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep8(sql);
+      USER_SCHEMA[9]!.up(sql);
+      sql.exec("INSERT INTO sign_key_label (ref, fingerprint, label, consumedAt, updatedAt) VALUES ('r', 'f', 'L', 1, 1)");
+      USER_SCHEMA[9]!.up(sql);
+      expect(schemaVersion(sql)).toBe(9);
+      expect(migrate(sql, USER_SCHEMA.slice(0, 10))).toBe(10);
+      expect(schemaVersion(sql)).toBe(10);
+      expect(sql.exec("SELECT ref, fingerprint, label, consumedAt, updatedAt FROM sign_key_label").toArray()).toEqual([{ ref: "r", fingerprint: "f", label: "L", consumedAt: 1, updatedAt: 1 }]);
+      const seen: string[] = [];
+      const counting = new Proxy(sql, {
+        get(target, prop) {
+          if (prop === "exec") {
+            return (q: string, ...b: SqlStorageValue[]) => {
+              seen.push(q);
+              return target.exec(q, ...b);
+            };
+          }
+          return Reflect.get(target, prop, target) as unknown;
+        },
+      });
+      migrate(counting, USER_SCHEMA.slice(0, 10));
+      expect(seen).toEqual(["SELECT version FROM schema_meta WHERE id = 0"]);
     });
   });
 });
@@ -606,6 +882,295 @@ describe("TENANT_SCHEMA: the TenantDO's device directory (D35, D58)", () => {
     await inUserDo((s) => {
       expect(() => schemaVersion(s.storage.sql, "x; DROP TABLE y")).toThrow("papers-please: invalid_request");
       expect(() => migrate(s.storage.sql, TENANT_SCHEMA, "a b")).toThrow("papers-please: invalid_request");
+    });
+  });
+});
+
+describe("USER_SCHEMA step 10: the sign message column (SR-D24)", () => {
+  /** An object at step 9 (version 10) with one approval row. */
+  function seedAtStep9(sql: SqlStorage): void {
+    for (const ddl of PHASE1_USER_DDL) sql.exec(ddl);
+    sql.exec(
+      `INSERT INTO approval (approvalId, approvalRef, approverUserId, idempotencyKey, deployment, provider, capability, targetKind,
+         targetValue, targetKey, sessionRef, principal, display, action, requestDigest, displayDigest, tier, minTier, policyVersion,
+         grantSpec, policy, channel, state, createdAt, expiresAt, displaySnapshotDigest)
+       VALUES ('a1', 'ref', 'u1', 'idem', 'gmail-test', 'gmail', 'gmail:send', 'email', 'x@example.test', 'tk', 'sess', 'p',
+         '{}', 'act', 'rd', 'dd', 2, 2, 1, '{}', '{}', 'push', 'approved', 1, 2, 'dsd')`,
+    );
+    expect(migrate(sql, USER_SCHEMA.slice(0, 10))).toBe(10);
+  }
+
+  it("the eleventh step (step 10) is named sign message", () => {
+    expect(USER_SCHEMA.length).toBeGreaterThanOrEqual(11);
+    expect(USER_SCHEMA[10]!.name).toBe("sign message");
+  });
+
+  it("adds approval.signMessage, signMessageLength and signMessageEncoding (SR-D35); a row written before it reads NULL, every other value is kept; the encoding takes only 'other'", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep9(sql);
+      const approvals = sql.exec("SELECT * FROM approval").toArray();
+      expect(columns(sql, "approval")).not.toContain("signMessage");
+      expect(migrate(sql, USER_SCHEMA.slice(0, 11))).toBe(11);
+      expect(columns(sql, "approval").slice(-3)).toEqual(["signMessage", "signMessageLength", "signMessageEncoding"]);
+      expect(sql.exec("SELECT * FROM approval").toArray()).toEqual(approvals.map((r) => ({ ...r, ...NO_MESSAGE })));
+      sql.exec("UPDATE approval SET signMessage = ?, signMessageLength = 11 WHERE approvalId = 'a1'", "Fix\n\nbody");
+      sql.exec("UPDATE approval SET signMessage = '', signMessageLength = 0, signMessageEncoding = 'other' WHERE approvalId = 'a1'");
+      expect(sql.exec("SELECT signMessage, signMessageLength, signMessageEncoding FROM approval").one()).toEqual({ signMessage: "", signMessageLength: 0, signMessageEncoding: "other" });
+      for (const v of ["utf-8", "OTHER", ""]) {
+        expect(() => sql.exec("UPDATE approval SET signMessageEncoding = ? WHERE approvalId = 'a1'", v), v).toThrow(/CHECK constraint failed/);
+      }
+    });
+  });
+
+  it("is idempotent: a step that ran without its version write converges; a re-run at the current version is one statement", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep9(sql);
+      USER_SCHEMA[10]!.up(sql);
+      USER_SCHEMA[10]!.up(sql);
+      expect(schemaVersion(sql)).toBe(10);
+      expect(migrate(sql, USER_SCHEMA.slice(0, 11))).toBe(11);
+      for (const c of ["signMessage", "signMessageLength", "signMessageEncoding"]) expect(columns(sql, "approval").filter((x) => x === c), c).toHaveLength(1);
+      const seen: string[] = [];
+      const counting = new Proxy(sql, {
+        get(target, prop) {
+          if (prop === "exec") {
+            return (q: string, ...b: SqlStorageValue[]) => {
+              seen.push(q);
+              return target.exec(q, ...b);
+            };
+          }
+          return Reflect.get(target, prop, target) as unknown;
+        },
+      });
+      migrate(counting, USER_SCHEMA.slice(0, 11));
+      expect(seen).toEqual(["SELECT version FROM schema_meta WHERE id = 0"]);
+    });
+  });
+});
+
+describe("USER_SCHEMA step 11: script review (SR-D20, SR-D34)", () => {
+  /** An object at step 10 (version 11) with one approval row. */
+  function seedAtStep10(sql: SqlStorage): void {
+    for (const ddl of PHASE1_USER_DDL) sql.exec(ddl);
+    sql.exec(
+      `INSERT INTO approval (approvalId, approvalRef, approverUserId, idempotencyKey, deployment, provider, capability, targetKind,
+         targetValue, targetKey, sessionRef, principal, display, action, reason, requestDigest, displayDigest, tier, minTier, policyVersion,
+         grantSpec, policy, channel, state, createdAt, expiresAt, displaySnapshotDigest)
+       VALUES ('a1', 'ref', 'u1', 'idem', 'gmail-test', 'gmail', 'gmail:send', 'email', 'x@example.test', 'tk', 'sess', 'p',
+         '{}', 'act', 'why', 'rd', 'dd', 2, 2, 1, '{}', '{}', 'push', 'approved', 1, 2, 'dsd')`,
+    );
+    expect(migrate(sql, USER_SCHEMA.slice(0, 11))).toBe(11);
+  }
+
+  const REVIEW_COLUMNS = [
+    "approvalId",
+    "kind",
+    "state",
+    "status",
+    "why",
+    "accuracy",
+    "dangerous",
+    "reasonCodes",
+    "description",
+    "reasonsJson",
+    "remoteSeenJson",
+    "model",
+    "promptVersion",
+    "cacheHit",
+    "called",
+    "intentDigest",
+    "filesJson",
+    "inlineJson",
+    "unresolvedJson",
+    "remoteJson",
+    "inputBytes",
+    "deviceId",
+    "standingHold",
+    "deadline",
+    "createdAt",
+    "completedAt",
+    "contentExpiresAt",
+    "purgedAt",
+  ];
+
+  const insertReview = (sql: SqlStorage, over: Record<string, SqlStorageValue> = {}): void => {
+    const row: Record<string, SqlStorageValue> = {
+      approvalId: "a1",
+      kind: "device",
+      state: "reviewing",
+      filesJson: "[]",
+      inputBytes: 0,
+      deviceId: "d1",
+      deadline: 10,
+      createdAt: 1,
+      contentExpiresAt: 1 + 2_592_000_000,
+      ...over,
+    };
+    const keys = Object.keys(row);
+    sql.exec(`INSERT INTO review (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`, ...keys.map((k) => row[k]!));
+  };
+
+  it("the twelfth step (step 11) is named script review and comes after sign message", () => {
+    expect(USER_SCHEMA.length).toBeGreaterThanOrEqual(12);
+    expect(USER_SCHEMA[10]!.name).toBe("sign message");
+    expect(USER_SCHEMA[11]!.name).toBe("script review");
+  });
+
+  it("adds the review and review_content tables only; every approval row is kept as it was", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep10(sql);
+      const approvals = sql.exec("SELECT * FROM approval").toArray();
+      const approvalColumns = columns(sql, "approval");
+      expect(tables(sql)).not.toContain("review");
+      expect(tables(sql)).not.toContain("review_content");
+      expect(migrate(sql, USER_SCHEMA.slice(0, 12))).toBe(12);
+      expect(columns(sql, "review")).toEqual(REVIEW_COLUMNS);
+      expect(columns(sql, "review_content")).toEqual(["approvalId", "idx", "content"]);
+      expect(columns(sql, "approval")).toEqual(approvalColumns);
+      expect(sql.exec("SELECT * FROM approval").toArray()).toEqual(approvals);
+      expect(sql.exec("SELECT COUNT(*) AS n FROM review").one()).toEqual({ n: 0 });
+    });
+  });
+
+  it("the CHECKs keep the fixed vocabularies, called, the device rule, the inputBytes cap and the 30-day expiry; a reviewing row needs a deadline; content is keyed (approvalId, idx)", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep10(sql);
+      ensureUserSchema(sql);
+      insertReview(sql);
+      expect(() => insertReview(sql)).toThrow(/UNIQUE|PRIMARY KEY/);
+      for (const [col, v] of [
+        ["kind", "sign"],
+        ["state", "pending"],
+        ["status", "ok"],
+        ["why", "because"],
+        ["accuracy", "partly"],
+        ["dangerous", 2],
+        ["cacheHit", 2],
+        ["called", 2],
+        ["called", null],
+        ["inputBytes", -1],
+        ["inputBytes", 67_108_865],
+        ["deviceId", null],
+        ["contentExpiresAt", 2],
+      ] as const) {
+        expect(() => insertReview(sql, { approvalId: `x-${col}-${String(v)}`, [col]: v }), `${col} ${String(v)}`).toThrow(/CHECK constraint failed|NOT NULL/);
+      }
+      // a provider row has no device, a device row always has one (the per-device budget, SR-D18)
+      expect(() => insertReview(sql, { approvalId: "x-provider-device", kind: "provider" })).toThrow(/CHECK constraint failed/);
+      insertReview(sql, { approvalId: "p1", kind: "provider", deviceId: null });
+      insertReview(sql, { approvalId: "big", inputBytes: 67_108_864 });
+      expect(sql.exec("SELECT called FROM review WHERE approvalId = 'a1'").one()).toEqual({ called: 0 });
+      expect(() => insertReview(sql, { approvalId: "x-deadline", deadline: null })).toThrow(/CHECK constraint failed/);
+      insertReview(sql, { approvalId: "a2", state: "out-of-scope", deadline: null });
+      insertReview(sql, { approvalId: "a3", state: "done", status: "not-reviewed", why: "no-intent", deadline: null });
+      for (const why of ["unavailable", "timeout", "refused", "malformed", "too-large", "budget", "disabled", "unverified", "no-intent"]) {
+        sql.exec("UPDATE review SET why = ? WHERE approvalId = 'a3'", why);
+      }
+      sql.exec("UPDATE review SET kind = 'provider', deviceId = NULL WHERE approvalId = 'a3'");
+      sql.exec("UPDATE review SET called = 1 WHERE approvalId = 'a3'");
+      for (const a of ["matches", "incomplete", "contradicts"]) sql.exec("UPDATE review SET accuracy = ? WHERE approvalId = 'a3'", a);
+      sql.exec("INSERT INTO review_content (approvalId, idx, content) VALUES ('a1', 0, ?)", new Uint8Array([0, 1, 2]).buffer);
+      sql.exec("INSERT INTO review_content (approvalId, idx, content) VALUES ('a1', 1, ?)", new Uint8Array([]).buffer);
+      expect(() => sql.exec("INSERT INTO review_content (approvalId, idx, content) VALUES ('a1', 0, ?)", new Uint8Array([9]).buffer)).toThrow(/UNIQUE|PRIMARY KEY/);
+      expect(() => sql.exec("INSERT INTO review_content (approvalId, idx, content) VALUES ('a1', 2, NULL)")).toThrow(/NOT NULL/);
+      for (const col of ["filesJson", "inputBytes", "createdAt", "contentExpiresAt"]) {
+        expect(() => insertReview(sql, { approvalId: `n-${col}`, [col]: null }), col).toThrow(/NOT NULL/);
+      }
+    });
+  });
+
+  it("is idempotent: a step that ran without its version write converges, rows kept; a re-run at the current version is one statement", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep10(sql);
+      USER_SCHEMA[11]!.up(sql);
+      insertReview(sql);
+      USER_SCHEMA[11]!.up(sql);
+      expect(schemaVersion(sql)).toBe(11);
+      expect(migrate(sql, USER_SCHEMA.slice(0, 12))).toBe(12);
+      expect(sql.exec("SELECT approvalId FROM review").toArray()).toEqual([{ approvalId: "a1" }]);
+      const seen: string[] = [];
+      const counting = new Proxy(sql, {
+        get(target, prop) {
+          if (prop === "exec") {
+            return (q: string, ...b: SqlStorageValue[]) => {
+              seen.push(q);
+              return target.exec(q, ...b);
+            };
+          }
+          return Reflect.get(target, prop, target) as unknown;
+        },
+      });
+      migrate(counting, USER_SCHEMA.slice(0, 12));
+      expect(seen).toEqual(["SELECT version FROM schema_meta WHERE id = 0"]);
+    });
+  });
+});
+
+describe("USER_SCHEMA step 12: standing unused secrets (a timed row made from an amber caution page)", () => {
+  /** An object at step 11 (version 12) with one standing row. */
+  function seedAtStep11(sql: SqlStorage): void {
+    for (const ddl of PHASE1_USER_DDL) sql.exec(ddl);
+    expect(migrate(sql, USER_SCHEMA.slice(0, 12))).toBe(12);
+    sql.exec(
+      `INSERT INTO standing (standingId, kind, callerKind, deviceId, deployment, label, spec, specDigest, createdAt, notAfter, fromApprovalId,
+         credentialRef, policyVersion) VALUES ('s1', 'timed', 'device', 'd', NULL, NULL, '{}', 'x', 1, 2, NULL, 'c', 1)`,
+    );
+  }
+
+  it("the thirteenth step (step 12) is named standing unused secrets and comes after script review", () => {
+    expect(USER_SCHEMA).toHaveLength(13);
+    expect(USER_SCHEMA[11]!.name).toBe("script review");
+    expect(USER_SCHEMA[12]!.name).toBe("standing unused secrets");
+  });
+
+  it("adds standing.allowUnusedSecrets; a row written before it reads 0 (false), every other value is kept; the CHECK takes only 0 and 1", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep11(sql);
+      const standing = sql.exec("SELECT * FROM standing").toArray();
+      expect(columns(sql, "standing")).not.toContain("allowUnusedSecrets");
+      expect(migrate(sql, USER_SCHEMA.slice(0, 13))).toBe(13);
+      expect(columns(sql, "standing").at(-1)).toBe("allowUnusedSecrets");
+      expect(sql.exec("SELECT * FROM standing").toArray()).toEqual(standing.map((r) => ({ ...r, allowUnusedSecrets: 0 })));
+      sql.exec("UPDATE standing SET allowUnusedSecrets = 1 WHERE standingId = 's1'");
+      sql.exec("UPDATE standing SET allowUnusedSecrets = 0 WHERE standingId = 's1'");
+      // a column of INTEGER affinity stores "1" as 1; any other value is refused
+      for (const v of [2, -1, "true", "on"]) {
+        expect(() => sql.exec("UPDATE standing SET allowUnusedSecrets = ? WHERE standingId = 's1'", v), String(v)).toThrow(/CHECK constraint failed/);
+      }
+      expect(() => sql.exec("UPDATE standing SET allowUnusedSecrets = NULL WHERE standingId = 's1'")).toThrow(/NOT NULL/);
+    });
+  });
+
+  it("is idempotent: a step that ran without its version write converges; a re-run at the current version is one statement", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      seedAtStep11(sql);
+      USER_SCHEMA[12]!.up(sql);
+      USER_SCHEMA[12]!.up(sql);
+      expect(schemaVersion(sql)).toBe(12);
+      ensureUserSchema(sql);
+      expect(schemaVersion(sql)).toBe(USER_SCHEMA.length);
+      expect(columns(sql, "standing").filter((c) => c === "allowUnusedSecrets")).toHaveLength(1);
+      const seen: string[] = [];
+      const counting = new Proxy(sql, {
+        get(target, prop) {
+          if (prop === "exec") {
+            return (q: string, ...b: SqlStorageValue[]) => {
+              seen.push(q);
+              return target.exec(q, ...b);
+            };
+          }
+          return Reflect.get(target, prop, target) as unknown;
+        },
+      });
+      ensureUserSchema(counting);
+      expect(seen).toEqual(["SELECT version FROM schema_meta WHERE id = 0"]);
     });
   });
 });

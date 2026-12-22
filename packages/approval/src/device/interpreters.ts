@@ -42,11 +42,15 @@
  *   before the family lookup (`bash-5.2`, `ksh93`, `node22`,
  *   `python3.13t`, `pythonw`; not `python3.12-config`; never down to a
  *   one-letter stem). Both `argv[0]` (what a multi-call binary dispatches
- *   on; one leading `-`, a login shell's mark, dropped) and `program` are
+ *   on; every leading `-`, a login shell's mark, dropped) and `program` are
  *   classified, and either refusing refuses. An empty `program` basename is
  *   refused as `unclassified`.
  * - **Dispatchers.** `env` (and `genv`) skips its options and its
  *   `NAME=value` words, also after `--`, then classifies the next word;
+ *   a `NODE_OPTIONS=` word whose value starts node's debugger or loads a
+ *   module (`--inspect*`, `--debug-port*`, `-r`, `--require`, `--import`,
+ *   `--loader`, `--experimental-loader`) is refused explicitly, whatever
+ *   the command, since every node the command starts reads it;
  *   `-S`/`--split-string` is refused explicitly, `-a`/`--argv0`, an unknown
  *   option or a missing value unclearly. `busybox`/`toybox` classify their
  *   applet word.
@@ -73,7 +77,12 @@
  *   excepted); (c) a long option matched only by prefix and written without
  *   `=` refuses unless the prefix is a boolean one (node `--no-*`); (d) an
  *   option that takes the rest of the word refuses when that rest contains
- *   an inline option character. Shells apply D25 literally: an option word
+ *   an inline option character. Node's debugger (the `inspect`
+ *   subcommand, `--inspect`, `--inspect-brk`, `--inspect-wait`,
+ *   `--inspect-port`, `--debug-port`, with or without `=value`, and any
+ *   other long option starting `--inspect` or `--debug-port`) counts as
+ *   inline code: a debugger client can run code that is in no file.
+ *   Shells apply D25 literally: an option word
  *   (`-…` or `+…`) before the operand that contains `c` or `s` anywhere
  *   refuses, and `-o`/`-O` take the next word only.
  * - Nesting deeper than `MAX_DEPTH`, or more than `MAX_CALLS`
@@ -115,7 +124,7 @@ type Outcome = "allow" | "unclear" | "options" | "explicit";
 // Names
 
 /** The lower-case basename of `s`, trailing `/` dropped; `""` for `""` or separators only. */
-function baseName(s: string): string {
+export function baseName(s: string): string {
   let end = s.length;
   while (end > 0 && s[end - 1] === "/") end--;
   const trimmed = s.slice(0, end);
@@ -131,7 +140,7 @@ function baseName(s: string): string {
  * segment boundary, in `dev/stdin`, `dev/tty`, `dev/fd/<n>` or
  * `proc/<self|thread-self|n>/fd/<n>`. Compared case-insensitively.
  */
-function isStdinOperand(w: string): boolean {
+export function isStdinOperand(w: string): boolean {
   const s = w.toLowerCase();
   // "" is no script at all: node, ruby and perl read stdin for it (review B1)
   if (s === "-" || s === "") return true;
@@ -181,6 +190,8 @@ interface Spec {
   operandLong?: readonly string[];
   /** Exact long flags (with or without `=`). */
   flagLong: readonly string[];
+  /** Prefixes of long option names (`_` read as `-`) that mean inline code, with or without `=` (node `--inspect…`). */
+  inlineLongPrefixes?: readonly string[];
   /** Prefixes of boolean long options, allowed without `=` (node `--no-*`). */
   booleanPrefixes?: readonly string[];
   /** Prefixes of long options allowed only as `--name=value` (rule (c)). */
@@ -260,11 +271,17 @@ const PYTHON: Spec = {
 
 const isDataUrl = (v: string) => v.trim().toLowerCase().startsWith("data:");
 
+/**
+ * Node's debugger: the `inspect` subcommand and the inspector options. Each lets a debugger client run code that is
+ * in no file (the inspector's `Runtime.evaluate`), so they are refused as inline code, with or without `=value`.
+ */
+const NODE_DEBUGGER = ["inspect", "inspect-brk", "inspect-wait", "inspect-port", "debug-port"] as const;
+
 const NODE: Spec = {
   inlineShort: "epi",
   valueShort: "rC",
   flagShort: "chv",
-  inlineLong: ["eval", "print", "interactive"],
+  inlineLong: ["eval", "print", "interactive", ...NODE_DEBUGGER],
   valueLong: [
     "require",
     "import",
@@ -275,8 +292,6 @@ const NODE: Spec = {
     "env-file-if-exists",
     "title",
     "input-type",
-    "inspect-port",
-    "debug-port",
     "redirect-warnings",
     "watch-path",
     "test-reporter",
@@ -305,9 +320,6 @@ const NODE: Spec = {
   operandLong: ["run"],
   flagLong: [
     "check",
-    "inspect",
-    "inspect-brk",
-    "inspect-wait",
     "watch",
     "watch-preserve-output",
     "test",
@@ -349,7 +361,31 @@ const NODE: Spec = {
   booleanPrefixes: ["no-"],
   eqOnlyPrefixes: ["experimental-", "trace-", "harmony", "max-", "stack-"],
   inlineValue: (o, v) => ["r", "require", "import", "loader", "experimental-loader"].includes(o) && isDataUrl(v),
+  // `node inspect …` starts the debugger client (and a debuggee whose code the client can change)
+  inlineSubcommands: ["inspect"],
+  // every spelling node or a later node may grow (`--inspect-brk-node`, `--inspect-publish-uid`)
+  inlineLongPrefixes: ["inspect", "debug-port"],
 };
+
+/** Long options that make node load a module before the script. */
+const NODE_LOADERS = ["require", "import", "loader", "experimental-loader"] as const;
+
+/**
+ * Whether a `NODE_OPTIONS` value starts node's debugger or loads a module before the script: a long name starting
+ * `inspect` or `debug-port`, one of `NODE_LOADERS` (long names compared lower-case, `_` read as `-` as node reads it), or `-r`.
+ * Node splits the value on white space and honours double quotes and backslash escapes; both are deleted here, so a
+ * quoted or escaped word reads as node joins it (`"--req"uire`, `--req\uire`).
+ */
+function nodeOptionsRefused(value: string): boolean {
+  for (const w of value.replace(/["\\]/g, "").split(/\s+/)) {
+    if (w.startsWith("--")) {
+      const name = w.slice(2).split("=")[0]!.toLowerCase().replace(/_/g, "-");
+      if (name.startsWith("inspect") || name.startsWith("debug-port") || (NODE_LOADERS as readonly string[]).includes(name)) return true;
+    } else if (w.startsWith("-r")) return true;
+  }
+  return false;
+}
+
 const DENO_TOP: Spec = { inlineShort: "", valueShort: "L", flagShort: "qhV", inlineLong: [], valueLong: ["log-level"], flagLong: ["quiet", "help", "version"], booleanPrefixes: ["unstable"], inlineSubcommands: ["eval", "repl"] };
 const DENO_RUN: Spec = {
   inlineShort: "",
@@ -582,6 +618,27 @@ function familyOf(name: string): Family | undefined {
   return undefined;
 }
 
+/** The script-running families whose options the review trigger reads (`review/trigger.ts`). */
+export type ScriptFamily = "shell" | "python" | "node" | "perl" | "ruby";
+
+/**
+ * The script family of a command name (a `baseName`), under every spelling `familyOf` knows: the POSIX shells and
+ * ksh (`sh`, `bash`, `rbash`, `dash`, `ash`, `zsh`, `ksh`, `mksh`, `bash-5.2`, `ksh93`), python and pypy (any
+ * version or build suffix), node (`nodejs`, `tsx`, `ts-node`, `node22`), perl and ruby (any version); null for
+ * every other name, including fish, csh, deno and bun.
+ */
+export function scriptFamily(name: string): ScriptFamily | null {
+  if (name === "") return null;
+  const f = familyOf(name);
+  if (f === undefined || f.kind !== "spec") return null;
+  if (f.spec === POSIX || f.spec === KSH) return "shell";
+  if (f.spec === PYTHON) return "python";
+  if (f.spec === NODE) return "node";
+  if (f.spec === PERL) return "perl";
+  if (f.spec === RUBY) return "ruby";
+  return null;
+}
+
 const ENV_NAMES: ReadonlySet<string> = new Set(["env", "genv"]);
 const MULTI_CALL: ReadonlySet<string> = new Set(["busybox", "toybox"]);
 const WRAPPERS: ReadonlySet<string> = new Set([
@@ -653,6 +710,7 @@ function scanOptions(words: readonly string[], spec: Spec): Scan {
       const eq = w.indexOf("=");
       const name = (eq === -1 ? w.slice(2) : w.slice(2, eq)).toLowerCase();
       if (spec.inlineLong.includes(name)) return EXPLICIT;
+      if (spec.inlineLongPrefixes?.some((x) => name.replace(/_/g, "-").startsWith(x)) === true) return EXPLICIT;
       if (spec.operandLong?.includes(name)) return programVerdict(spec, name, eq === -1 ? words[i + 1] : w.slice(eq + 1));
       if (spec.valueLong.includes(name)) {
         let value: string;
@@ -1019,6 +1077,8 @@ function envRule(name: string, rest: readonly string[], depth: number, ctx: Ctx)
     }
     // env treats every word with "=" before the command as an assignment, after "--" too
     if (w.includes("=")) {
+      // NODE_OPTIONS reaches every node the command starts (npm, a `#!` script, node itself)
+      if (w.startsWith("NODE_OPTIONS=") && nodeOptionsRefused(w.slice("NODE_OPTIONS=".length))) return hit("node", true);
       i++;
       continue;
     }
@@ -1274,7 +1334,9 @@ function laterInlineWord(family: Family, words: readonly string[]): boolean {
     }
     if (spec === null) continue;
     if (w.startsWith("--")) {
-      if (spec.inlineLong.includes(w.slice(2).split("=")[0]!.toLowerCase())) return true;
+      const name = w.slice(2).split("=")[0]!.toLowerCase();
+      if (spec.inlineLong.includes(name)) return true;
+      if (spec.inlineLongPrefixes?.some((x) => name.replace(/_/g, "-").startsWith(x)) === true) return true;
     } else if (w.length > 1 && (w[0] === "-" || (spec.plus === true && w[0] === "+"))) {
       if ([...w.slice(1)].some((c) => spec.inlineShort.includes(c))) return true;
     }
@@ -1343,8 +1405,8 @@ export function inlineInterpreter(program: string, argv: readonly string[]): Inl
     if (words.length === 0 || !words.every((w) => typeof w === "string")) return { interpreter: UNCLASSIFIED };
     const list = words as string[];
     const rest = list.slice(1);
-    // argv[0] first: a multi-call binary dispatches on it; one leading "-" marks a login shell
-    const arg0 = baseName(list[0]!).replace(/^-/, "");
+    // argv[0] first: a multi-call binary dispatches on it; a leading "-" marks a login shell (bash reads any number)
+    const arg0 = baseName(list[0]!).replace(/^-+/, "");
     if (arg0 !== "") {
       const byArg0 = classify([arg0, ...rest], 0, { calls: 0 });
       if (byArg0 !== null) return { interpreter: byArg0.interpreter };

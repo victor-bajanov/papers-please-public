@@ -135,6 +135,86 @@ final class SignatureBaseTests: XCTestCase {
         }
     }
 
+    func pathBase(_ c: Vectors.SigningCase, _ path: String) -> String {
+        SignatureBase.build(
+            authority: c.authority, path: path, contentDigest: c.contentDigest, created: c.created, nonce: c.nonce,
+            keyID: c.deviceID
+        )
+    }
+
+    func test_each_of_the_eight_signed_targets_is_accepted_and_hello_is_refused() throws {
+        let c = try XCTUnwrap(Vectors.signingCases().first)
+        let signed = [
+            "/device/v1/enrol",
+            "/device/v1/enrol/status",
+            "/device/v1/approvals",
+            "/device/v1/approvals/get",
+            "/device/v1/approvals/cancel",
+            "/device/v1/approvals/sign",
+            "/device/v1/release",
+            "/device/v1/sign",
+        ]
+        XCTAssertEqual(signed.count, 8)
+        for path in signed {
+            XCTAssertEqual(
+                validate(pathBase(c, path), c.deviceID, c.created),
+                .success(BaseSummary(path: path, authority: c.authority)), path
+            )
+        }
+        XCTAssertEqual(validate(pathBase(c, "/device/v1/hello"), c.deviceID, c.created), .failure(.path))
+    }
+
+    func test_the_approvals_sign_and_sign_wire_vectors_rebuild_to_bases_the_agent_accepts() throws {
+        let vectors = try ["approvals-sign", "sign"].map(Vectors.wireRequest)
+        XCTAssertEqual(vectors.map(\.path), ["/device/v1/approvals/sign", "/device/v1/sign"])
+        for v in vectors {
+            XCTAssertEqual(v.keyID, DeviceID.deviceID(of: v.publicKey), v.name)
+            XCTAssertEqual(SignatureBase.contentDigest(of: v.body), v.contentDigest, v.name)
+            let base = SignatureBase.build(
+                authority: v.authority, path: v.path, contentDigest: v.contentDigest, created: v.created,
+                nonce: v.nonce, keyID: v.keyID
+            )
+            XCTAssertEqual(
+                validate(base, v.keyID, v.now), .success(BaseSummary(path: v.path, authority: v.authority)), v.name
+            )
+            XCTAssertEqual(v.signature.count, 64, v.name)
+            XCTAssertTrue(ECDSA.verify(raw: v.signature, message: Data(base.utf8), publicKey: v.publicKey), v.name)
+        }
+    }
+
+    func test_decorated_forms_of_the_new_targets_are_refused_by_the_path_rule() throws {
+        let c = try XCTUnwrap(Vectors.signingCases().first)
+        let decorated = [
+            "/device/v1/sign/",
+            "/device/v1/sign?",
+            "/device/v1/approvals/sign?x",
+            "/device/v1/approvals/sign/",
+            "/device/v1//sign",
+            "//device/v1/sign",
+            "/device/v1/approvals//sign",
+            "/device/v1/SIGN",
+            "/device/v1/Sign",
+            "/device/v1/approvals/SIGN",
+            "/Device/v1/approvals/sign",
+            "/device/v1/%73ign",
+            "/device/v1/approvals/%73ign",
+            "/device/v1/approvals%2Fsign",
+            "/device/v1/sign ",
+            " /device/v1/sign",
+            "/device/v1/approvals/sign ",
+            "/device/v1/signs",
+            "/device/v1/sig",
+            "/device/v1/approval/sign",
+            "/device/v1/sign/../release",
+            "/device/v1/approvals/sign#f",
+        ]
+        XCTAssertEqual(decorated.count, 22)
+        XCTAssertEqual(Set(decorated).count, 22)
+        for path in decorated {
+            XCTAssertEqual(validate(pathBase(c, path), c.deviceID, c.created), .failure(.path), "[\(path)]")
+        }
+    }
+
     func test_extreme_clocks_are_stale_without_trapping() throws {
         let c = try XCTUnwrap(Vectors.signingCases().first)
         XCTAssertEqual(validate(c.signatureBase, c.deviceID, Int64.min), .failure(.stale))

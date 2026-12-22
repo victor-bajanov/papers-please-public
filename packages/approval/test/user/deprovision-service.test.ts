@@ -15,7 +15,7 @@ import { listSubscriptions } from "../../src/user/subscriptions";
 import { ADMIN_ID, ALICE, AdminWorld } from "../site/routes/admin-support";
 import { APPROVER, enrolled, makeInput, newPending } from "./approval-fixtures";
 import { createApproval } from "../../src/user/create-service";
-import { entryLabelsOf, storeEntryLabels } from "../../src/user/entry-labels";
+import { entryLabelsOf, signKeyLabelOf, storeEntryLabels, storeSignKeyLabel } from "../../src/user/entry-labels";
 import { ensureUserSchema } from "../../src/storage/migrate";
 import { standingRpc } from "../../src/user/standing";
 import { CEIL, configuredRaw, deviceMatcher, makeRow, providerMatcher, timedRaw } from "./standing-fixtures";
@@ -268,6 +268,21 @@ describe("deprovision: pp devices (P4B-09, D33)", () => {
       expect(entryLabelsOf(s.storage.sql, ["cf-acct", "cf-prod"])).toStrictEqual(new Map());
       await deprovision(s, { auditPort: recordingPort(), deviceTenant: port });
       expect(s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM entry_label").one().n).toBe(0);
+    });
+  });
+
+  it("deprovision deletes sign_key_label rows", async () => {
+    await inUserDo(async (s) => {
+      const fp = "SHA256:3Vc8aF0pQm1nZ2r9xYkLw7uT5sE4dC6bA0hJ8gN2vMo";
+      ensureUserSchema(s.storage.sql);
+      storeSignKeyLabel(s.storage.sql, "ssh-root", fp, "SSH root key", s.now(), s.now());
+      storeSignKeyLabel(s.storage.sql, "ssh-work", fp, "Work key", s.now(), s.now());
+      const port = { revokeUserDevices: async () => ({ revoked: 0 }) } as unknown as DeviceTenantPort;
+      await deprovision(s, { auditPort: recordingPort(), deviceTenant: port });
+      expect(s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM sign_key_label").one().n).toBe(0);
+      expect(signKeyLabelOf(s.storage.sql, "ssh-root", fp)).toBeNull();
+      await deprovision(s, { auditPort: recordingPort(), deviceTenant: port });
+      expect(s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM sign_key_label").one().n).toBe(0);
     });
   });
 

@@ -379,6 +379,21 @@ describe("history: grant-use summary (P3-15 part B, item 107)", () => {
     });
   });
 
+  it("review.completed lines never push an older decision out of the home history; other readers keep them (SR-D53)", async () => {
+    await inUserDo((s) => {
+      const t = s.now();
+      s.storage.transactionSync(() => {
+        recordEvent(s.storage.sql, { event: "approval.denied", ts: t, approvalRef: "abcdefabcdef", state: "denied" });
+        for (let i = 0; i < 25; i++) {
+          recordEvent(s.storage.sql, { event: "review.completed", ts: t + 1 + i, approvalRef: `abcdefabc${String(i).padStart(3, "0")}`, state: "matches" });
+        }
+      });
+      const home = listHomeHistory(s, 20).history;
+      expect(home.map((h) => h.event)).toEqual(["approval.denied"]);
+      expect(listHistory(s, 500).filter((h) => h.event === "review.completed").length).toBe(25);
+    });
+  });
+
   it("the summary is written in the recording transaction: a rollback leaves none", async () => {
     await inUserDo((s) => {
       expect(() =>

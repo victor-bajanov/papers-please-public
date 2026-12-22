@@ -4,6 +4,16 @@
  * The Durable Object namespaces are untyped here: the classes are defined by
  * the wiring card, and `naming.ts` types the stubs it returns.
  */
+import type { ReviewInput } from "@papers-please/contract";
+
+/**
+ * The script review Worker's RPC surface as this Worker binds it
+ * (script-review plan SR-D16, SR-D25). Its answer is untrusted: the UserDO
+ * validates it with the contract's `validateReviewResult` before storing it.
+ */
+export interface ReviewBinding {
+  review(input: ReviewInput): Promise<unknown>;
+}
 
 export interface Env {
   USER_DO: DurableObjectNamespace;
@@ -46,6 +56,13 @@ export interface Env {
    * 2..3650 (`config/retention.ts`); anything else fails closed.
    */
   APPROVAL_RETENTION_DAYS: string;
+  /**
+   * The script review Worker (`ReviewApi`, SR-D25): a service binding to an
+   * entrypoint that holds no vault credential. Absent (production until the
+   * operator deploys it) means every in-scope request is `not-reviewed` /
+   * `disabled`, and under the standing gate falls back to a person.
+   */
+  REVIEW?: ReviewBinding;
   /** `"true"` is the only value that lets an email reach an `AUDIT` line. */
   ALLOW_PII_IN_LOGS?: string;
 }

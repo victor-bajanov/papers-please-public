@@ -8,7 +8,16 @@
  */
 import { VAULT_LIMITS } from "@papers-please/contract";
 import { describe, expect, it } from "vitest";
-import { checkEntryLabels, deleteAllEntryLabels, entryLabelsOf, storeEntryLabels } from "../../src/user/entry-labels";
+import {
+  checkEntryLabels,
+  deleteAllEntryLabels,
+  deleteAllSignKeyLabels,
+  entryLabelsOf,
+  isUsableLabel,
+  signKeyLabelOf,
+  storeEntryLabels,
+  storeSignKeyLabel,
+} from "../../src/user/entry-labels";
 import { ensureUserSchema } from "../../src/storage/migrate";
 import { inUserDo } from "./support";
 // the vault Worker's own label cleaner (test-only import: S22 scans src, never tests), so the two sides cannot drift
@@ -166,6 +175,128 @@ describe("the entry_label store", () => {
       ]);
       expect(deleteAllEntryLabels(sql)).toBe(2);
       expect(entryLabelsOf(sql, ["a", "b"])).toStrictEqual(new Map());
+    });
+  });
+});
+
+const FP = "SHA256:3Vc8aF0pQm1nZ2r9xYkLw7uT5sE4dC6bA0hJ8gN2vMo";
+const FP2 = "SHA256:Zz9yXw8vU7tS6rQ5pO4nM3lK2jI1hG0fE9dC8bA7zYx";
+
+describe("isUsableLabel (plan 2026-12-18 ssh key title)", () => {
+  it("isUsableLabel is checkEntryLabels' per-label rule", () => {
+    const labels: unknown[] = [
+      "Cloudflare account",
+      "SSH Proxymoxy root key pair",
+      "x".repeat(VAULT_LIMITS.label),
+      "x".repeat(VAULT_LIMITS.label + 1),
+      "",
+      " ",
+      "\u034F",
+      "line\nbreak",
+      "bidi \u202e override",
+      "zero\u200bwidth",
+      "two  spaces",
+      "lone \ud800 surrogate",
+      3,
+      null,
+      undefined,
+      {},
+      ["x"],
+      ...VAULT_LABEL_INPUTS,
+      ...VAULT_LABEL_INPUTS.map((t) => cleanLabel(t)),
+      ...corpusFor("vaultLabel").map((e) => e.text),
+    ];
+    let usable = 0;
+    for (const l of labels) {
+      const rule = checkEntryLabels([{ ref: "a", label: l }]) !== null;
+      expect(isUsableLabel(l), JSON.stringify(l) ?? String(l)).toBe(rule);
+      if (rule) usable++;
+    }
+    expect(usable).toBeGreaterThan(3);
+    expect(usable).toBeLessThan(labels.length);
+  });
+});
+
+describe("the sign_key_label store (plan 2026-12-18 ssh key title)", () => {
+  it("storeSignKeyLabel upserts by (ref, fingerprint); signKeyLabelOf reads only that pair", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      ensureUserSchema(sql);
+      expect(signKeyLabelOf(sql, "ssh-root", FP)).toBeNull();
+      storeSignKeyLabel(sql, "ssh-root", FP, "SSH Proxymoxy root key pair", 10, 10);
+      expect(signKeyLabelOf(sql, "ssh-root", FP)).toBe("SSH Proxymoxy root key pair");
+      // same ref, other fingerprint; same fingerprint, other ref: nothing
+      expect(signKeyLabelOf(sql, "ssh-root", FP2)).toBeNull();
+      expect(signKeyLabelOf(sql, "ssh-other", FP)).toBeNull();
+      // a second store replaces
+      storeSignKeyLabel(sql, "ssh-root", FP, "Renamed", 20, 20);
+      storeSignKeyLabel(sql, "ssh-root", FP2, "Other key", 30, 30);
+      expect(signKeyLabelOf(sql, "ssh-root", FP)).toBe("Renamed");
+      expect(signKeyLabelOf(sql, "ssh-root", FP2)).toBe("Other key");
+      expect(sql.exec("SELECT ref, fingerprint, label, updatedAt FROM sign_key_label ORDER BY updatedAt").toArray()).toEqual([
+        { ref: "ssh-root", fingerprint: FP, label: "Renamed", updatedAt: 20 },
+        { ref: "ssh-root", fingerprint: FP2, label: "Other key", updatedAt: 30 },
+      ]);
+      // the release label store is a different store: neither reads the other
+      expect(entryLabelsOf(sql, ["ssh-root"])).toStrictEqual(new Map());
+      storeEntryLabels(sql, [{ ref: "ssh-new", label: "Release title" }], 40);
+      expect(signKeyLabelOf(sql, "ssh-new", FP)).toBeNull();
+    });
+  });
+
+  it("storeSignKeyLabel writes nothing for an identical label or a note older than the stored one (SEC L2, L3)", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      ensureUserSchema(sql);
+      expect(storeSignKeyLabel(sql, "ssh-root", FP, "Same", 100, 100)).toBe(1);
+      // the same label again, even from a newer signature: no write
+      expect(storeSignKeyLabel(sql, "ssh-root", FP, "Same", 200, 200)).toBe(0);
+      const row = () => sql.exec("SELECT label, consumedAt, updatedAt FROM sign_key_label WHERE ref = 'ssh-root'").one();
+      expect(row()).toEqual({ label: "Same", consumedAt: 100, updatedAt: 100 });
+      // an older signature's note (out of order or replayed) never replaces a newer one's
+      expect(storeSignKeyLabel(sql, "ssh-root", FP, "Old", 99, 300)).toBe(0);
+      expect(signKeyLabelOf(sql, "ssh-root", FP)).toBe("Same");
+      // the same signature's note (>=) and a newer one's replace it
+      expect(storeSignKeyLabel(sql, "ssh-root", FP, "Renamed", 100, 400)).toBe(1);
+      expect(row()).toEqual({ label: "Renamed", consumedAt: 100, updatedAt: 400 });
+      expect(storeSignKeyLabel(sql, "ssh-root", FP, "Newest", 500, 500)).toBe(1);
+      expect(row()).toEqual({ label: "Newest", consumedAt: 500, updatedAt: 500 });
+    });
+  });
+
+  it("signKeyLabelOf answers null for a damaged row", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      // no schema yet: a fault reads as null, never a throw
+      expect(signKeyLabelOf(sql, "ssh-root", FP)).toBeNull();
+      ensureUserSchema(sql);
+      const insert = (ref: string, label: SqlStorageValue) =>
+        sql.exec("INSERT INTO sign_key_label (ref, fingerprint, label, consumedAt, updatedAt) VALUES (?, ?, ?, 1, 1)", ref, FP, label);
+      insert("bidi", "evil \u202e txt");
+      insert("blank", " ");
+      insert("empty", "");
+      insert("long", "x".repeat(VAULT_LIMITS.label + 1));
+      insert("zw", "zero\u200bwidth");
+      insert("blob", new Uint8Array([0x41]).buffer);
+      for (const ref of ["bidi", "blank", "empty", "long", "zw", "blob"]) expect(signKeyLabelOf(sql, ref, FP), ref).toBeNull();
+      insert("ok", "x".repeat(VAULT_LIMITS.label));
+      expect(signKeyLabelOf(sql, "ok", FP)).toBe("x".repeat(VAULT_LIMITS.label));
+    });
+  });
+
+  it("deleteAllSignKeyLabels deletes every row", async () => {
+    await inUserDo((s) => {
+      const sql = s.storage.sql;
+      ensureUserSchema(sql);
+      storeSignKeyLabel(sql, "a", FP, "A", 1, 1);
+      storeSignKeyLabel(sql, "a", FP2, "B", 1, 1);
+      storeSignKeyLabel(sql, "b", FP, "C", 1, 1);
+      storeEntryLabels(sql, [{ ref: "a", label: "Release" }], 1);
+      expect(deleteAllSignKeyLabels(sql)).toBe(3);
+      expect(sql.exec("SELECT COUNT(*) AS n FROM sign_key_label").one()).toEqual({ n: 0 });
+      // the release store is not this one
+      expect(entryLabelsOf(sql, ["a"])).toStrictEqual(new Map([["a", "Release"]]));
+      expect(deleteAllSignKeyLabels(sql)).toBe(0);
     });
   });
 });

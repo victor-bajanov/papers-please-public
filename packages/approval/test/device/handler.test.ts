@@ -7,6 +7,7 @@
  */
 import { env } from "cloudflare:test";
 import {
+  APPROVALS_REQUEST_MAX,
   b64Encode,
   b64urlEncode,
   contentDigestOf,
@@ -247,7 +248,7 @@ describe("routing", () => {
 
   it("the object ports expose only the methods the device API needs", () => {
     expect([...DEVICE_HANDLER_TENANT_METHODS].sort()).toEqual(["currentPolicy", "enrolmentStatus", "getUser", "lookupDevice", "startEnrolment"]);
-    expect([...DEVICE_HANDLER_USER_METHODS].sort()).toEqual(["createDeviceApproval", "deviceCancelApproval", "deviceGetApproval"]);
+    expect([...DEVICE_HANDLER_USER_METHODS].sort()).toEqual(["createDeviceApproval", "createSignApproval", "deviceCancelApproval", "deviceGetApproval"]);
   });
 
   it("no device route reaches the Access identity adapter, and no site route is reachable under /device/v1/", async () => {
@@ -255,7 +256,7 @@ describe("routing", () => {
     const e = envOf(newWorld());
     const hello = await worker.fetch(req("/device/v1/hello", "{}"), e);
     expect(hello.status).toBe(200);
-    expect(await hello.json()).toEqual({ contract: 1, minContract: 1, features: ["pp-v1"] });
+    expect(await hello.json()).toEqual({ contract: 3, minContract: 1, features: ["pp-v1"] });
     for (const path of ["/device/v1/devices", "/device/v1/r/x", "/device/v1/enrol/begin", "/device/v1/admin", "/device/v1/assets/app.css", "/device/v1/sw.js", "/device/v1/"]) {
       for (const method of ["GET", "POST"]) {
         const res = await worker.fetch(req(path, method === "POST" ? "{}" : null, { method, headers: { [ACCESS_HEADER]: "x.y.z" } }), e);
@@ -356,7 +357,8 @@ describe("D15 steps 0 to 5", () => {
     expect(await run(w, req("/device/v1/hello", big))).toMatchObject({ status: 413, body: { error: "too_large" } });
     const lying = new Request(`https://${HOST}/device/v1/hello`, { method: "POST", headers: { "content-length": "2" }, body: stream(65_537), duplex: "half" } as RequestInit);
     expect(await run(w, lying)).toMatchObject({ status: 413, body: { error: "too_large" } });
-    const unsized = new Request(`https://${HOST}/device/v1/approvals`, { method: "POST", body: stream(200_000), duplex: "half" } as RequestInit);
+    // approvals' own cap is APPROVALS_REQUEST_MAX (SR-D5); approvals/get keeps 65 536
+    const unsized = new Request(`https://${HOST}/device/v1/approvals/get`, { method: "POST", body: stream(200_000), duplex: "half" } as RequestInit);
     expect(await run(w, unsized)).toMatchObject({ status: 413, body: { error: "too_large" } });
     expect(w.limited).toEqual([]);
     const ok = await run(w, req("/device/v1/hello", new Uint8Array(65_536).fill(0x20)));
@@ -400,15 +402,39 @@ describe("D15 steps 0 to 5", () => {
 });
 
 describe("hello (D21)", () => {
+  it("SR-D5: approvals accepts a body up to APPROVALS_REQUEST_MAX; every other target but approvals/sign keeps 65 536", async () => {
+    const w = newWorld();
+    const over = (path: string, n: number) => run(w, req(path, new Uint8Array(n).fill(0x20)));
+    expect(APPROVALS_REQUEST_MAX).toBe(1_835_008);
+    expect((await over("/device/v1/approvals", APPROVALS_REQUEST_MAX + 1)).status).toBe(413);
+    // at the cap the size step passes: the request goes on to the signature (401 here, unsigned)
+    expect((await over("/device/v1/approvals", APPROVALS_REQUEST_MAX)).status).toBe(401);
+    for (const path of ["/device/v1/hello", "/device/v1/enrol", "/device/v1/enrol/status", "/device/v1/approvals/get", "/device/v1/approvals/cancel"]) {
+      expect((await over(path, 65_537)).status, path).toBe(413);
+      expect((await over(path, 65_536)).status, path).not.toBe(413);
+    }
+  });
+
+  it("hello answers contract 3, minContract 1, features [pp-v1] when served (NM12, SR-D3: revision 3 accepts revision-1 and -2 clients)", async () => {
+    const w = newWorld();
+    const r = await run(w, req("/device/v1/hello", "{}"));
+    expect(r.status).toBe(200);
+    expect(r.body).toStrictEqual({ contract: 3, minContract: 1, features: ["pp-v1"] });
+    // a revision-1 or -2 pp's enrol check (minContract <= n <= contract) still accepts it
+    const { contract, minContract } = r.body as { contract: number; minContract: number };
+    expect(minContract <= 1 && 1 <= contract).toBe(true);
+    expect(minContract <= 2 && 2 <= contract).toBe(true);
+  });
+
   it("hello is unsigned and lists pp-v1 only for a served tenant", async () => {
     const w = newWorld();
     const acme = await run(w, req("/device/v1/hello", "{}"));
-    expect(acme).toMatchObject({ status: 200, body: { contract: 1, minContract: 1, features: ["pp-v1"] } });
+    expect(acme).toMatchObject({ status: 200, body: { contract: 3, minContract: 1, features: ["pp-v1"] } });
     // beta: VERIFIERS serves it, DEVICE_SERVER_KEYS does not name it
-    expect((await run(w, req("/device/v1/hello", "{}", { host: BETA_HOST }))).body).toEqual({ contract: 1, minContract: 1, features: [] });
+    expect((await run(w, req("/device/v1/hello", "{}", { host: BETA_HOST }))).body).toEqual({ contract: 3, minContract: 1, features: [] });
     // acme with no verifier serving it
     const noVerifier = await run(w, req("/device/v1/hello", "{}"), { VERIFIERS: JSON.stringify({ "vault-beta": { tenants: ["beta"] } }) });
-    expect(noVerifier.body).toEqual({ contract: 1, minContract: 1, features: [] });
+    expect(noVerifier.body).toEqual({ contract: 3, minContract: 1, features: [] });
     // signature headers (even garbage or oversized) and the body are ignored
     const garbage = await run(w, req("/device/v1/hello", "not json at all", { headers: { signature: "x".repeat(5000), "signature-input": "nope", "content-digest": "nope" } }));
     expect(garbage).toMatchObject({ status: 200, body: { features: ["pp-v1"] } });
@@ -443,7 +469,7 @@ describe("a tenant that serves no pp (D53)", () => {
       const got = refusedLines();
       expect(got.map((e) => [e.http, e.code, e.step]), cause).toEqual(SIGNED.map(() => [404, "not_found", 1]));
       // hello still answers, with no features
-      expect((await run(w, req("/device/v1/hello", "{}", { host }), overrides)).body).toEqual({ contract: 1, minContract: 1, features: [] });
+      expect((await run(w, req("/device/v1/hello", "{}", { host }), overrides)).body).toEqual({ contract: 3, minContract: 1, features: [] });
     }
   });
 });
@@ -803,8 +829,12 @@ describe("approvals, approvals/get, approvals/cancel", () => {
     const cases: [unknown, number, unknown][] = [
       [{ status: "not_enrolled", enrolUrl: `https://${HOST}/enrol` }, 200, { status: "not_enrolled", enrolUrl: `https://${HOST}/enrol` }],
       [{ status: "cooling_down", retryAfterSeconds: 30 }, 200, { status: "cooling_down", retryAfterSeconds: 30 }],
-      [{ status: "rate_limited", retryAfterSeconds: 3600 }, 200, { status: "rate_limited", retryAfterSeconds: 60 }],
-      [{ status: "session_locked", retryAfterSeconds: 300 }, 200, { status: "session_locked", retryAfterSeconds: 60 }],
+      // create-time refusals carry the real wait, not the 60 s poll cap (#56); at most a day
+      [{ status: "cooling_down", retryAfterSeconds: 600 }, 200, { status: "cooling_down", retryAfterSeconds: 600 }],
+      [{ status: "rate_limited", retryAfterSeconds: 3600 }, 200, { status: "rate_limited", retryAfterSeconds: 3600 }],
+      [{ status: "rate_limited", retryAfterSeconds: 154.2 }, 200, { status: "rate_limited", retryAfterSeconds: 155 }],
+      [{ status: "rate_limited", retryAfterSeconds: 200_000 }, 200, { status: "rate_limited", retryAfterSeconds: 86_400 }],
+      [{ status: "session_locked", retryAfterSeconds: 300 }, 200, { status: "session_locked", retryAfterSeconds: 300 }],
       [{ status: "refused", code: "digest_mismatch" }, 200, { status: "refused", code: "digest_mismatch" }],
       [{ status: "refused", code: "policy" }, 200, { status: "refused", code: "policy" }],
       [{ status: "refused", code: "invalid_request" }, 200, { status: "refused", code: "invalid_request" }],
@@ -835,9 +865,9 @@ describe("approvals, approvals/get, approvals/cancel", () => {
     expect(JSON.stringify(thrown.body) + lines.join("\n")).not.toContain("argv-marker");
   });
 
-  it("approvals: a body that is not exactly { binding, requestDigest } is 400 after verification", async () => {
+  it("approvals: a body that is not exactly { binding, requestDigest } (plus an optional review, SR-D3) is 400 after verification", async () => {
     const key = await newKey();
-    for (const b of ["{", "[]", '{"binding":{},"requestDigest":"x","more":1}', '{"binding":{}}', '{"binding":{},"binding":{},"requestDigest":"x"}', "null"]) {
+    for (const b of ["{", "[]", '{"binding":{},"requestDigest":"x","more":1}', '{"binding":{},"requestDigest":"x","review":{},"more":1}', '{"binding":{},"review":{}}', '{"binding":{},"requestDigest":"x","review":{},"review":{}}', '{"binding":{}}', '{"binding":{},"binding":{},"requestDigest":"x"}', "null"]) {
       const w = newWorld();
       w.devices.set(key.deviceId, activeDevice(key));
       const r = await run(w, await signedReq(key, "/device/v1/approvals", b));

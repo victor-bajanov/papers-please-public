@@ -18,14 +18,20 @@
  * as an upstream credential, and `releaseKeySecret` answers for nothing
  * else, so a release-key name can never reach an upstream credential.
  */
-import type { GrantVerifierApi } from "@papers-please/contract";
+import type { GrantVerifierApi, GrantVerifierSignApi } from "@papers-please/contract";
 import type { ConnectBinding } from "./consumer/connect-port";
 
 export type { ConnectBinding, ConnectStub, ConnectTransport } from "./consumer/connect-port";
 
 export interface Env {
-  /** RPC stub of the approvals Worker's `GrantVerifierApi`, with props naming this deployment. */
-  VERIFIER: GrantVerifierApi;
+  /**
+   * RPC stub of the approvals Worker's `GrantVerifierApi` and
+   * `GrantVerifierSignApi` (ssh-agent plan SB21: one entrypoint), with props
+   * naming this deployment and `contract: 3`. An approvals build without
+   * `verifyDeviceSign` throws at run time, which the sign route answers as
+   * `unavailable`.
+   */
+  VERIFIER: GrantVerifierApi & GrantVerifierSignApi;
   /** The vault binding (C2), read only through `connectPort`. Absent in prod until the Container exists (Q27): every release is `unavailable`. */
   CONNECT?: ConnectBinding;
   /** `vault` / `vault-dev`. */

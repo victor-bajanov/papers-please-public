@@ -28,10 +28,40 @@ main[data-page="home"] { overflow-wrap: break-word; word-break: keep-all; }
 .secret .from { color: var(--muted); font-size: 0.88rem; min-width: 0; overflow-wrap: anywhere; }
 .grants { font-size: 1rem; font-weight: 600; margin: 0; }
 .fixed { font-size: 0.85rem; color: var(--muted); margin: 0; padding-left: 1.1rem; }
+.key-name { display: block; font-size: 1.2rem; font-weight: 700; color: var(--fg); background: var(--panel); border-left: 3px solid var(--accent); border-radius: 6px; padding: 4px 10px; overflow-wrap: anywhere; }
+.key-name-note { display: block; color: var(--muted); font-size: 0.8rem; margin-top: 2px; }
 .warn { background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: 10px; padding: 10px 12px; margin: 12px 0 0; overflow-wrap: anywhere; }
+/* The old stated-reason section; no page renders it since the review box replaced it (card UI). */
 .reason { background: transparent; border: 1px dashed var(--warn-line); border-radius: 10px; padding: 10px 12px; margin: 12px 0 0; }
 .reason .block-label { color: var(--warn-line); }
 .reason p { margin: 6px 0 0; }
+/* The review box (card UI, spec §2.3): untrusted claims, so no warning fill; the colour is the border and the labels. */
+.review { background: transparent; border: 1px dashed var(--line); border-radius: 10px; padding: 10px 12px; margin: 12px 0 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+.review p { margin: 4px 0 0; }
+.review .warn { margin: 0; }
+.review-green { border: 2px solid var(--ok); }
+.review-green .review-model .block-label { color: var(--ok); }
+.review-red { border: 2px solid var(--danger); }
+.review-red .review-model .block-label, .review-red .review-verdict { color: var(--danger); }
+.review-amber { border: 1px dashed var(--warn-line); }
+.review-amber .block-label, .review-amber .review-verdict { color: var(--warn-line); }
+.review-grey, .review-reviewing { border: 1px dashed var(--line); }
+.review-reasons { margin: 6px 0 0; padding-left: 1.1rem; display: grid; gap: 4px; }
+.review-code { font-weight: 600; }
+.review-list ul { margin: 4px 0 0; padding-left: 1.1rem; display: grid; gap: 4px; }
+#review-not-followed, #review-remote { border-left: 3px solid var(--warn-line); padding-left: 8px; }
+details.review-file { border: 1px solid var(--line); border-radius: 10px; margin-top: 6px; min-width: 0; }
+details.review-file summary { cursor: pointer; padding: 8px 10px; overflow-wrap: anywhere; }
+.review-role { font-weight: 600; }
+ol.review-lines { margin: 0; padding: 8px 10px 10px 3rem; font-size: 0.85rem; background: var(--code-bg); }
+.review-file-note, .review-file-cut { margin: 0; padding: 0 10px 10px; color: var(--muted); font-size: 0.85rem; }
+.review-ack { margin: 14px 0 0; display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.verdict { display: inline-block; font-size: 0.8rem; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); }
+.verdict-green { color: var(--ok); border-color: currentColor; }
+.verdict-red { color: var(--danger); border-color: currentColor; font-weight: 600; }
+.verdict-amber { color: var(--warn-line); border-color: currentColor; }
+.verdict-grey { color: var(--muted); }
+.review-ack input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
 .rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .placeholder { color: var(--muted); font-style: italic; margin: 0; }
 .total-sent { margin: 0; font-size: 0.9rem; overflow-wrap: anywhere; }

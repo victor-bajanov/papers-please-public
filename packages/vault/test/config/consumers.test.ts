@@ -85,11 +85,14 @@ describe("config/consumers (Q31, V7)", () => {
     expect(checkProps(Object.assign(Object.create(null) as object, BROWSER), registry).tenant).toBe("acme");
   });
 
-  it("contract 0 or 3 (or anything outside [MIN_CONTRACT, VAULT_CONTRACT] = [1, 2]) refuses with contract_mismatch", () => {
-    // the consumer surface of contract 2 is contract 1's (only verify gained the pin), so 1 and 2 are served
+  it("contract 0 or VAULT_CONTRACT + 1 (or anything outside [MIN_CONTRACT, VAULT_CONTRACT] = [1, 3]) refuses with contract_mismatch", () => {
+    // the consumer surface of contracts 2 and 3 is contract 1's (2: verify gained the pin; 3: the verifier gained
+    // verifyDeviceSign, ssh-agent plan SB21), so 1, 2 and 3 are served
+    expect(VAULT_CONTRACT).toBe(3);
     expect(checkProps({ ...BROWSER, contract: 1 }, registry).tenant).toBe("acme");
     expect(checkProps({ ...BROWSER, contract: 2 }, registry).tenant).toBe("acme");
-    for (const contract of [0, 3, 1.5, -1, Number.NaN, "1", undefined, null]) {
+    expect(checkProps({ ...BROWSER, contract: 3 }, registry).tenant).toBe("acme");
+    for (const contract of [0, VAULT_CONTRACT + 1, 1.5, -1, Number.NaN, "1", undefined, null]) {
       expect(() => checkProps({ ...BROWSER, contract }, registry), String(contract)).toThrow(/^papers-please vault: contract_mismatch$/);
     }
   });

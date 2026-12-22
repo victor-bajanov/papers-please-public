@@ -16,12 +16,19 @@ import {
   signatureBase,
   signatureParams,
   validateBinding,
+  VAULT_CONTRACT,
+  SIGN_REQUEST_MAX,
   type Decision,
   type GrantVerifierApi,
+  type GrantVerifierSignApi,
   type NoteEntryLabelsArgs,
+  type NoteSignKeyLabelArgs,
+  siteReleaseSetRefOf,
   type ProviderApi,
+  type SiteReleaseEntry,
   type VerifyDeviceReleaseArgs,
   type VerifyForReleaseArgs,
+  type VerifySiteReleaseArgs,
 } from "@papers-please/contract";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { targetKey } from "../../src/display/target";
@@ -29,9 +36,12 @@ import type { ProviderDeps, TenantPort, UserPort } from "../../src/rpc/ports";
 import { createProviderApi } from "../../src/rpc/provider-logic";
 import {
   createDeviceRequestCheck,
+  createDeviceSignVerifier,
   createGrantVerifierApi,
   GRANT_VERIFIER_API_METHODS,
   type DeviceCheckDeps,
+  type DeviceSignDeps,
+  type VerifierDeviceSignUserPort,
   type VerifierDeps,
   type VerifierDeviceTenantPort,
   type VerifierDeviceUserPort,
@@ -43,11 +53,14 @@ import { createDeviceApproval, deviceRelease, noteEntryLabels } from "../../src/
 import { insertDevice, revokeDevice as revokeOwnerRow } from "../../src/user/devices";
 import { createUser, directoryRpc, linkPrincipal, unlinkPrincipal } from "../../src/tenant/directory";
 import { linkCodesRpc } from "../../src/tenant/link-codes";
-import { policyRpc } from "../../src/tenant/policy";
+import { DEFAULT_POLICY, policyRpc, setPolicy, type TenantPolicy } from "../../src/tenant/policy";
 import type { TenantState } from "../../src/tenant/state";
 import { approvalsRpc } from "../../src/user/create-service";
 import { applyDecision } from "../../src/user/decide-service";
-import { grantsRpc } from "../../src/user/grants";
+import { grantsRpc, writeGrant } from "../../src/user/grants";
+import { createSignApproval, deviceSign, noteSignKeyLabel } from "../../src/user/sign-service";
+import { digestOf, edKey, loginWire, signBody, SIGNING_SEED, type LoginOpts, type Wire } from "../support/ssh-sign";
+import { seedRow } from "../site/routes/approvals-support";
 import { approverRefOf } from "../../src/user/approver-ref";
 import { releaseRefOf, releaseRpc } from "../../src/user/release";
 import type { UserState } from "../../src/user/state";
@@ -118,6 +131,8 @@ class Harness {
   readonly port = recordingPort();
   readonly tenantsAddressed: string[] = [];
   readonly usersAddressed: [string, string][] = [];
+  /** How many times a verify read the tenant's policy (RS-10). */
+  policyReads = 0;
   readonly providerDeps: ProviderDeps;
   readonly verifierDeps: VerifierDeps;
   /** alice's approverRef, set by `alice()`: what her SCOPES entry pins. */
@@ -136,7 +151,13 @@ class Harness {
       tenantDo: (tenant) => {
         this.tenantsAddressed.push(tenant);
         if (tenant !== "acme") throw new Error("unexpected tenant");
-        return { resolvePrincipal: (d, p) => this.inTenant((s) => directoryRpc(s).resolvePrincipal(d, p)) };
+        return {
+          resolvePrincipal: (d, p) => this.inTenant((s) => directoryRpc(s).resolvePrincipal(d, p)),
+          currentPolicy: () => {
+            this.policyReads++;
+            return this.inTenant((s) => policyRpc(s).currentPolicy());
+          },
+        };
       },
       userDo: (tenant, userId) => {
         this.usersAddressed.push([tenant, userId]);
@@ -344,9 +365,14 @@ interface FakeWorld {
   usersAddressed: [string, string][];
   resolveCalls: unknown[][];
   verifyCalls: unknown[];
+  /** Calls in order across both ports: `resolvePrincipal`, `currentPolicy`, `verifyForRelease` (RS-10). */
+  order: string[];
   links: Map<string, ReturnType<typeof resolved>>;
   answer: unknown;
+  /** What `currentPolicy` answers; a fresh copy of the defaults (cap 5) unless a test changes it. */
+  policy: unknown;
   fail?: Error;
+  policyFail?: Error;
 }
 
 function fakeWorld(env: Record<string, string> = {}): FakeWorld {
@@ -355,20 +381,29 @@ function fakeWorld(env: Record<string, string> = {}): FakeWorld {
     usersAddressed: [],
     resolveCalls: [],
     verifyCalls: [],
+    order: [],
     links: new Map([[`browser-test\0${PRINCIPAL}`, resolved()]]),
     answer: { ok: true, leaseSeconds: 15, expiresAt: new Date(T0 + 600_000).toISOString() },
+    policy: structuredClone(DEFAULT_POLICY),
     deps: undefined as unknown as VerifierDeps,
   };
   const tenant: VerifierTenantPort = {
     resolvePrincipal: async (d, p) => {
       w.resolveCalls.push([d, p]);
+      w.order.push("resolvePrincipal");
       if (w.fail) throw w.fail;
       return w.links.get(`${d}\0${p}`) ?? null;
+    },
+    currentPolicy: async () => {
+      w.order.push("currentPolicy");
+      if (w.policyFail) throw w.policyFail;
+      return w.policy as TenantPolicy;
     },
   };
   const user: VerifierUserPort = {
     verifyForRelease: async (a) => {
       w.verifyCalls.push(a);
+      w.order.push("verifyForRelease");
       if (w.fail) throw w.fail;
       return w.answer as Awaited<ReturnType<VerifierUserPort["verifyForRelease"]>>;
     },
@@ -574,6 +609,7 @@ describe("createGrantVerifierApi: refusals (Q28)", () => {
         targetKey: await targetKey(TARGET),
         releaseRef: await releaseRefOf(REF, VERSION),
         approverRef: PIN,
+        liveHostsCap: 5,
       },
     ]);
     // no version: OPT(undefined), not the empty string
@@ -737,7 +773,7 @@ describe("createGrantVerifierApi: verifier identity (G2, G5)", () => {
       [null, "registry_mismatch"],
       [{ contract: 0, deployment: "vault-test" }, "contract_mismatch"],
       [{ contract: 1, deployment: "vault-test" }, "contract_mismatch"],
-      [{ contract: 3, deployment: "vault-test" }, "contract_mismatch"],
+      [{ contract: VAULT_CONTRACT + 1, deployment: "vault-test" }, "contract_mismatch"],
     ];
     for (const [props, code] of cases) {
       const w = fakeWorld();
@@ -753,11 +789,15 @@ describe("createGrantVerifierApi: verifier identity (G2, G5)", () => {
     }
   });
 
-  it("the returned object has exactly the interface's methods, and GRANT_VERIFIER_API_METHODS lists exactly them", () => {
+  it("GRANT_VERIFIER_API_METHODS lists seven methods: the two factories' objects have exactly the two interfaces' methods (SB21)", () => {
     const api = createGrantVerifierApi(VAULT, fakeWorld().deps);
-    expect(Object.keys(api).sort()).toEqual(["checkDeviceRequest", "noteEntryLabels", "verifyDeviceRelease", "verifyForRelease"]);
-    expect([...GRANT_VERIFIER_API_METHODS].sort()).toEqual(["checkDeviceRequest", "noteEntryLabels", "verifyDeviceRelease", "verifyForRelease"]);
-    expectTypeOf<(typeof GRANT_VERIFIER_API_METHODS)[number]>().toEqualTypeOf<keyof GrantVerifierApi>();
+    const five = ["checkDeviceRequest", "noteEntryLabels", "verifyDeviceRelease", "verifyForRelease", "verifySiteRelease"];
+    expect(Object.keys(api).sort()).toEqual(five);
+    const sign = createDeviceSignVerifier(VAULT, { env: testEnv(), deviceTenantDo: () => ({}) as never, signUserDo: () => ({}) as never, now: () => T0 });
+    expect(Object.keys(sign).sort()).toEqual(["noteSignKeyLabel", "verifyDeviceSign"]);
+    expect(GRANT_VERIFIER_API_METHODS).toHaveLength(7);
+    expect([...GRANT_VERIFIER_API_METHODS].sort()).toEqual([...five, "noteSignKeyLabel", "verifyDeviceSign"].sort());
+    expectTypeOf<(typeof GRANT_VERIFIER_API_METHODS)[number]>().toEqualTypeOf<keyof GrantVerifierApi | keyof GrantVerifierSignApi>();
   });
 
   it("audit lines carry digests only (no principal, ref, host)", async () => {
@@ -791,7 +831,7 @@ describe("createGrantVerifierApi: a failing audit sink (CR#5)", () => {
     });
     try {
       for (const [props, code] of [
-        [{ contract: 3, deployment: "vault-test" }, "contract_mismatch"],
+        [{ contract: VAULT_CONTRACT + 1, deployment: "vault-test" }, "contract_mismatch"],
         [{ contract: 2, deployment: "vault-ghost" }, "registry_mismatch"],
       ] as const) {
         const w = fakeWorld();
@@ -800,6 +840,455 @@ describe("createGrantVerifierApi: a failing audit sink (CR#5)", () => {
       expect(spy).toHaveBeenCalled();
     } finally {
       spy.mockRestore();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// RS-10: verifySiteRelease, and the live-hosts cap read from the tenant's policy
+
+const SITE = "release-check.example.com";
+const SITE_TARGET = { kind: "site", value: SITE } as const;
+/** Three entries on the site, in strict host byte order (RS4). */
+const SITE_ENTRIES: SiteReleaseEntry[] = [
+  { host: "a.release-check.example.com", ref: "ppdevitem00000000000000011" },
+  { host: "b.release-check.example.com", ref: "ppdevitem00000000000000012", version: "3" },
+  { host: "release-check.example.com", ref: "ppdevitem00000000000000013" },
+];
+
+function siteArgs(o: Record<string, unknown> = {}): VerifySiteReleaseArgs {
+  return {
+    tenant: "acme",
+    deployment: "browser-test",
+    principal: PRINCIPAL,
+    sessionRef: SESSION,
+    grantId: GRANT_ID,
+    capability: CAPABILITY,
+    target: { ...SITE_TARGET },
+    entries: SITE_ENTRIES.map((e) => ({ ...e })),
+    approverRef: PIN,
+    ...o,
+  } as VerifySiteReleaseArgs;
+}
+
+/**
+ * A tier-2 grant on the browser caller's binding written straight into `userId`'s object (the create and decide of a
+ * set are RS-08's): a reusable grant for an hour, so no redeem is needed. `set` writes a site set grant over `entries`,
+ * otherwise a single release grant on `host`.
+ */
+async function seededGrant(
+  h: Harness,
+  userId: string,
+  o: { entries?: SiteReleaseEntry[]; host?: string; site?: string } = {},
+): Promise<string> {
+  const site = o.site ?? SITE;
+  const single = o.entries === undefined;
+  const host = o.host ?? HOST_VALUE;
+  const targetKeyValue = single ? await targetKey({ kind: "host", value: host }) : await targetKey({ kind: "site", value: site });
+  const releaseRef = single ? await releaseRefOf(REF, VERSION) : await siteReleaseSetRefOf(site, o.entries!);
+  const hosts = single ? [host] : o.entries!.map((e) => e.host);
+  return h.inUser(userId, (s) => {
+    const { approvalId } = seedRow(s, { tier: 2 });
+    const g = writeGrant(s.storage, {
+      deployment: "browser-test",
+      principal: PRINCIPAL,
+      sessionRef: SESSION,
+      capability: CAPABILITY,
+      targetKey: targetKeyValue,
+      approvalId,
+      requestDigest: crypto.randomUUID().replaceAll("-", "").padEnd(64, "0"),
+      displayDigest: "2".repeat(64),
+      grant: { reuseSeconds: 3600 },
+      approvedAt: s.now(),
+      release: { releaseRef, windowMs: 600_000, hosts },
+    });
+    return g.grantId;
+  });
+}
+
+/** Stores a new tenant policy whose only change is the live-hosts cap. */
+function setCap(h: Harness, cap: number): Promise<unknown> {
+  return h.inTenant((s) => {
+    const doc = structuredClone(DEFAULT_POLICY) as unknown as { limits: Record<string, number> } & Record<string, unknown>;
+    doc.limits.liveReleasedHostsPerSession = cap;
+    return setPolicy(s, doc, "admin-user-id", s.now());
+  });
+}
+
+const CAP_REFUSAL = { ok: false, code: "too_many_live_hosts", retryAfterSeconds: 42 } as const;
+
+describe("verifySiteRelease: the full path over real stores (RS-10)", () => {
+  it("verifySiteRelease releases a valid set and writes one grant.verified-for-release line", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    const grantId = await seededGrant(h, userId, { entries: SITE_ENTRIES });
+    const verifier = createGrantVerifierApi(VAULT, h.verifierDeps);
+    audit = captureAudit();
+    const r = await verifier.verifySiteRelease(siteArgs({ grantId, approverRef: h.pin }));
+    expect(r).toEqual({ ok: true, leaseSeconds: 15, expiresAt: new Date(T0 + 3_600_000).toISOString() });
+    expect(audit.lines.filter((l) => l.event === "grant.verified-for-release")).toHaveLength(1);
+    expect(refusedLines(audit.lines)).toEqual([]);
+    expect(h.usersAddressed).toEqual([["acme", userId]]);
+    const row = await h.inUser(userId, (s) => s.storage.sql.exec<{ releasedAt: number | null }>(`SELECT releasedAt FROM "grant" WHERE grantId = ?`, grantId).one());
+    expect(row.releasedAt).toBe(T0);
+    // the line carries refs only: no host, site, ref or principal in clear
+    const text = JSON.stringify(audit.lines);
+    for (const clear of [SITE, PRINCIPAL, ...SITE_ENTRIES.flatMap((e) => [e.host, e.ref])]) expect(text).not.toContain(clear);
+  });
+
+  it("a set grant whose stored releaseHosts is unreadable is unavailable, never counted as one host (SEC-PP finding 2)", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    const grantId = await seededGrant(h, userId, { entries: SITE_ENTRIES });
+    // as a rolled-back build would have written it: the set ref, no hosts
+    await h.inUser(userId, (s) => s.storage.sql.exec(`UPDATE "grant" SET releaseHosts = NULL WHERE grantId = ?`, grantId));
+    const verifier = createGrantVerifierApi(VAULT, h.verifierDeps);
+    await expect(verifier.verifySiteRelease(siteArgs({ grantId, approverRef: h.pin }))).rejects.toThrow("papers-please: unavailable");
+    const row = await h.inUser(userId, (s) => s.storage.sql.exec<{ releasedAt: number | null }>(`SELECT releasedAt FROM "grant" WHERE grantId = ?`, grantId).one());
+    expect(row.releasedAt).toBeNull();
+  });
+
+  it("a set grant is not released by verifyForRelease, nor a single grant by verifySiteRelease", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    const setId = await seededGrant(h, userId, { entries: SITE_ENTRIES });
+    const singleId = await seededGrant(h, userId, { host: SITE });
+    const verifier = createGrantVerifierApi(VAULT, h.verifierDeps);
+    // a single release of one of the set's entries, on the site as a host or as the site target
+    for (const target of [{ kind: "host", value: SITE }, { ...SITE_TARGET }]) {
+      expect(await verifier.verifyForRelease(args({ grantId: setId, approverRef: h.pin, target, ref: SITE_ENTRIES[2]!.ref, version: undefined }))).toEqual({ ok: false });
+    }
+    // a "set" naming the single grant's id
+    expect(await verifier.verifySiteRelease(siteArgs({ grantId: singleId, approverRef: h.pin }))).toEqual({ ok: false });
+    // each still releases through its own method
+    expect(await verifier.verifySiteRelease(siteArgs({ grantId: setId, approverRef: h.pin }))).toMatchObject({ ok: true });
+    expect(await verifier.verifyForRelease(args({ grantId: singleId, approverRef: h.pin, target: { kind: "host", value: SITE } }))).toMatchObject({ ok: true });
+  });
+
+  it("verifySiteRelease refuses changed, reordered or added entries", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    const grantId = await seededGrant(h, userId, { entries: SITE_ENTRIES });
+    const verifier = createGrantVerifierApi(VAULT, h.verifierDeps);
+    const changed: SiteReleaseEntry[][] = [
+      SITE_ENTRIES.map((e, i) => (i === 0 ? { ...e, ref: "ppdevitem00000000000000099" } : { ...e })),
+      SITE_ENTRIES.map((e, i) => (i === 1 ? { host: e.host, ref: e.ref } : { ...e })),
+      SITE_ENTRIES.map((e, i) => (i === 2 ? { ...e, version: "1" } : { ...e })),
+      SITE_ENTRIES.map((e, i) => (i === 0 ? { ...e, host: "c.release-check.example.com" } : { ...e })).sort((p, q) => (p.host < q.host ? -1 : 1)),
+      [...SITE_ENTRIES.map((e) => ({ ...e })), { host: "z.release-check.example.com", ref: "ppdevitem00000000000000014" }],
+      SITE_ENTRIES.slice(0, 2).map((e) => ({ ...e })),
+    ];
+    audit = captureAudit();
+    for (const entries of changed) {
+      expect(await verifier.verifySiteRelease(siteArgs({ grantId, approverRef: h.pin, entries })), JSON.stringify(entries)).toEqual({ ok: false });
+    }
+    expect(refusedLines(audit.lines).map((l) => l.code)).toEqual(changed.map(() => "grant"));
+    // reordered: refused as invalid before any object is addressed (the encoding has no ref for it)
+    const before = h.usersAddressed.length;
+    const tenantsBefore = h.tenantsAddressed.length;
+    audit.restore();
+    audit = captureAudit();
+    const reordered = [SITE_ENTRIES[1]!, SITE_ENTRIES[0]!, SITE_ENTRIES[2]!].map((e) => ({ ...e }));
+    expect(await verifier.verifySiteRelease(siteArgs({ grantId, approverRef: h.pin, entries: reordered }))).toEqual({ ok: false });
+    expect(refusedLines(audit.lines).map((l) => l.code)).toEqual(["invalid"]);
+    expect(h.usersAddressed).toHaveLength(before);
+    expect(h.tenantsAddressed).toHaveLength(tenantsBefore);
+    // none of them marked the grant: the exact set still releases
+    expect(await verifier.verifySiteRelease(siteArgs({ grantId, approverRef: h.pin }))).toMatchObject({ ok: true });
+  });
+
+  it("the tenant's cap reaches the release: a set of three is refused at cap 2 with no lease to wait for, and releases once the policy allows 3", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    const grantId = await seededGrant(h, userId, { entries: SITE_ENTRIES });
+    const verifier = createGrantVerifierApi(VAULT, h.verifierDeps);
+    await setCap(h, 2);
+    audit = captureAudit();
+    expect(await verifier.verifySiteRelease(siteArgs({ grantId, approverRef: h.pin }))).toEqual({ ok: false, code: "too_many_live_hosts", retryAfterSeconds: 3600 });
+    expect(refusedLines(audit.lines)).toEqual([expect.objectContaining({ event: "verifier.refused", verifier: "vault-test", code: "live_hosts", consumer: "browser-test" })]);
+    expect(audit.lines.filter((l) => l.event === "grant.verified-for-release")).toEqual([]);
+    expect(audit.lines).toHaveLength(1);
+    await setCap(h, 3);
+    expect(await verifier.verifySiteRelease(siteArgs({ grantId, approverRef: h.pin }))).toMatchObject({ ok: true });
+  });
+
+  it("a single release over the tenant's cap is refused with the earliest lease end as its retry-after", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    await setCap(h, 1);
+    const first = await seededGrant(h, userId, { host: "one.example.com" });
+    h.clock.set(T0 + 1000);
+    // approved a second later, so its own expiry (its release deadline) is after the first's lease end (RS16)
+    const second = await seededGrant(h, userId, { host: "two.example.com" });
+    const verifier = createGrantVerifierApi(VAULT, h.verifierDeps);
+    expect(await verifier.verifyForRelease(args({ grantId: first, approverRef: h.pin, target: { kind: "host", value: "one.example.com" } }))).toMatchObject({ ok: true });
+    audit = captureAudit();
+    // the first (reusable for an hour) is live until T0 + 3600 s
+    expect(await verifier.verifyForRelease(args({ grantId: second, approverRef: h.pin, target: { kind: "host", value: "two.example.com" } }))).toEqual({
+      ok: false,
+      code: "too_many_live_hosts",
+      retryAfterSeconds: 3599,
+    });
+    expect(refusedLines(audit.lines).map((l) => l.code)).toEqual(["live_hosts"]);
+  });
+});
+
+describe("verifySiteRelease and the cap: refusals over recording fakes (RS-10)", () => {
+  it("verifySiteRelease passes the site's target key, the set ref and the tenant's cap to the user object", async () => {
+    const w = fakeWorld();
+    const r = await createGrantVerifierApi(VAULT, w.deps).verifySiteRelease(siteArgs({ ref: REF, version: VERSION, releaseRef: "d".repeat(64), targetKey: "e".repeat(64) }));
+    expect(r).toEqual({ ok: true, leaseSeconds: 15, expiresAt: new Date(T0 + 600_000).toISOString() });
+    expect(w.order).toEqual(["resolvePrincipal", "currentPolicy", "verifyForRelease"]);
+    expect(w.verifyCalls).toEqual([
+      {
+        verifier: "vault-test",
+        deployment: "browser-test",
+        principal: PRINCIPAL,
+        sessionRef: SESSION,
+        grantId: GRANT_ID,
+        capability: CAPABILITY,
+        targetKey: await targetKey(SITE_TARGET),
+        releaseRef: await siteReleaseSetRefOf(SITE, SITE_ENTRIES),
+        approverRef: PIN,
+        liveHostsCap: 5,
+        // the set's hosts, bound by the set ref, so the cap counts them all (SEC-PP finding 2)
+        siteHosts: SITE_ENTRIES.map((e) => e.host),
+      },
+    ]);
+  });
+
+  it("verifySiteRelease refuses a set whose hosts are not under the site, before the user object", async () => {
+    const outside: unknown[] = [
+      [{ host: "a.release-check.example.com", ref: REF }, { host: "example.org", ref: "ppdevitem00000000000000002" }],
+      [{ host: "a.release-check.example.com", ref: REF }, { host: "evilrelease-check.example.com", ref: "ppdevitem00000000000000002" }],
+      [{ host: "a.release-check.example.com", ref: REF }, { host: "example.com", ref: "ppdevitem00000000000000002" }],
+    ];
+    for (const entries of outside) {
+      const w = fakeWorld();
+      audit = captureAudit();
+      expect(await createGrantVerifierApi(VAULT, w.deps).verifySiteRelease(siteArgs({ entries })), JSON.stringify(entries)).toEqual({ ok: false });
+      expect(w.tenantsAddressed).toEqual([]);
+      expect(w.usersAddressed).toEqual([]);
+      expect(refusedLines(audit.lines)).toEqual([expect.objectContaining({ event: "verifier.refused", code: "invalid" })]);
+      audit.restore();
+      audit = undefined;
+    }
+    // two hosts on two sites of a shared suffix, named under the suffix as the "site"
+    const w = fakeWorld();
+    const entries = [
+      { host: "a.github.io", ref: REF },
+      { host: "b.github.io", ref: "ppdevitem00000000000000002" },
+    ];
+    expect(await createGrantVerifierApi(VAULT, w.deps).verifySiteRelease(siteArgs({ target: { kind: "site", value: "io" }, entries }))).toEqual({ ok: false });
+    expect(w.usersAddressed).toEqual([]);
+  });
+
+  it("malformed set arguments are ok:false (code invalid) and address nothing", async () => {
+    const getterEntry = { ...SITE_ENTRIES[0]! };
+    Object.defineProperty(getterEntry, "host", { get: () => SITE_ENTRIES[0]!.host, enumerable: true });
+    const getterEntries = siteArgs();
+    Object.defineProperty(getterEntries, "entries", { get: () => SITE_ENTRIES, enumerable: true });
+    const sparse: unknown[] = [SITE_ENTRIES[0], SITE_ENTRIES[1]];
+    sparse.length = 3;
+    const sixteenPlus = Array.from({ length: 17 }, (_, i) => ({ host: `h${String(i).padStart(2, "0")}.${SITE}`, ref: REF }));
+    // the site target: own data properties of a plain record, exactly kind and value (review F1)
+    const getterKind = { value: SITE } as Record<string, unknown>;
+    Object.defineProperty(getterKind, "kind", { get: () => "site", enumerable: true });
+    class SiteTarget {
+      kind = "site";
+      value = SITE;
+    }
+    const huge: unknown[] = [];
+    huge.length = 4294967295;
+    const bad: unknown[] = [
+      siteArgs({ target: { kind: "site", value: SITE, extra: 1 } }),
+      siteArgs({ target: getterKind }),
+      siteArgs({ target: new SiteTarget() }),
+      siteArgs({ target: Object.create({ kind: "site", value: SITE }) }),
+      siteArgs({ target: ["site", SITE] }),
+      siteArgs({ entries: huge }),
+      siteArgs({ target: { kind: "host", value: SITE } }),
+      siteArgs({ target: { kind: "site", value: "Release-Check.example.com" } }),
+      siteArgs({ target: { kind: "site", value: "" } }),
+      siteArgs({ target: null }),
+      siteArgs({ entries: undefined }),
+      siteArgs({ entries: "x" }),
+      siteArgs({ entries: {} }),
+      siteArgs({ entries: [] }),
+      siteArgs({ entries: [SITE_ENTRIES[0]] }),
+      siteArgs({ entries: sixteenPlus }),
+      siteArgs({ entries: sparse }),
+      siteArgs({ entries: [getterEntry, SITE_ENTRIES[1], SITE_ENTRIES[2]] }),
+      getterEntries,
+      siteArgs({ entries: [{ ...SITE_ENTRIES[0], extra: 1 }, SITE_ENTRIES[1], SITE_ENTRIES[2]] }),
+      siteArgs({ entries: [{ ...SITE_ENTRIES[0], version: undefined }, SITE_ENTRIES[1], SITE_ENTRIES[2]] }),
+      siteArgs({ entries: [{ ...SITE_ENTRIES[0], version: "" }, SITE_ENTRIES[1], SITE_ENTRIES[2]] }),
+      siteArgs({ entries: [{ ...SITE_ENTRIES[0], ref: "a/b" }, SITE_ENTRIES[1], SITE_ENTRIES[2]] }),
+      siteArgs({ entries: [null, SITE_ENTRIES[1], SITE_ENTRIES[2]] }),
+      siteArgs({ entries: [SITE_ENTRIES[0], SITE_ENTRIES[0], SITE_ENTRIES[2]] }),
+      siteArgs({ entries: [{ ...SITE_ENTRIES[0], host: "A.release-check.example.com" }, SITE_ENTRIES[1], SITE_ENTRIES[2]] }),
+      siteArgs({ approverRef: "PASTE_APPROVER_REF" }),
+      siteArgs({ sessionRef: "0123" }),
+      siteArgs({ deployment: "Bad Name" }),
+    ];
+    for (const a of bad) {
+      const w = fakeWorld();
+      audit = captureAudit();
+      expect(await createGrantVerifierApi(VAULT, w.deps).verifySiteRelease(a as VerifySiteReleaseArgs)).toEqual({ ok: false });
+      expect(w.tenantsAddressed).toEqual([]);
+      expect(w.usersAddressed).toEqual([]);
+      expect(refusedLines(audit.lines).map((l) => l.code)).toEqual(["invalid"]);
+      audit.restore();
+      audit = undefined;
+    }
+  });
+
+  it("the entry count is checked before any entry is read (review F2)", async () => {
+    for (const length of [1, 17, 4294967295]) {
+      const reads: string[] = [];
+      const backing: unknown[] = SITE_ENTRIES.map((e) => ({ ...e }));
+      backing.length = length;
+      const entries = new Proxy(backing, {
+        getOwnPropertyDescriptor: (t, k) => {
+          if (typeof k === "string" && /^\d+$/.test(k)) reads.push(k);
+          return Reflect.getOwnPropertyDescriptor(t, k);
+        },
+        get: (t, k, r) => {
+          if (typeof k === "string" && /^\d+$/.test(k)) reads.push(k);
+          return Reflect.get(t, k, r);
+        },
+      });
+      const w = fakeWorld();
+      expect(await createGrantVerifierApi(VAULT, w.deps).verifySiteRelease(siteArgs({ entries })), String(length)).toEqual({ ok: false });
+      expect(reads, String(length)).toEqual([]);
+      expect(w.usersAddressed).toEqual([]);
+    }
+  });
+
+  it("verifySiteRelease runs the same tenant, consumer, principal and approver steps", async () => {
+    const cases: [(w: FakeWorld) => VerifySiteReleaseArgs, string][] = [
+      [() => siteArgs({ tenant: "beta" }), "tenant"],
+      [() => siteArgs({ deployment: "ghost-test" }), "consumer"],
+      [() => siteArgs({ principal: "eve@example.com" }), "principal"],
+      [(w) => (w.links.set(`browser-test\0${PRINCIPAL}`, resolved({ userId: OTHER_USER_ID })), siteArgs()), "approver"],
+    ];
+    for (const [make, code] of cases) {
+      const w = fakeWorld();
+      audit = captureAudit();
+      expect(await createGrantVerifierApi(VAULT, w.deps).verifySiteRelease(make(w)), code).toEqual({ ok: false });
+      expect(w.usersAddressed).toEqual([]);
+      expect(w.order).not.toContain("currentPolicy");
+      expect(refusedLines(audit.lines).map((l) => l.code)).toEqual([code]);
+      audit.restore();
+      audit = undefined;
+    }
+  });
+
+  it("the cap refusal answers too_many_live_hosts with retryAfterSeconds and writes exactly one verifier.refused line with code live_hosts", async () => {
+    for (const method of ["verifyForRelease", "verifySiteRelease"] as const) {
+      const w = fakeWorld();
+      w.answer = { ...CAP_REFUSAL, extra: "dropped" };
+      audit = captureAudit();
+      const api = createGrantVerifierApi(VAULT, w.deps);
+      const r = method === "verifyForRelease" ? await api.verifyForRelease(args()) : await api.verifySiteRelease(siteArgs());
+      expect(r, method).toStrictEqual(CAP_REFUSAL);
+      expect(Object.keys(r).sort()).toEqual(["code", "ok", "retryAfterSeconds"]);
+      expect(audit.lines, method).toHaveLength(1);
+      expect(audit.lines[0], method).toMatchObject({ event: "verifier.refused", verifier: "vault-test", code: "live_hosts", consumer: "browser-test" });
+      expect(audit.lines[0]!.grantRef).toMatch(/^[0-9a-f]{12}$/);
+      audit.restore();
+      audit = undefined;
+    }
+    // the retry-after is passed through unchanged; the vault clamps it to 1..3600
+    for (const retryAfterSeconds of [1, 3600, 7200]) {
+      const w = fakeWorld();
+      w.answer = { ok: false, code: "too_many_live_hosts", retryAfterSeconds };
+      expect(await createGrantVerifierApi(VAULT, w.deps).verifyForRelease(args())).toEqual({ ok: false, code: "too_many_live_hosts", retryAfterSeconds });
+    }
+  });
+
+  it("every other refusal still answers { ok: false } with no code", async () => {
+    const answers: unknown[] = [
+      { ok: false, code: "too_many_live_hosts" },
+      { ok: false, code: "too_many_live_hosts", retryAfterSeconds: 0 },
+      { ok: false, code: "too_many_live_hosts", retryAfterSeconds: -5 },
+      { ok: false, code: "too_many_live_hosts", retryAfterSeconds: 1.5 },
+      { ok: false, code: "too_many_live_hosts", retryAfterSeconds: "60" },
+      { ok: false, code: "too_many_live_hosts", retryAfterSeconds: Number.NaN },
+      { ok: false, code: "too_many_live_hosts", retryAfterSeconds: Number.POSITIVE_INFINITY },
+      { ok: false, code: "no_grant", retryAfterSeconds: 60 },
+      { ok: false, code: "unavailable" },
+      { ok: false, retryAfterSeconds: 60 },
+      { ok: "false", code: "too_many_live_hosts", retryAfterSeconds: 60 },
+    ];
+    for (const method of ["verifyForRelease", "verifySiteRelease"] as const) {
+      for (const answer of answers) {
+        const w = fakeWorld();
+        w.answer = answer;
+        audit = captureAudit();
+        const api = createGrantVerifierApi(VAULT, w.deps);
+        const r = method === "verifyForRelease" ? await api.verifyForRelease(args()) : await api.verifySiteRelease(siteArgs());
+        expect(r, `${method} ${JSON.stringify(answer)}`).toStrictEqual({ ok: false });
+        expect(refusedLines(audit.lines).map((l) => l.code)).toEqual(["grant"]);
+        audit.restore();
+        audit = undefined;
+      }
+    }
+  });
+
+  it("verifyForRelease passes the tenant's current cap; a policy change takes effect on the next verify", async () => {
+    const w = fakeWorld();
+    const api = createGrantVerifierApi(VAULT, w.deps);
+    await api.verifyForRelease(args());
+    expect(w.order).toEqual(["resolvePrincipal", "currentPolicy", "verifyForRelease"]);
+    (w.policy as TenantPolicy).limits.liveReleasedHostsPerSession = 2;
+    await api.verifyForRelease(args());
+    (w.policy as TenantPolicy).limits.liveReleasedHostsPerSession = 100;
+    await api.verifySiteRelease(siteArgs());
+    expect(w.verifyCalls.map((c) => (c as { liveHostsCap: number }).liveHostsCap)).toEqual([5, 2, 100]);
+  });
+
+  it("over real stores, a policy change takes effect on the next verify with no restart", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    const first = await seededGrant(h, userId, { host: "one.example.com" });
+    const second = await seededGrant(h, userId, { host: "two.example.com" });
+    const verifier = createGrantVerifierApi(VAULT, h.verifierDeps);
+    await setCap(h, 1);
+    expect(await verifier.verifyForRelease(args({ grantId: first, approverRef: h.pin, target: { kind: "host", value: "one.example.com" } }))).toMatchObject({ ok: true });
+    const second1 = () => verifier.verifyForRelease(args({ grantId: second, approverRef: h.pin, target: { kind: "host", value: "two.example.com" } }));
+    expect(await second1()).toMatchObject({ ok: false, code: "too_many_live_hosts" });
+    await setCap(h, 2);
+    expect(await second1()).toMatchObject({ ok: true });
+    expect(h.policyReads).toBe(3);
+  });
+
+  it("a policy read that fails, or a cap outside 1..100, is unavailable and addresses no user object", async () => {
+    const w = fakeWorld();
+    w.policyFail = new Error("SQLITE detail with vault-user@example.com");
+    await expect(createGrantVerifierApi(VAULT, w.deps).verifyForRelease(args())).rejects.toThrow("papers-please: unavailable");
+    expect(w.usersAddressed).toEqual([]);
+    const caps: unknown[] = [0, 101, 1.5, "5", null, undefined, Number.NaN];
+    for (const cap of caps) {
+      for (const method of ["verifyForRelease", "verifySiteRelease"] as const) {
+        const w2 = fakeWorld();
+        (w2.policy as { limits: Record<string, unknown> }).limits.liveReleasedHostsPerSession = cap;
+        const api = createGrantVerifierApi(VAULT, w2.deps);
+        const p = method === "verifyForRelease" ? api.verifyForRelease(args()) : api.verifySiteRelease(siteArgs());
+        await expect(p, `${method} ${String(cap)}`).rejects.toThrow("papers-please: unavailable");
+        expect(w2.usersAddressed).toEqual([]);
+      }
+    }
+    // only own data properties count: an inherited cap or limits is a fault (review F3)
+    const inherited: unknown[] = [
+      { limits: Object.create({ liveReleasedHostsPerSession: 5 }) },
+      Object.create({ limits: { liveReleasedHostsPerSession: 5 } }),
+    ];
+    for (const policy of [null, {}, { limits: null }, ...inherited]) {
+      const w3 = fakeWorld();
+      w3.policy = policy;
+      await expect(createGrantVerifierApi(VAULT, w3.deps).verifyForRelease(args())).rejects.toThrow("papers-please: unavailable");
+      expect(w3.usersAddressed).toEqual([]);
     }
   });
 });
@@ -2104,5 +2593,798 @@ describe("noteEntryLabels: refusals and the owner's answer, over recording fakes
     await createGrantVerifierApi(VAULT, w.deps).noteEntryLabels(noteArgs(w));
     await createGrantVerifierApi(VAULT_BETA, w.deps).noteEntryLabels(noteArgs(w));
     expect(JSON.stringify(audit.lines)).not.toContain("label-marker");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// verifyDeviceSign and the sign path of checkDeviceRequest (pp ssh-agent build P9; SB7, SB8, SB21, SB22, SB23; card D13, D14, D17)
+
+const SIGN_PATH = "/device/v1/sign";
+const VAULT_3 = { contract: 3, deployment: "vault-test" } as const;
+
+/** `VerifyDeviceReleaseArgs` for a `POST /device/v1/sign` of `body`, signed by `d` at `nowMs`. */
+async function signedSign(d: TestDevice, body: string | Uint8Array, nowMs: number, o: SignOptions = {}): Promise<VerifyDeviceReleaseArgs> {
+  return { ...(await signedRelease(d, body, nowMs, { path: SIGN_PATH, ...o })), rawPath: SIGN_PATH };
+}
+
+/** `h`'s real stores behind the sign verifier's ports; each owner call is recorded in `calls`. */
+function harnessSignDeps(h: Harness, calls: unknown[] = []): DeviceSignDeps {
+  return {
+    env: h.env,
+    deviceTenantDo: h.verifierDeps.deviceTenantDo,
+    signUserDo: (tenant, userId) => {
+      h.deviceUsersAddressed.push([tenant, userId]);
+      return {
+        deviceSign: (a) => {
+          calls.push(a);
+          return h.inUser(userId, (s) => deviceSign(s, a, { fetch: h.push.fetch, auditPort: h.port }));
+        },
+        noteSignKeyLabel: (a) => {
+          calls.push(a);
+          return h.inUser(userId, (s) => noteSignKeyLabel(s, a));
+        },
+      };
+    },
+    now: () => h.clock.now(),
+  };
+}
+
+/** Turns signing on in acme's policy for `tpm` devices (the harness devices' assurance). */
+function enableSign(h: Harness): Promise<unknown> {
+  return h.inTenant(async (s) => {
+    const p = policyRpc(s);
+    const cur = await p.currentPolicy();
+    return p.setPolicy({ ...cur, sign: { ...cur.sign, enabled: true, minAssurance: "tpm" } }, "test-admin");
+  });
+}
+
+interface SignAsked {
+  approvalId: string;
+  requestDigest: string;
+  wire: Wire;
+  /** The `POST /device/v1/sign` body text. */
+  text: string;
+}
+
+/** A signing approval of `d` (owner `userId`) through `createSignApproval`, approved with a passkey decision unless `approve` is false. */
+async function askedSign(h: Harness, userId: string, d: TestDevice, o: LoginOpts = {}, approve = true): Promise<SignAsked> {
+  const { wire } = await loginWire(o);
+  const body = await signBody(d.deviceId, wire);
+  const policy = await h.inTenant((s) => policyRpc(s).currentPolicy());
+  const approvalId = await h.inUser(userId, async (s) => {
+    const r = await createSignApproval(
+      s,
+      {
+        verified: { keyid: d.deviceId, nonce: newNonce(), created: Math.floor(s.now() / 1000) },
+        body,
+        tenant: { slug: "acme", host: HOST },
+        policy,
+        approver: { ...APPROVER, userId },
+        approverStale: false,
+      },
+      { fetch: h.push.fetch, auditPort: h.port },
+    );
+    if (!("status" in r) || r.status !== "pending") throw new Error(JSON.stringify(r));
+    if (approve) {
+      const decision: Decision = {
+        outcome: "approved",
+        actor: { issuer: "https://idp-acme.example.test", subject: "alice" },
+        assurance: { userVerified: true, authTime: Math.floor(s.now() / 1000), method: "passkey" },
+        evidence: { credentialRef: "abcdefabcdef" },
+      };
+      if (!applyDecision(s, { approvalId: r.approvalId, decision, actorUserId: userId }, { auditPort: recordingPort() }).ok) throw new Error("decide refused");
+    }
+    return r.approvalId;
+  });
+  return { approvalId, requestDigest: body.requestDigest, wire, text: JSON.stringify({ approvalId, requestDigest: body.requestDigest, sign: wire }) };
+}
+
+/** The consumed mark of `approvalId`'s grant in `userId`'s object. */
+function consumedAt(h: Harness, userId: string, approvalId: string): Promise<number | null> {
+  return h.inUser(userId, (s) => s.storage.sql.exec<{ consumedAt: number | null }>('SELECT consumedAt FROM "grant" WHERE approvalId = ?', approvalId).one().consumedAt);
+}
+
+describe("verifyDeviceSign: the full path over real stores (SB22, D14)", () => {
+  it("an approved ssh-sign approval answers its facts once, with the tenant and the owner's approverRef; again: no_grant; a replay: 401", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    await enableSign(h);
+    const d = await h.device(userId);
+    const a = await askedSign(h, userId, d, { entryVersion: "v2" });
+    const calls: unknown[] = [];
+    const api = createDeviceSignVerifier(VAULT_3, harnessSignDeps(h, calls));
+    const first = await signedSign(d, a.text, h.clock.now());
+    const r = await api.verifyDeviceSign(first);
+    expect(r).toStrictEqual({
+      ok: true,
+      tenant: "acme",
+      deviceId: d.deviceId,
+      approvalId: a.approvalId,
+      requestDigest: a.requestDigest,
+      approverRef: h.pin,
+      entryRef: "ssh-key-ref",
+      entryVersion: "v2",
+      publicKey: a.wire.publicKey,
+      algorithm: "ssh-ed25519",
+      purpose: "login",
+    });
+    expect(Object.getPrototypeOf(r)).toBe(Object.prototype);
+    expect(await consumedAt(h, userId, a.approvalId)).toBe(T0);
+    expect(h.limiterKeys).toEqual([`device:ip4:${CLIENT}`]);
+    // the owner got the verified call, the body unchanged, the tenant's policy and the props deployment
+    const call = calls[0] as Record<string, unknown>;
+    expect(Object.keys(call).sort()).toEqual(["body", "policy", "verified", "verifier"]);
+    expect(call.body).toBe(first.body);
+    expect(call.verifier).toBe("vault-test");
+    expect(await api.verifyDeviceSign(await signedSign(d, a.text, h.clock.now()))).toStrictEqual({ ok: false, code: "no_grant" });
+    expect(await api.verifyDeviceSign({ ...first })).toStrictEqual({ ok: false, http: 401, reason: "invalid_signature" });
+  });
+
+  it("a body whose requestDigest is not the digest of its own bytes spends no grant, and the owner is never asked (P7 review I1)", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    await enableSign(h);
+    const d = await h.device(userId);
+    const a = await askedSign(h, userId, d);
+    const calls: unknown[] = [];
+    const api = createDeviceSignVerifier(VAULT, harnessSignDeps(h, calls));
+    // the approval's digest with other bytes: another user name in the userauth request
+    const { wire: other } = await loginWire({ user: "another-user" });
+    expect(await api.verifyDeviceSign(await signedSign(d, JSON.stringify({ approvalId: a.approvalId, requestDigest: a.requestDigest, sign: other }), h.clock.now()))).toStrictEqual({
+      ok: false,
+      code: "no_grant",
+    });
+    // these bytes with a digest that is not theirs
+    expect(await api.verifyDeviceSign(await signedSign(d, JSON.stringify({ approvalId: a.approvalId, requestDigest: "0".repeat(64), sign: a.wire }), h.clock.now()))).toStrictEqual({
+      ok: false,
+      code: "no_grant",
+    });
+    // another device's digest of these bytes
+    const { deviceId: elsewhere } = await newDeviceKey();
+    expect(
+      await api.verifyDeviceSign(await signedSign(d, JSON.stringify({ approvalId: a.approvalId, requestDigest: await digestOf(elsewhere, a.wire), sign: a.wire }), h.clock.now())),
+    ).toStrictEqual({ ok: false, code: "no_grant" });
+    expect(calls).toEqual([]);
+    expect(await consumedAt(h, userId, a.approvalId)).toBeNull();
+    // the matching request still signs
+    expect(await api.verifyDeviceSign(await signedSign(d, a.text, h.clock.now()))).toMatchObject({ ok: true, approvalId: a.approvalId });
+  });
+
+  it("the owner's own digest check holds too: other bytes under the approval's id, with their own digest, are no_grant and spend nothing", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    await enableSign(h);
+    const d = await h.device(userId);
+    const a = await askedSign(h, userId, d);
+    const api = createDeviceSignVerifier(VAULT, harnessSignDeps(h));
+    const { wire: other } = await loginWire({ user: "another-user" });
+    const text = JSON.stringify({ approvalId: a.approvalId, requestDigest: await digestOf(d.deviceId, other), sign: other });
+    expect(await api.verifyDeviceSign(await signedSign(d, text, h.clock.now()))).toStrictEqual({ ok: false, code: "no_grant" });
+    expect(await consumedAt(h, userId, a.approvalId)).toBeNull();
+  });
+
+  it("a digest-mismatch request is refused before the owner: no nonce is recorded, so its replay is no_grant again, and nothing is spent (sec-p9 L1)", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    await enableSign(h);
+    const d = await h.device(userId);
+    const a = await askedSign(h, userId, d);
+    const calls: unknown[] = [];
+    const api = createDeviceSignVerifier(VAULT, harnessSignDeps(h, calls));
+    const bad = await signedSign(d, JSON.stringify({ approvalId: a.approvalId, requestDigest: "0".repeat(64), sign: a.wire }), h.clock.now());
+    const nonces = await nonceCount(h, userId);
+    expect(await api.verifyDeviceSign(bad)).toStrictEqual({ ok: false, code: "no_grant" });
+    expect(await api.verifyDeviceSign({ ...bad })).toStrictEqual({ ok: false, code: "no_grant" });
+    expect(calls).toEqual([]);
+    expect(await nonceCount(h, userId)).toBe(nonces);
+    expect(await consumedAt(h, userId, a.approvalId)).toBeNull();
+  });
+
+  it("policy tightened after approval, through the real owner: policy, exactly one device.refused line from the owner, no device.request-refused, nothing spent (sec-p9 L3)", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    await enableSign(h);
+    const d = await h.device(userId);
+    const a = await askedSign(h, userId, d);
+    await h.inTenant(async (s) => {
+      const p = policyRpc(s);
+      const cur = await p.currentPolicy();
+      return p.setPolicy({ ...cur, sign: { ...cur.sign, enabled: false } }, "test-admin");
+    });
+    audit = captureAudit();
+    expect(await createDeviceSignVerifier(VAULT, harnessSignDeps(h)).verifyDeviceSign(await signedSign(d, a.text, h.clock.now()))).toStrictEqual({ ok: false, code: "policy" });
+    expect(audit.lines.filter((l) => l.event === "device.refused").map((l) => [l.refusal, l.code])).toEqual([["sign_disabled", "policy"]]);
+    expect(deviceLines(audit.lines)).toEqual([]);
+    expect(await consumedAt(h, userId, a.approvalId)).toBeNull();
+  });
+
+  it("a pending signing approval is no_grant and spends nothing", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    await enableSign(h);
+    const d = await h.device(userId);
+    const a = await askedSign(h, userId, d, {}, false);
+    expect(await createDeviceSignVerifier(VAULT, harnessSignDeps(h)).verifyDeviceSign(await signedSign(d, a.text, h.clock.now()))).toStrictEqual({ ok: false, code: "no_grant" });
+    // a pending approval has no grant row at all; nothing was written
+    expect(await h.inUser(userId, (s) => s.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM "grant"').one().n)).toBe(0);
+  });
+
+  it("a pp:run approval: no_grant from verifyDeviceSign; an ssh-sign approval: no_grant from verifyDeviceRelease; neither grant is spent (D14)", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    await enableSign(h);
+    const d = await h.device(userId);
+    const run = await h.approvedRelease(userId, d);
+    const sign = await askedSign(h, userId, d);
+    // the run approval's id under a valid sign request
+    const { wire } = await loginWire({ user: "run-approval-user" });
+    const text = JSON.stringify({ approvalId: run.approvalId, requestDigest: await digestOf(d.deviceId, wire), sign: wire });
+    expect(await createDeviceSignVerifier(VAULT, harnessSignDeps(h)).verifyDeviceSign(await signedSign(d, text, h.clock.now()))).toStrictEqual({ ok: false, code: "no_grant" });
+    // the sign approval's id under a release body
+    const release = JSON.stringify({ approvalId: sign.approvalId, requestDigest: sign.requestDigest, recipientKey: run.recipientKey });
+    expect(await createGrantVerifierApi(VAULT, h.verifierDeps).verifyDeviceRelease(await signedRelease(d, release, h.clock.now()))).toStrictEqual({ ok: false, code: "no_grant" });
+    expect(await h.grantMarks(userId, run.approvalId)).toStrictEqual({ consumedAt: null, releasedAt: null });
+    expect(await consumedAt(h, userId, sign.approvalId)).toBeNull();
+    // and each still verifies on its own path
+    expect(await createDeviceSignVerifier(VAULT, harnessSignDeps(h)).verifyDeviceSign(await signedSign(d, sign.text, h.clock.now()))).toMatchObject({ ok: true });
+    expect(await createGrantVerifierApi(VAULT, h.verifierDeps).verifyDeviceRelease(await signedRelease(d, run.text, h.clock.now()))).toMatchObject({ ok: true });
+  });
+
+  it("checkDeviceRequest passes a signed sign request and touches no owner state; verifyDeviceSign then spends the grant", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    await enableSign(h);
+    const d = await h.device(userId);
+    const a = await askedSign(h, userId, d);
+    const args = await signedSign(d, a.text, h.clock.now());
+    const before = await nonceCount(h, userId);
+    expect(await createGrantVerifierApi(VAULT, h.verifierDeps).checkDeviceRequest(args)).toStrictEqual({ ok: true });
+    expect(await nonceCount(h, userId)).toBe(before);
+    expect(await consumedAt(h, userId, a.approvalId)).toBeNull();
+    expect(await createDeviceSignVerifier(VAULT, harnessSignDeps(h)).verifyDeviceSign(args)).toMatchObject({ ok: true });
+  });
+});
+
+interface SignWorld extends DeviceWorld {
+  signDeps: DeviceSignDeps;
+  signCalls: unknown[];
+  signAnswer: unknown;
+  signOk: Record<string, unknown>;
+  signFail?: Error;
+  noteSignCalls: unknown[];
+  noteSignAnswer: unknown;
+  noteSignFail?: Error;
+  /** A valid sign body text whose facts are `signOk`'s. */
+  text: string;
+}
+
+async function signWorld(): Promise<SignWorld> {
+  const w = (await deviceWorld()) as SignWorld;
+  const { wire } = await loginWire({ entryVersion: "3" });
+  const approvalId = "s4sjL-9Cycp7mqG-tLJbtQ";
+  const requestDigest = await digestOf(w.key.deviceId, wire);
+  w.text = JSON.stringify({ approvalId, requestDigest, sign: wire });
+  w.signOk = {
+    ok: true,
+    deviceId: w.key.deviceId,
+    approvalId,
+    requestDigest,
+    approverRef: await approverRefOf("acme", USER_ID),
+    entryRef: "ssh-key-ref",
+    entryVersion: "3",
+    publicKey: wire.publicKey,
+    algorithm: "ssh-ed25519",
+    purpose: "login",
+  };
+  w.signAnswer = w.signOk;
+  w.signCalls = [];
+  w.noteSignCalls = [];
+  w.noteSignAnswer = { ok: true };
+  const user: VerifierDeviceSignUserPort = {
+    deviceSign: async (a) => {
+      w.signCalls.push(a);
+      if (w.signFail) throw w.signFail;
+      return w.signAnswer as Awaited<ReturnType<VerifierDeviceSignUserPort["deviceSign"]>>;
+    },
+    noteSignKeyLabel: async (a) => {
+      w.noteSignCalls.push(a);
+      if (w.noteSignFail) throw w.noteSignFail;
+      return w.noteSignAnswer as Awaited<ReturnType<VerifierDeviceSignUserPort["noteSignKeyLabel"]>>;
+    },
+  };
+  w.signDeps = {
+    env: w.deps.env,
+    deviceTenantDo: w.deps.deviceTenantDo,
+    signUserDo: (t, id) => {
+      w.usersAddressed.push([t, id]);
+      return user;
+    },
+    now: () => T0,
+  };
+  return w;
+}
+
+const signNow = (w: SignWorld, body: string | Uint8Array = w.text) => signedSign(w.key, body, T0);
+
+describe("checkDeviceRequest: the sign path (SB22)", () => {
+  it("checkDeviceRequest accepts /device/v1/sign with its cap, and a sign body over the release cap is not 413 there", async () => {
+    const w = await signWorld();
+    const check = createGrantVerifierApi(VAULT, w.deps);
+    expect(await check.checkDeviceRequest(await signNow(w))).toStrictEqual({ ok: true });
+    // 100 000 bytes: over REQUEST_MAX, within SIGN_REQUEST_MAX; signed, so it passes the sign path
+    const big = new Uint8Array(100_000).fill(0x20);
+    expect(await check.checkDeviceRequest(await signNow(w, big))).toStrictEqual({ ok: true });
+    // the same bytes on the release path are too large
+    expect(await check.checkDeviceRequest({ ...(await signedRelease(w.key, big, T0)) })).toStrictEqual({ ok: false, http: 413 });
+    // SIGN_REQUEST_MAX bytes are not too large (they fail later, at the signature); one more is 413
+    const at = (n: number) => b64urlEncode(new Uint8Array(n));
+    const base = await signNow(w);
+    expect(await check.checkDeviceRequest({ ...base, body: at(SIGN_REQUEST_MAX) })).toStrictEqual({ ok: false, http: 401, reason: "invalid_signature" });
+    expect(await check.checkDeviceRequest({ ...base, body: at(SIGN_REQUEST_MAX + 1) })).toStrictEqual({ ok: false, http: 413 });
+    expect(await check.checkDeviceRequest({ ...base, body: "A".repeat(3_000_000) })).toStrictEqual({ ok: false, http: 413 });
+    // a request signed for one path never passes on the other
+    expect(await check.checkDeviceRequest({ ...base, rawPath: RELEASE_PATH })).toStrictEqual({ ok: false, http: 401, reason: "invalid_signature" });
+    expect(w.usersAddressed).toEqual([]);
+    expect(w.signCalls).toEqual([]);
+  });
+});
+
+describe("verifyDeviceSign: the target and the shared steps, over recording fakes", () => {
+  it("the sign target is refused by verifyDeviceRelease (404) and the release target by verifyDeviceSign (404), before the limiter", async () => {
+    const w = await signWorld();
+    expect(await createGrantVerifierApi(VAULT, w.deps).verifyDeviceRelease(await signNow(w))).toStrictEqual({ ok: false, http: 404 });
+    expect(await createDeviceSignVerifier(VAULT, w.signDeps).verifyDeviceSign(await signedRelease(w.key, w.text, T0))).toStrictEqual({ ok: false, http: 404 });
+    for (const rawPath of [`${SIGN_PATH}/`, "/device/v1/%73ign", "/device/v1/approvals/sign", "/device/v1/approvals"]) {
+      expect(await createDeviceSignVerifier(VAULT, w.signDeps).verifyDeviceSign({ ...(await signNow(w)), rawPath }), rawPath).toStrictEqual({ ok: false, http: 404 });
+    }
+    expect(w.limiterKeys).toEqual([]);
+    expect(w.tenantsAddressed).toEqual([]);
+    expect(w.usersAddressed).toEqual([]);
+  });
+
+  it("verifyDeviceSign: every step's refusal as verifyDeviceRelease's, one device.request-refused line each", async () => {
+    type Case = [string, (w: SignWorld) => void, Record<string, unknown>];
+    const cases: Case[] = [
+      ["a tenant host this verifier does not serve", () => {}, { host: "approve-beta.example.test" }],
+      ["an unknown host", () => {}, { host: "nowhere.example.test" }],
+      ["GET", () => {}, { method: "GET" }],
+      ["a query", () => {}, { query: "a=b" }],
+      ["a non-canonical body", () => {}, { body: "AB==" }],
+      ["a comma-joined signature", () => {}, { signature: "pp=:a:, pp=:b:" }],
+      ["a bad client address", () => {}, { clientAddress: "a b" }],
+      ["the rate limit", (w) => void (w.allow = false), {}],
+      ["the limiter down", (w) => void (w.allow = "throw"), {}],
+      ["an unknown device", (w) => void (w.lookup = null), {}],
+      ["a revoked device", (w) => void (w.lookup = { status: "revoked", userId: USER_ID, publicKey: w.key.publicKey, expiresAt: null, expired: false }), {}],
+      ["an expired device", (w) => void (w.lookup = { status: "active", userId: USER_ID, publicKey: w.key.publicKey, expiresAt: T0 - 1, expired: true }), {}],
+      ["a bad signature", () => {}, { signature: "pp=:AAAA:" }],
+      ["no signature headers", () => {}, { signature: undefined, signatureInput: undefined, contentDigest: undefined }],
+      ["a throwing lookup", (w) => void (w.lookupFail = new Error("tenant down")), {}],
+      ["a throwing policy read", (w) => void (w.policyFail = new Error("tenant down")), {}],
+      ["a damaged row", () => {}, {}],
+    ];
+    for (const [name, setup, over] of cases) {
+      const answers: unknown[] = [];
+      const lines: Record<string, unknown>[][] = [];
+      for (const path of ["release", "sign"] as const) {
+        audit = captureAudit();
+        const w = await signWorld();
+        setup(w);
+        if (name === "a damaged row") w.lookup = { status: "active", userId: "bob", publicKey: w.key.publicKey, expiresAt: null, expired: false };
+        const base = path === "sign" ? await signNow(w) : await signedRelease(w.key, w.text, T0);
+        const x: Record<string, unknown> = { ...base, ...over };
+        for (const [k, v] of Object.entries(over)) if (v === undefined) delete x[k];
+        const args = x as unknown as VerifyDeviceReleaseArgs;
+        answers.push(path === "sign" ? await createDeviceSignVerifier(VAULT, w.signDeps).verifyDeviceSign(args) : await createGrantVerifierApi(VAULT, w.deps).verifyDeviceRelease(args));
+        // each world has its own device key, so its deviceRef differs; everything else must match
+        lines.push(deviceLines(audit.lines).map(({ ts: _ts, deviceRef, ...l }) => ({ ...l, ...(deviceRef !== undefined ? { deviceRef: "present" } : {}) })));
+        expect(w.signCalls, name).toEqual([]);
+        expect(w.releaseCalls, name).toEqual([]);
+        audit.restore();
+        audit = undefined;
+      }
+      expect(answers[1], name).toStrictEqual(answers[0]);
+      expect(answers[1], name).toMatchObject({ ok: false });
+      expect(lines[1], name).toHaveLength(1);
+      expect(lines[1], name).toStrictEqual(lines[0]);
+    }
+  });
+
+  it("an accessor in the arguments is never called", async () => {
+    const w = await signWorld();
+    const api = createDeviceSignVerifier(VAULT, w.signDeps);
+    let called = 0;
+    for (const k of ["host", "rawPath", "method", "query", "body", "signature", "clientAddress"]) {
+      const x = { ...(await signNow(w)) } as Record<string, unknown>;
+      Object.defineProperty(x, k, {
+        enumerable: true,
+        get: () => {
+          called++;
+          return "x";
+        },
+      });
+      expect((await api.verifyDeviceSign(x as unknown as VerifyDeviceReleaseArgs)).ok, k).toBe(false);
+    }
+    expect(called).toBe(0);
+    for (const raw of [null, undefined, "x", [], 7]) {
+      expect(await api.verifyDeviceSign(raw as unknown as VerifyDeviceReleaseArgs)).toStrictEqual({ ok: false, code: "no_grant" });
+    }
+  });
+
+  it("the owner gets exactly the verified call, the raw body, the tenant's policy and the props deployment, through a port that is only deviceSign and noteSignKeyLabel", async () => {
+    const w = await signWorld();
+    const args = await signNow(w);
+    await createDeviceSignVerifier(VAULT, w.signDeps).verifyDeviceSign(args);
+    expect(w.usersAddressed).toEqual([["acme", USER_ID]]);
+    expect(w.signCalls).toStrictEqual([{ verified: { keyid: w.key.deviceId, nonce: expect.any(String), created: Math.floor(T0 / 1000) }, body: args.body, policy: w.policy, verifier: "vault-test" }]);
+    expect(w.releaseCalls).toEqual([]);
+    expect(w.noteSignCalls).toEqual([]);
+    expectTypeOf<keyof VerifierDeviceSignUserPort>().toEqualTypeOf<"deviceSign" | "noteSignKeyLabel">();
+    expectTypeOf<keyof DeviceSignDeps>().toEqualTypeOf<"env" | "deviceTenantDo" | "signUserDo" | "tenantOfHost" | "now">();
+  });
+
+  it("createDeviceSignVerifier strips every other port: the release, verify and note ports are never read", async () => {
+    const w = await signWorld();
+    let touched = 0;
+    const holders: object[] = [];
+    const deps = {
+      env: w.signDeps.env,
+      now: w.signDeps.now,
+      deviceTenantDo: w.signDeps.deviceTenantDo,
+      signUserDo(this: object, t: string, id: string) {
+        holders.push(this);
+        return w.signDeps.signUserDo(t, id);
+      },
+    };
+    for (const k of ["userDo", "deviceUserDo", "tenantDo"]) {
+      Object.defineProperty(deps, k, {
+        enumerable: true,
+        get: () => {
+          touched++;
+          throw new Error(`${k} read`);
+        },
+      });
+    }
+    expect(await createDeviceSignVerifier(VAULT, deps as unknown as DeviceSignDeps).verifyDeviceSign(await signNow(w))).toMatchObject({ ok: true });
+    expect(touched).toBe(0);
+    expect(holders[0] === deps).toBe(false);
+    expect(Object.keys(holders[0]!).sort()).toEqual(["deviceTenantDo", "env", "now", "signUserDo"]);
+  });
+
+  it("every owner answer maps to exactly one of the three closed shapes, as a fresh plain object; the ok answer must be the body's own facts", async () => {
+    const pass: unknown[] = [
+      { ok: false, code: "no_grant" },
+      { ok: false, code: "not_found" },
+      { ok: false, code: "policy" },
+      { ok: false, code: "unavailable" },
+      { ok: false, code: "algorithm_not_allowed" },
+      { ok: false, code: "bad_data" },
+      { ok: false, http: 400 },
+      { ok: false, http: 401, reason: "invalid_signature" },
+      { ok: false, http: 401, reason: "stale" },
+      { ok: false, http: 403 },
+    ];
+    for (const answer of pass) {
+      const w = await signWorld();
+      w.signAnswer = answer;
+      const r = await createDeviceSignVerifier(VAULT, w.signDeps).verifyDeviceSign(await signNow(w));
+      expect(r).toStrictEqual(answer);
+      expect(r).not.toBe(answer);
+      expect(Object.getPrototypeOf(r)).toBe(Object.prototype);
+    }
+    const malformed: [string, (w: SignWorld) => unknown][] = [
+      ["undefined", () => undefined],
+      ["a string", () => "ok"],
+      ["code and http", () => ({ ok: false, code: "no_grant", http: 400 })],
+      ["an unknown code", () => ({ ok: false, code: "digest_mismatch" })],
+      ["a stray member on a code", () => ({ ok: false, code: "no_grant", detail: "x" })],
+      ["a 429 from the owner", () => ({ ok: false, http: 429 })],
+      ["a 401 without a reason", () => ({ ok: false, http: 401 })],
+      ["a 403 with a reason", () => ({ ok: false, http: 403, reason: "stale" })],
+      ["ok neither true nor false", (w) => ({ ...w.signOk, ok: "true" })],
+      ["a stray member on ok", (w) => ({ ...w.signOk, signature: "AAAA" })],
+      ["a tenant member from the owner", (w) => ({ ...w.signOk, tenant: "beta" })],
+      ["a release answer", (w) => ({ ...w.okAnswer })],
+      ["another device", (w) => ({ ...w.signOk, deviceId: "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w" })],
+      ["another approverRef", (w) => ({ ...w.signOk, approverRef: "0".repeat(32) })],
+      ["another approvalId", (w) => ({ ...w.signOk, approvalId: "AAAAAAAAAAAAAAAAAAAAAA" })],
+      ["another requestDigest", (w) => ({ ...w.signOk, requestDigest: "1".repeat(64) })],
+      ["another entryRef", (w) => ({ ...w.signOk, entryRef: "ssh-key-other" })],
+      ["another entryVersion", (w) => ({ ...w.signOk, entryVersion: "4" })],
+      ["no entryVersion when the body has one", (w) => {
+        const { entryVersion: _v, ...rest } = w.signOk;
+        return rest;
+      }],
+      ["an undefined entryVersion", (w) => ({ ...w.signOk, entryVersion: undefined })],
+      ["another publicKey", (w) => ({ ...w.signOk, publicKey: "AAAAC3NzaC1lZDI1NTE5AAAAIA" })],
+      ["another algorithm", (w) => ({ ...w.signOk, algorithm: "ssh-mldsa44-ed25519" })],
+      ["another purpose", (w) => ({ ...w.signOk, purpose: "sshsig" })],
+      ["a non-string member", (w) => ({ ...w.signOk, entryRef: 7 })],
+    ];
+    for (const [name, answer] of malformed) {
+      const w = await signWorld();
+      w.signAnswer = answer(w);
+      expect(await createDeviceSignVerifier(VAULT, w.signDeps).verifyDeviceSign(await signNow(w)), name).toStrictEqual({ ok: false, code: "unavailable" });
+    }
+    // an ok for a body this Worker cannot read is damage, whatever its members (sec-p9 L3)
+    for (const body of ['{"a":1}', "not json"]) {
+      const u = await signWorld();
+      expect(await createDeviceSignVerifier(VAULT, u.signDeps).verifyDeviceSign(await signNow(u, body)), body).toStrictEqual({ ok: false, code: "unavailable" });
+      expect(u.signCalls, body).toHaveLength(1);
+    }
+    // ok: true is rebuilt member by member with the tenant of host
+    const w = await signWorld();
+    const r = await createDeviceSignVerifier(VAULT, w.signDeps).verifyDeviceSign(await signNow(w));
+    expect(r).toStrictEqual({ ...w.signOk, tenant: "acme" });
+    expect(r).not.toBe(w.signOk);
+    expect(Object.getOwnPropertyNames(r).sort()).toEqual(["algorithm", "approvalId", "approverRef", "deviceId", "entryRef", "entryVersion", "ok", "publicKey", "purpose", "requestDigest", "tenant"]);
+    // without a version in the body, the answer has none
+    const v = await signWorld();
+    const { wire } = await loginWire();
+    const requestDigest = await digestOf(v.key.deviceId, wire);
+    const { entryVersion: _e, ...noVersion } = v.signOk;
+    v.signAnswer = { ...noVersion, requestDigest };
+    const r2 = await createDeviceSignVerifier(VAULT, v.signDeps).verifyDeviceSign(await signNow(v, JSON.stringify({ approvalId: v.signOk.approvalId, requestDigest, sign: wire })));
+    expect(r2).toStrictEqual({ ...noVersion, requestDigest, tenant: "acme" });
+    expect(Object.hasOwn(r2, "entryVersion")).toBe(false);
+  });
+
+  it("a body the verifier cannot read goes to the owner (its 400, after its nonce); a readable body whose digest is not its own never does", async () => {
+    for (const body of ['{"a":1}', "not json", JSON.stringify({ approvalId: "x", requestDigest: "0".repeat(64), sign: {} })]) {
+      const w = await signWorld();
+      w.signAnswer = { ok: false, http: 400 };
+      expect(await createDeviceSignVerifier(VAULT, w.signDeps).verifyDeviceSign(await signNow(w, body)), body).toStrictEqual({ ok: false, http: 400 });
+      expect(w.signCalls, body).toHaveLength(1);
+    }
+    audit = captureAudit();
+    const w = await signWorld();
+    const o = JSON.parse(w.text) as Record<string, unknown>;
+    const r = await createDeviceSignVerifier(VAULT, w.signDeps).verifyDeviceSign(await signNow(w, JSON.stringify({ ...o, requestDigest: "0".repeat(64) })));
+    expect(r).toStrictEqual({ ok: false, code: "no_grant" });
+    expect(w.signCalls).toEqual([]);
+    expect(deviceLines(audit.lines)).toMatchObject([{ event: "device.request-refused", code: "no_grant" }]);
+  });
+
+  it("owner codes it logged itself (policy, algorithm_not_allowed) write no device.request-refused line; bad_data, no_grant, not_found and a fault write exactly one", async () => {
+    for (const [code, n] of [["policy", 0], ["algorithm_not_allowed", 0], ["bad_data", 1], ["no_grant", 1], ["not_found", 1], ["unavailable", 1]] as const) {
+      audit = captureAudit();
+      const w = await signWorld();
+      w.signAnswer = { ok: false, code };
+      expect(await createDeviceSignVerifier(VAULT, w.signDeps).verifyDeviceSign(await signNow(w))).toStrictEqual({ ok: false, code });
+      expect(deviceLines(audit.lines), code).toHaveLength(n);
+      audit.restore();
+      audit = undefined;
+    }
+    audit = captureAudit();
+    const w = await signWorld();
+    w.signFail = new Error("user down");
+    expect(await createDeviceSignVerifier(VAULT, w.signDeps).verifyDeviceSign(await signNow(w))).toStrictEqual({ ok: false, code: "unavailable" });
+    expect(deviceLines(audit.lines)).toMatchObject([{ code: "unavailable" }]);
+  });
+
+  it("no audit line carries the body, a header, the key or the sign request's texts", async () => {
+    audit = captureAudit();
+    const w = await signWorld();
+    const api = createDeviceSignVerifier(VAULT, w.signDeps);
+    await api.verifyDeviceSign(await signNow(w));
+    w.signAnswer = { ok: false, code: "no_grant" };
+    const args = await signNow(w);
+    await api.verifyDeviceSign(args);
+    await api.verifyDeviceSign({ ...args, signature: "pp=:AAAA:" });
+    const text = JSON.stringify(audit.lines);
+    for (const marker of ["git-user-marker", "ssh-key-ref", (JSON.parse(w.text) as { sign: Wire }).sign.publicKey, args.body.slice(0, 40), w.key.publicKey, args.signature!.slice(4, 30)]) {
+      expect(text).not.toContain(marker);
+    }
+  });
+
+  it("props contract 2 and 3 are both accepted; unknown deployments, extra props and contracts 0, 1 and 4 throw before anything is read", async () => {
+    for (const props of [VAULT, VAULT_3]) {
+      const w = await signWorld();
+      expect(await createDeviceSignVerifier(props, w.signDeps).verifyDeviceSign(await signNow(w)), String(props.contract)).toMatchObject({ ok: true });
+      expect(await createGrantVerifierApi(props, w.deps).checkDeviceRequest(await signNow(w)), String(props.contract)).toStrictEqual({ ok: true });
+    }
+    for (const props of [{ contract: 2, deployment: "vault-ghost" }, { contract: 3, deployment: "vault-test", tenant: "acme" }, { contract: 0, deployment: "vault-test" }, { contract: 1, deployment: "vault-test" }, { contract: 4, deployment: "vault-test" }]) {
+      const w = await signWorld();
+      audit = captureAudit();
+      await expect(createDeviceSignVerifier(props, w.signDeps).verifyDeviceSign(await signNow(w)), JSON.stringify(props)).rejects.toThrow(/registry_mismatch|contract_mismatch/);
+      expect(w.limiterKeys).toEqual([]);
+      expect(w.tenantsAddressed).toEqual([]);
+      expect(audit.lines.filter((l) => l.event === "verifier.registry-mismatch")).toHaveLength(1);
+      audit.restore();
+      audit = undefined;
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// noteSignKeyLabel (plan 2026-12-18 ssh key title, §2.1): display-only, never read by a decision (C8)
+
+const SIGN_TITLE = "SSH Proxymoxy root key pair sign-title-marker";
+
+function noteSignArgs(w: SignWorld, o: Record<string, unknown> = {}): NoteSignKeyLabelArgs {
+  return { tenant: "acme", deviceId: w.key.deviceId, approvalId: w.signOk.approvalId as string, label: SIGN_TITLE, ...o } as NoteSignKeyLabelArgs;
+}
+
+/** Every console.log line (AUDIT or not) while `fn` runs. */
+async function everyLine(fn: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const spy = vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+    lines.push(a.map(String).join(" "));
+  });
+  try {
+    await fn();
+  } finally {
+    spy.mockRestore();
+  }
+  return lines;
+}
+
+describe("noteSignKeyLabel: the verifier half, over recording fakes", () => {
+  it("noteSignKeyLabel: props checked, exact members, the verifier's tenant, ids, usable label, an active device's owner; the owner's answer rebuilt to { ok } only", async () => {
+    // accepted: exactly { approvalId, deviceId, verifier, label } to the owner the device index names, answered fresh
+    {
+      const w = await signWorld();
+      const r = await createDeviceSignVerifier(VAULT, w.signDeps).noteSignKeyLabel(noteSignArgs(w));
+      expect(r).toStrictEqual({ ok: true });
+      expect(Object.getPrototypeOf(r)).toBe(Object.prototype);
+      expect(w.tenantsAddressed).toEqual(["acme"]);
+      expect(w.lookups).toEqual([w.key.deviceId]);
+      expect(w.usersAddressed).toEqual([["acme", USER_ID]]);
+      expect(w.noteSignCalls).toStrictEqual([{ approvalId: w.signOk.approvalId, deviceId: w.key.deviceId, verifier: "vault-test", label: SIGN_TITLE }]);
+      expect(w.signCalls).toEqual([]);
+    }
+    // props: an unknown verifier throws as every method does (one registry-mismatch line, no label), nothing addressed
+    {
+      audit = captureAudit();
+      const w = await signWorld();
+      for (const props of [{ contract: 2, deployment: "vault-unknown" }, { ...VAULT, extra: 1 }, { contract: 1, deployment: "vault-test" }]) {
+        await expect(createDeviceSignVerifier(props, w.signDeps).noteSignKeyLabel(noteSignArgs(w))).rejects.toThrow(/papers-please: (registry_mismatch|contract_mismatch)/);
+      }
+      expect(audit.lines.filter((l) => l.event === "verifier.registry-mismatch")).toHaveLength(3);
+      expect(JSON.stringify(audit.lines)).not.toContain("sign-title-marker");
+      expect(w.tenantsAddressed).toEqual([]);
+      expect(w.noteSignCalls).toEqual([]);
+      audit.restore();
+      audit = undefined;
+    }
+    // the tenant: not the verifier's, or malformed
+    {
+      const w = await signWorld();
+      expect(await createDeviceSignVerifier(VAULT_BETA, w.signDeps).noteSignKeyLabel(noteSignArgs(w))).toStrictEqual({ ok: false });
+      for (const tenant of ["beta", "nope", "", 7, undefined]) {
+        expect(await createDeviceSignVerifier(VAULT, w.signDeps).noteSignKeyLabel(noteSignArgs(w, { tenant })), String(tenant)).toStrictEqual({ ok: false });
+      }
+      expect(w.tenantsAddressed).toEqual([]);
+      expect(w.noteSignCalls).toEqual([]);
+    }
+    // the members, the ids and the label
+    {
+      const w = await signWorld();
+      const withAccessor = noteSignArgs(w) as unknown as Record<string, unknown>;
+      Object.defineProperty(withAccessor, "label", {
+        enumerable: true,
+        get: () => {
+          throw new Error("accessor called");
+        },
+      });
+      const { label: _l, ...noLabel } = noteSignArgs(w);
+      const bad: unknown[] = [
+        noteSignArgs(w, { deviceId: "not-a-device" }),
+        noteSignArgs(w, { deviceId: undefined }),
+        noteSignArgs(w, { approvalId: "not-an-id" }),
+        noteSignArgs(w, { approvalId: 7 }),
+        noteSignArgs(w, { label: "" }),
+        noteSignArgs(w, { label: " " }),
+        noteSignArgs(w, { label: "\u034F" }),
+        noteSignArgs(w, { label: "x".repeat(201) }),
+        noteSignArgs(w, { label: "line\nbreak sign-title-marker" }),
+        noteSignArgs(w, { label: "bidi \u202e sign-title-marker" }),
+        noteSignArgs(w, { label: "zero\u200bwidth sign-title-marker" }),
+        noteSignArgs(w, { label: "lone \ud800 surrogate" }),
+        noteSignArgs(w, { label: 7 }),
+        noteSignArgs(w, { label: [SIGN_TITLE] }),
+        noteSignArgs(w, { extra: 1 }),
+        noteSignArgs(w, { labels: [{ ref: "ssh-key-ref", label: SIGN_TITLE }] }),
+        // ref and fingerprint are never taken from the vault
+        noteSignArgs(w, { entryRef: "ssh-key-ref" }),
+        noteSignArgs(w, { fingerprint: "SHA256:Zz9yXw8vU7tS6rQ5pO4nM3lK2jI1hG0fE9dC8bA7zYx" }),
+        noLabel,
+        withAccessor,
+        null,
+        "x",
+        [],
+      ];
+      for (const [i, b] of bad.entries()) {
+        expect(await createDeviceSignVerifier(VAULT, w.signDeps).noteSignKeyLabel(b as NoteSignKeyLabelArgs), `case ${i}`).toStrictEqual({ ok: false });
+      }
+      expect(w.tenantsAddressed).toEqual([]);
+      expect(w.usersAddressed).toEqual([]);
+      expect(w.noteSignCalls).toEqual([]);
+    }
+    // the device row: only an active, unexpired row's owner; a throwing lookup is refused
+    {
+      const rows: [string, (w: SignWorld) => unknown][] = [
+        ["no row", () => null],
+        ["pending-claim", (w) => ({ status: "pending-claim", userId: null, publicKey: w.key.publicKey, expiresAt: T0 + 1, expired: false })],
+        ["revoked", (w) => ({ status: "revoked", userId: USER_ID, publicKey: w.key.publicKey, expiresAt: null, expired: false })],
+        ["expired", (w) => ({ status: "active", userId: USER_ID, publicKey: w.key.publicKey, expiresAt: T0 - 1, expired: true })],
+        ["bad userId", (w) => ({ status: "active", userId: "bob", publicKey: w.key.publicKey, expiresAt: null, expired: false })],
+        ["non-object", () => "active"],
+      ];
+      for (const [name, row] of rows) {
+        const w = await signWorld();
+        w.lookup = row(w);
+        expect(await createDeviceSignVerifier(VAULT, w.signDeps).noteSignKeyLabel(noteSignArgs(w)), name).toStrictEqual({ ok: false });
+        expect(w.usersAddressed, name).toEqual([]);
+      }
+      const w = await signWorld();
+      w.lookupFail = new Error("tenant down");
+      expect(await createDeviceSignVerifier(VAULT, w.signDeps).noteSignKeyLabel(noteSignArgs(w))).toStrictEqual({ ok: false });
+      expect(w.usersAddressed).toEqual([]);
+    }
+    // the owner's answer: exactly { ok: true } is ok; anything else, or a throw, is { ok: false }
+    {
+      for (const answer of [{ ok: false }, { ok: true, extra: 1 }, { ok: "true" }, { ok: true, label: SIGN_TITLE }, null, "ok", [], undefined]) {
+        const w = await signWorld();
+        w.noteSignAnswer = answer;
+        const r = await createDeviceSignVerifier(VAULT, w.signDeps).noteSignKeyLabel(noteSignArgs(w));
+        expect(r, JSON.stringify(answer)).toStrictEqual({ ok: false });
+      }
+      const w = await signWorld();
+      w.noteSignFail = new Error("user down sign-title-marker");
+      expect(await createDeviceSignVerifier(VAULT, w.signDeps).noteSignKeyLabel(noteSignArgs(w))).toStrictEqual({ ok: false });
+    }
+  });
+
+  it("noteSignKeyLabel: every fault and refusal is a bare { ok: false } with no audit line, and the label never reaches a line", async () => {
+    const lines = await everyLine(async () => {
+      const cases: [string, (w: SignWorld) => void, Record<string, unknown>][] = [
+        ["accepted", () => {}, {}],
+        ["unserved tenant", () => {}, { tenant: "beta" }],
+        ["bad label", () => {}, { label: "bidi \u202e sign-title-marker" }],
+        ["extra member", () => {}, { extra: 1 }],
+        ["no device", (w) => void (w.lookup = null), {}],
+        ["lookup throws", (w) => void (w.lookupFail = new Error("tenant down sign-title-marker")), {}],
+        ["owner refuses", (w) => void (w.noteSignAnswer = { ok: false }), {}],
+        ["owner throws", (w) => void (w.noteSignFail = new Error("user down sign-title-marker")), {}],
+        ["owner odd answer", (w) => void (w.noteSignAnswer = { ok: true, label: SIGN_TITLE }), {}],
+      ];
+      for (const [name, setup, over] of cases) {
+        const w = await signWorld();
+        setup(w);
+        const r = await createDeviceSignVerifier(VAULT, w.signDeps).noteSignKeyLabel(noteSignArgs(w, over));
+        expect(r, name).toStrictEqual(name === "accepted" ? { ok: true } : { ok: false });
+        expect(Object.keys(r), name).toEqual(["ok"]);
+      }
+      const w = await signWorld();
+      expect(await createDeviceSignVerifier(VAULT_BETA, w.signDeps).noteSignKeyLabel(noteSignArgs(w))).toStrictEqual({ ok: false });
+    });
+    expect(lines).toEqual([]);
+    expect(lines.join("\n")).not.toContain("sign-title-marker");
+  });
+});
+
+describe("noteSignKeyLabel: the full path over real stores", () => {
+  it("after verifyDeviceSign, the title is stored under the approval's own ref and fingerprint; another verifier deployment's note is refused", async () => {
+    const h = new Harness();
+    const userId = await h.alice();
+    await enableSign(h);
+    const d = await h.device(userId);
+    const a = await askedSign(h, userId, d);
+    const calls: unknown[] = [];
+    const api = createDeviceSignVerifier(VAULT_3, harnessSignDeps(h, calls));
+    const args = { tenant: "acme", deviceId: d.deviceId, approvalId: a.approvalId, label: SIGN_TITLE };
+    // before the signature: refused, nothing stored
+    expect(await api.noteSignKeyLabel(args)).toStrictEqual({ ok: false });
+    expect((await api.verifyDeviceSign(await signedSign(d, a.text, h.clock.now()))).ok).toBe(true);
+    // vault-beta does not serve acme; a vault-test sibling deployment serving acme did not consume it
+    expect(await createDeviceSignVerifier({ ...VAULT_3, deployment: "vault-beta" }, harnessSignDeps(h)).noteSignKeyLabel(args)).toStrictEqual({ ok: false });
+    const lines = await everyLine(async () => {
+      expect(await api.noteSignKeyLabel(args)).toStrictEqual({ ok: true });
+    });
+    expect(lines.join("\n")).not.toContain("sign-title-marker");
+    const rows = await h.inUser(userId, (s) => s.storage.sql.exec("SELECT ref, fingerprint, label FROM sign_key_label").toArray());
+    expect(rows).toEqual([{ ref: "ssh-key-ref", fingerprint: (await edKey(SIGNING_SEED)).fingerprint, label: SIGN_TITLE }]);
+    expect(calls.at(-1)).toStrictEqual({ approvalId: a.approvalId, deviceId: d.deviceId, verifier: "vault-test", label: SIGN_TITLE });
   });
 });

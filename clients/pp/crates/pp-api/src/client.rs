@@ -13,14 +13,14 @@ use serde::Serialize;
 
 use pp_sign::{Clock, DeviceKey, Rng, sign_request};
 
-use crate::DeviceApi;
 use crate::error::{ApiError, LocalError, Unexpected};
 use crate::wire::{
     self, ApprovalId, ApprovalState, ApprovalStatus, CancelApprovalRequest, CreateApprovalRequest,
     CreateOutcome, EmptyRequest, Endpoint, EnrolOutcome, EnrolRequest, EnrolStatus,
-    GetApprovalRequest, Hello, REQUEST_MAX, RESPONSE_MAX, ReleaseOutcome, ReleaseRequest,
-    WAIT_MS_MAX,
+    GetApprovalRequest, Hello, RESPONSE_MAX, ReleaseOutcome, ReleaseRequest, WAIT_MS_MAX,
 };
+use crate::wire::{CreateSignApprovalRequest, SignCreateOutcome, SignOutcome, SignRequest};
+use crate::{DeviceApi, SignApi};
 
 /// Connect timeout (plan C8).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -220,7 +220,7 @@ impl HttpDeviceApi {
         cap: Option<Duration>,
     ) -> Result<Incoming, ApiError> {
         let bytes = serde_json::to_vec(body).map_err(|_| ApiError::Local(LocalError::Encode))?;
-        if bytes.len() > REQUEST_MAX {
+        if bytes.len() > endpoint.request_max() {
             return Err(ApiError::Local(LocalError::BodyTooLarge));
         }
         let mut headers = vec![("content-type", "application/json".to_owned())];
@@ -298,6 +298,21 @@ impl DeviceApi for HttpDeviceApi {
     fn release(&self, req: &ReleaseRequest) -> Result<ReleaseOutcome, ApiError> {
         let r = self.call(Endpoint::Release, req, READ_MARGIN, None)?;
         wire::parse_release(r.status, &r.body)
+    }
+}
+
+impl SignApi for HttpDeviceApi {
+    fn create_sign_approval(
+        &self,
+        req: &CreateSignApprovalRequest,
+    ) -> Result<SignCreateOutcome, ApiError> {
+        let r = self.call(Endpoint::SignApproval, req, READ_MARGIN, None)?;
+        wire::parse_sign_create(r.status, &r.body)
+    }
+
+    fn sign(&self, req: &SignRequest) -> Result<SignOutcome, ApiError> {
+        let r = self.call(Endpoint::Sign, req, READ_MARGIN, None)?;
+        wire::parse_sign(r.status, &r.body, &req.sign.algorithm)
     }
 }
 

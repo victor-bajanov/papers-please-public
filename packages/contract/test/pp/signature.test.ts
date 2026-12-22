@@ -579,7 +579,7 @@ describe("verifyDeviceRequest beyond the vectors", () => {
 });
 
 describe("wire/*.json requests (PROTOCOL.md §13)", () => {
-  const ENDPOINT_FILES = ["approvals-cancel", "approvals-get", "approvals", "enrol-status", "enrol", "hello", "release"];
+  const ENDPOINT_FILES = ["approvals-cancel", "approvals-get", "approvals-sign", "approvals", "enrol-status", "enrol", "hello", "release", "sign"];
 
   /** The lookup a server would use for this target: `enrol` is keyed by the body's own publicKey (§13.3). */
   function lookupFor(path: string, bodyText: string) {
@@ -635,7 +635,7 @@ describe("wire/*.json requests (PROTOCOL.md §13)", () => {
         negatives++;
       }
     }
-    expect([signed, unsigned, negatives]).toEqual([6, 1, 11]);
+    expect([signed, unsigned, negatives]).toEqual([8, 1, 11 + 6 + 4]);
     expect(DEVICE_TARGETS.length).toBe(signed + unsigned);
   });
 
@@ -653,6 +653,6 @@ describe("wire/*.json requests (PROTOCOL.md §13)", () => {
         }
       }
     }
-    expect(n).toBe(17);
+    expect(n).toBe(17 + 7 + 5);
   });
 });

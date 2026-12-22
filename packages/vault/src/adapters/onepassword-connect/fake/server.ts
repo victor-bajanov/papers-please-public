@@ -54,16 +54,21 @@ export interface ConnectUrl {
 
 export interface ConnectField {
   id: string;
-  type: "STRING" | "CONCEALED" | "EMAIL" | "URL";
+  /** `SSHKEY`: an SSH Key item's private key (spike `ssh-agent-entry-format`, finding 1). */
+  type: "STRING" | "CONCEALED" | "EMAIL" | "URL" | "SSHKEY";
   purpose?: "USERNAME" | "PASSWORD" | "NOTES";
   label: string;
   value?: string;
+  /** The custom section a field sits in (Connect's `section.id`); the adapter does not read it. */
+  section?: { id: string };
 }
 
 /** A Connect item, limited to the fields Q34 lists. */
 export interface ConnectItem {
   id: string;
   title: string;
+  /** Connect's item category; the adapter does not read it. */
+  category?: "LOGIN" | "PASSWORD" | "SSH_KEY";
   vault: { id: string };
   state?: "ARCHIVED" | "DELETED";
   version: number;

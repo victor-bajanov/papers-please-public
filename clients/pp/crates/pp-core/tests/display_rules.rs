@@ -257,3 +257,36 @@ fn vault_url_is_the_display_items_reference_spelling() {
         .collect();
     assert_eq!(display.items, expected);
 }
+
+/// An unmasked binding's headline gains `, output not masked` (PROTOCOL.md §8.2, NM3(a)); its
+/// action and facts are those of the masked twin, and its Display differs only in the headline.
+#[test]
+fn an_unmasked_binding_has_the_headline_suffix_and_the_same_facts_and_action() {
+    let masked = CoreBinding::new(base()).unwrap();
+    let mut x = base();
+    x.no_masking = true;
+    let unmasked = CoreBinding::new(x).unwrap();
+    let (dm, am) = build_display(&masked, &label()).unwrap();
+    let (du, au) = build_display(&unmasked, &label()).unwrap();
+    assert_eq!(au, am);
+    assert_eq!(du.facts, dm.facts);
+    assert_eq!(du.items, dm.items);
+    assert_eq!(du.request_line, dm.request_line);
+    assert_eq!(
+        du.headline,
+        format!(
+            "{}{}",
+            dm.headline,
+            pp_core::display::UNMASKED_HEADLINE_SUFFIX
+        )
+    );
+    assert_eq!(
+        du.headline,
+        "Run a command with 1 vault secret on build-box, software key, output not masked"
+    );
+    assert!(!dm.headline.contains("masked"));
+    assert_ne!(
+        pp_core::display::display_digest(&du, &au).unwrap(),
+        pp_core::display::display_digest(&dm, &am).unwrap()
+    );
+}

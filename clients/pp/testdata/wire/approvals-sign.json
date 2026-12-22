@@ -1,0 +1,405 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "PROTOCOL.md §13",
+  "description": "Create a signing approval for the direct login of sign-request.json (test-key-1). The server reads sign strictly (invalid_request; bad_data for a bind count outside 1..8), recomputes requestDigest with the keyid as deviceId (digest_mismatch), runs the checks (algorithm_not_allowed, bad_data), then applies policy. The pending action is the contract's buildSignDisplay action for device build-box.",
+  "endpoint": "approvals/sign",
+  "signedBy": "test-key-1",
+  "now": 1795510800,
+  "request": {
+    "method": "POST",
+    "url": "https://approve-test.invalid/device/v1/approvals/sign",
+    "headers": {
+      "content-type": "application/json",
+      "content-digest": "sha-256=:P8DPgE73zljrU98jjnKTUmUTP/wAIp4UrJofHZd593s=:",
+      "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"UTBWOONxLEdZxgYN2KpKkQ\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+      "signature": "pp=:+5KzwcZ/IH6lj5Q3aqrbd9Q+06eVG5XLscN9HTQn6C1QRvOMABDIiSkl8/jYOYnwcXEDi5Th8OzgVACbJBRNFQ==:"
+    },
+    "body": {
+      "sign": {
+        "entryRef": "ssh-key",
+        "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_",
+        "algorithm": "ssh-ed25519",
+        "purpose": "login",
+        "data": "AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8",
+        "login": {
+          "binds": [
+            {
+              "hostKey": "AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS",
+              "sessionId": "wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q",
+              "signature": "AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg",
+              "forwarding": false
+            }
+          ]
+        }
+      },
+      "requestDigest": "13cb417d6637d89371f19313f4ac373379df761d0a1f979d9eebd15ab6d656ef"
+    },
+    "bodyText": "{\"sign\":{\"entryRef\":\"ssh-key\",\"publicKey\":\"AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_\",\"algorithm\":\"ssh-ed25519\",\"purpose\":\"login\",\"data\":\"AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8\",\"login\":{\"binds\":[{\"hostKey\":\"AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS\",\"sessionId\":\"wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q\",\"signature\":\"AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg\",\"forwarding\":false}]}},\"requestDigest\":\"13cb417d6637d89371f19313f4ac373379df761d0a1f979d9eebd15ab6d656ef\"}"
+  },
+  "responses": [
+    {
+      "name": "pending",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+        "action": "Sign an SSH login to SHA256:seNqvwws93SKSwooKglhN6y+ftqxnsAhffyl5KQcu48 on build-box",
+        "expiresAt": "2026-11-24T09:05:00Z",
+        "tier": 2,
+        "url": "https://approve-test.invalid/a/s4sjL-9Cycp7mqG-tLJbtQ",
+        "notified": 1
+      }
+    },
+    {
+      "name": "not_enrolled",
+      "httpStatus": 200,
+      "body": {
+        "status": "not_enrolled",
+        "enrolUrl": "https://approve-test.invalid/enrol"
+      }
+    },
+    {
+      "name": "cooling_down",
+      "httpStatus": 200,
+      "body": {
+        "status": "cooling_down",
+        "retryAfterSeconds": 30
+      }
+    },
+    {
+      "name": "rate_limited",
+      "httpStatus": 200,
+      "body": {
+        "status": "rate_limited",
+        "retryAfterSeconds": 60
+      }
+    },
+    {
+      "name": "session_locked",
+      "httpStatus": 200,
+      "body": {
+        "status": "session_locked",
+        "retryAfterSeconds": 300
+      }
+    },
+    {
+      "name": "refused: invalid_request",
+      "httpStatus": 200,
+      "body": {
+        "status": "refused",
+        "code": "invalid_request"
+      }
+    },
+    {
+      "name": "refused: policy",
+      "httpStatus": 200,
+      "body": {
+        "status": "refused",
+        "code": "policy"
+      }
+    },
+    {
+      "name": "refused: digest_mismatch",
+      "httpStatus": 200,
+      "body": {
+        "status": "refused",
+        "code": "digest_mismatch"
+      }
+    },
+    {
+      "name": "refused: bad_data",
+      "httpStatus": 200,
+      "body": {
+        "status": "refused",
+        "code": "bad_data"
+      }
+    },
+    {
+      "name": "refused: algorithm_not_allowed",
+      "httpStatus": 200,
+      "body": {
+        "status": "refused",
+        "code": "algorithm_not_allowed"
+      }
+    },
+    {
+      "name": "hostile: refused with a sign route code (key_mismatch)",
+      "httpStatus": 200,
+      "body": {
+        "status": "refused",
+        "code": "key_mismatch"
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§13.10 refusal codes"
+      }
+    },
+    {
+      "name": "hostile: action of 161 units",
+      "httpStatus": 200,
+      "body": {
+        "status": "pending",
+        "approvalId": "s4sjL-9Cycp7mqG-tLJbtQ",
+        "action": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "expiresAt": "2026-11-24T09:05:00Z",
+        "tier": 2,
+        "url": "https://approve-test.invalid/a/s4sjL-9Cycp7mqG-tLJbtQ",
+        "notified": 1
+      },
+      "client": {
+        "exit": 71,
+        "rule": "§13.5 action is a string of at most 160 units"
+      }
+    }
+  ],
+  "negativeRequests": [
+    {
+      "name": "requestDigest does not match the sign request",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals/sign",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:bj/BTGOUs5+P8wi6jEciQMT4/G1sbQDjQ8Rs8c1HncQ=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"m3wcG-AHt8x8JC0OGk2Kng\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:GnyfBOjDuoWGYusyneGaJfV9ZZX43qXrGoqAoRm51oF0SPgxINV2OJJL1tKGL/LYkmd56GFYuxqpLajFLC7G8g==:"
+        },
+        "body": {
+          "sign": {
+            "entryRef": "ssh-key",
+            "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_",
+            "algorithm": "ssh-ed25519",
+            "purpose": "login",
+            "data": "AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8",
+            "login": {
+              "binds": [
+                {
+                  "hostKey": "AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS",
+                  "sessionId": "wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q",
+                  "signature": "AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg",
+                  "forwarding": false
+                }
+              ]
+            }
+          },
+          "requestDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "bodyText": "{\"sign\":{\"entryRef\":\"ssh-key\",\"publicKey\":\"AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_\",\"algorithm\":\"ssh-ed25519\",\"purpose\":\"login\",\"data\":\"AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8\",\"login\":{\"binds\":[{\"hostKey\":\"AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS\",\"sessionId\":\"wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q\",\"signature\":\"AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg\",\"forwarding\":false}]}},\"requestDigest\":\"0000000000000000000000000000000000000000000000000000000000000000\"}"
+      },
+      "rule": "§13.10 recompute",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "digest_mismatch"
+        }
+      }
+    },
+    {
+      "name": "signed by another device (requestDigest binds the keyid)",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals/sign",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:P8DPgE73zljrU98jjnKTUmUTP/wAIp4UrJofHZd593s=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"zfzdQ5WWvLe-4wI5aF7P9A\";keyid=\"ppd_iALQrboSgVbhVDwXPGk6ETpeXP4q2uGd_nb5re5rs5A\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:AZAjwfDDMEzSEV3HsfdQ0Fjjjbnx7HCt+3XjbW6Gt0pYDuueUc0uDgqwS2CpPb74nH8Edu9ZrzUFaa5UjRNAyA==:"
+        },
+        "body": {
+          "sign": {
+            "entryRef": "ssh-key",
+            "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_",
+            "algorithm": "ssh-ed25519",
+            "purpose": "login",
+            "data": "AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8",
+            "login": {
+              "binds": [
+                {
+                  "hostKey": "AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS",
+                  "sessionId": "wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q",
+                  "signature": "AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg",
+                  "forwarding": false
+                }
+              ]
+            }
+          },
+          "requestDigest": "13cb417d6637d89371f19313f4ac373379df761d0a1f979d9eebd15ab6d656ef"
+        },
+        "bodyText": "{\"sign\":{\"entryRef\":\"ssh-key\",\"publicKey\":\"AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_\",\"algorithm\":\"ssh-ed25519\",\"purpose\":\"login\",\"data\":\"AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8\",\"login\":{\"binds\":[{\"hostKey\":\"AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS\",\"sessionId\":\"wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q\",\"signature\":\"AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg\",\"forwarding\":false}]}},\"requestDigest\":\"13cb417d6637d89371f19313f4ac373379df761d0a1f979d9eebd15ab6d656ef\"}"
+      },
+      "rule": "§13.10 recompute with the keyid",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "digest_mismatch"
+        }
+      }
+    },
+    {
+      "name": "an unknown member in sign",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals/sign",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:c+YG5/Bm/fROyOzkDit9tpMfeabVsiaBrhV/3JiMalg=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"wxL86cmfkN06hzVShkwKYA\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:nL90PA8M2Rs7kwZ9Y7O1SGfLv4F3jkAzxJUtvk3XIKApYUY6O8aL5SkTDdcMbItjBuEZNDHo9yw3S46814PTiQ==:"
+        },
+        "body": {
+          "sign": {
+            "entryRef": "ssh-key",
+            "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_",
+            "algorithm": "ssh-ed25519",
+            "purpose": "login",
+            "data": "AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8",
+            "login": {
+              "binds": [
+                {
+                  "hostKey": "AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS",
+                  "sessionId": "wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q",
+                  "signature": "AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg",
+                  "forwarding": false
+                }
+              ]
+            },
+            "host": "example.invalid"
+          },
+          "requestDigest": "13cb417d6637d89371f19313f4ac373379df761d0a1f979d9eebd15ab6d656ef"
+        },
+        "bodyText": "{\"sign\":{\"entryRef\":\"ssh-key\",\"publicKey\":\"AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_\",\"algorithm\":\"ssh-ed25519\",\"purpose\":\"login\",\"data\":\"AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8\",\"login\":{\"binds\":[{\"hostKey\":\"AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS\",\"sessionId\":\"wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q\",\"signature\":\"AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg\",\"forwarding\":false}]},\"host\":\"example.invalid\"},\"requestDigest\":\"13cb417d6637d89371f19313f4ac373379df761d0a1f979d9eebd15ab6d656ef\"}"
+      },
+      "rule": "§6.4 strict reader",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "invalid_request"
+        }
+      }
+    },
+    {
+      "name": "no binds (D5)",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals/sign",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:X8e7pKx7XOoaZ3MnWJcIAZgYdELy+TEaJHmI5UwaK+g=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"Z7cpHDu1O_jbs7nBa2O20w\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:4nBDCi4x0uDGs02tZ+cijT4csGpV+H3+DS2FLLBdEoADFA4jqrbclrLfuCmJuA1/r/zJlSHXDDA6w+B8RvnlfQ==:"
+        },
+        "body": {
+          "sign": {
+            "entryRef": "ssh-key",
+            "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_",
+            "algorithm": "ssh-ed25519",
+            "purpose": "login",
+            "data": "AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8",
+            "login": {
+              "binds": []
+            }
+          },
+          "requestDigest": "13cb417d6637d89371f19313f4ac373379df761d0a1f979d9eebd15ab6d656ef"
+        },
+        "bodyText": "{\"sign\":{\"entryRef\":\"ssh-key\",\"publicKey\":\"AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_\",\"algorithm\":\"ssh-ed25519\",\"purpose\":\"login\",\"data\":\"AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8\",\"login\":{\"binds\":[]}},\"requestDigest\":\"13cb417d6637d89371f19313f4ac373379df761d0a1f979d9eebd15ab6d656ef\"}"
+      },
+      "rule": "§6.4 binds 1..8",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "bad_data"
+        }
+      }
+    },
+    {
+      "name": "the last bind is marked forwarding",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals/sign",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:4hbxgctaOCDuXnvkE3CvakALv2C3xLRwVcHO9kB1sbc=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"kJGeRKB1L2kBLYJVBe4XIQ\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:mYnwoEaxd41S8bFmK54SOX3R841u7xwvbahN8NNTBW43IG11qdowYRyC4XPZ8F35Zl7M8imoOJ4d4POpekyyoQ==:"
+        },
+        "body": {
+          "sign": {
+            "entryRef": "ssh-key",
+            "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_",
+            "algorithm": "ssh-ed25519",
+            "purpose": "login",
+            "data": "AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8",
+            "login": {
+              "binds": [
+                {
+                  "hostKey": "AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS",
+                  "sessionId": "wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q",
+                  "signature": "AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg",
+                  "forwarding": true
+                }
+              ]
+            }
+          },
+          "requestDigest": "090dc33745d567ce272070e19a822d4213128c71be9d0670a1600c3d49497bc7"
+        },
+        "bodyText": "{\"sign\":{\"entryRef\":\"ssh-key\",\"publicKey\":\"AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_\",\"algorithm\":\"ssh-ed25519\",\"purpose\":\"login\",\"data\":\"AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8\",\"login\":{\"binds\":[{\"hostKey\":\"AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS\",\"sessionId\":\"wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q\",\"signature\":\"AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg\",\"forwarding\":true}]}},\"requestDigest\":\"090dc33745d567ce272070e19a822d4213128c71be9d0670a1600c3d49497bc7\"}"
+      },
+      "rule": "§6.4 login checks",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "bad_data"
+        }
+      }
+    },
+    {
+      "name": "an algorithm outside the contract list",
+      "request": {
+        "method": "POST",
+        "url": "https://approve-test.invalid/device/v1/approvals/sign",
+        "headers": {
+          "content-type": "application/json",
+          "content-digest": "sha-256=:FLoWSsswPS2oczjXSdfjfmnFVpR3QNrqJu7oWv/pQi0=:",
+          "signature-input": "pp=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1795510800;nonce=\"kMOTTUhNZYfkj_LkSumEww\";keyid=\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\";alg=\"ecdsa-p256-sha256\";tag=\"papers-please-device-v1\"",
+          "signature": "pp=:6Bn82bTKup/xyxRRL2203mg5XmljStZdSrAzAr+NXrRoKJUgVBQsP21Wjd53HVVsonYvtrBL9lBruP3UBRmIOA==:"
+        },
+        "body": {
+          "sign": {
+            "entryRef": "ssh-key",
+            "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_",
+            "algorithm": "rsa-sha2-256",
+            "purpose": "login",
+            "data": "AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8",
+            "login": {
+              "binds": [
+                {
+                  "hostKey": "AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS",
+                  "sessionId": "wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q",
+                  "signature": "AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg",
+                  "forwarding": false
+                }
+              ]
+            }
+          },
+          "requestDigest": "d826db136bd6fb0f987752964c3c514f0bb1035e661b66239ee4e2e4c958eb28"
+        },
+        "bodyText": "{\"sign\":{\"entryRef\":\"ssh-key\",\"publicKey\":\"AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_\",\"algorithm\":\"rsa-sha2-256\",\"purpose\":\"login\",\"data\":\"AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8\",\"login\":{\"binds\":[{\"hostKey\":\"AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS\",\"sessionId\":\"wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q\",\"signature\":\"AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg\",\"forwarding\":false}]}},\"requestDigest\":\"d826db136bd6fb0f987752964c3c514f0bb1035e661b66239ee4e2e4c958eb28\"}"
+      },
+      "rule": "§6.4 algorithm",
+      "server": {
+        "httpStatus": 200,
+        "body": {
+          "status": "refused",
+          "code": "algorithm_not_allowed"
+        }
+      }
+    }
+  ]
+}

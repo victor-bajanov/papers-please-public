@@ -19,6 +19,10 @@
  * `() => adapter.prime(scope)` over an adapter this port built (R27): the
  * port passes it to the Connect port as is, so the token stays inside the
  * adapter.
+ *
+ * The adapters it builds are the registry's as they are, so the sign route
+ * reaches `fetchSigningKey` (D19) through this same port and the same
+ * readiness step; it adds nothing for signing.
  */
 import type { VaultScope } from "@papers-please/contract";
 import { adapterFor, type AdapterEntry, type ServingAdapter } from "../adapters/registry";

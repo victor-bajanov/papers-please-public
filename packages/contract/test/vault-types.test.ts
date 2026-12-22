@@ -12,6 +12,7 @@ import {
   VERIFY_DEVICE_RELEASE_CODES,
   VERIFY_DEVICE_RELEASE_HTTP,
   VERIFY_DEVICE_RELEASE_REASONS,
+  VERIFY_DEVICE_SIGN_CODES,
   UNAUTHORIZED_REASONS,
   isApproverRef,
   isReleaseRef,
@@ -21,19 +22,28 @@ import {
   type ConsumerApi,
   type ConsumerEntry,
   type GrantVerifierApi,
+  type GrantVerifierSignApi,
   type HelloResult,
   type NoteEntryLabelsArgs,
   type NoteEntryLabelsResult,
+  type NoteSignKeyLabelArgs,
+  type NoteSignKeyLabelResult,
   type ListEntriesArgs,
   type ListEntriesResult,
   type Locator,
   type ReleaseArgs,
   type ReleaseResult,
   type ReleaseRefusalCode,
+  type ReleasedField,
+  type ReleaseSetArgs,
+  type ReleaseSetResult,
+  type SiteReleaseEntry,
+  type VerifySiteReleaseArgs,
   type DeviceReleaseEntry,
   type VerifierProps,
   type VerifyDeviceReleaseArgs,
   type VerifyDeviceReleaseResult,
+  type VerifyDeviceSignResult,
   type VerifyForReleaseArgs,
   type VerifyForReleaseResult,
 } from "../src/index";
@@ -103,6 +113,10 @@ describe("vault release contract types", () => {
       async noteEntryLabels(a) {
         return { ok: a.labels.length > 0 };
       },
+      async verifySiteRelease(a) {
+        if (a.entries.length > 3) return { ok: false, code: "too_many_live_hosts", retryAfterSeconds: 12 };
+        return a.grantId === grantId ? { ok: true, leaseSeconds: 15, expiresAt: "2026-11-23T00:10:00.000Z" } : { ok: false };
+      },
     };
     // Required since P4B-11 (D43): a verifier without the device method no longer type-checks. The vault still
     // treats a missing method at run time (an approvals build from before phase 4b) as unavailable.
@@ -158,11 +172,15 @@ describe("vault release contract types", () => {
     expectTypeOf<ReturnType<ConsumerApi["release"]>>().toEqualTypeOf<Promise<ReleaseResult>>();
     expectTypeOf<ReturnType<GrantVerifierApi["verifyForRelease"]>>().toEqualTypeOf<Promise<VerifyForReleaseResult>>();
     expectTypeOf<VerifyForReleaseResult>().toEqualTypeOf<
-      { ok: true; leaseSeconds: number; expiresAt: string } | { ok: false }
+      | { ok: true; leaseSeconds: number; expiresAt: string }
+      | { ok: false; code?: never; retryAfterSeconds?: never }
+      | { ok: false; code: "too_many_live_hosts"; retryAfterSeconds: number }
     >();
     // The method lists are exactly §5.10's, so a new method must be added here too.
-    expectTypeOf<keyof ConsumerApi>().toEqualTypeOf<"hello" | "listEntries" | "release" | "releaseLease">();
-    expectTypeOf<keyof GrantVerifierApi>().toEqualTypeOf<"verifyForRelease" | "verifyDeviceRelease" | "checkDeviceRequest" | "noteEntryLabels">();
+    expectTypeOf<keyof ConsumerApi>().toEqualTypeOf<"hello" | "listEntries" | "release" | "releaseLease" | "releaseSet">();
+    expectTypeOf<keyof GrantVerifierApi>().toEqualTypeOf<
+      "verifyForRelease" | "verifyDeviceRelease" | "checkDeviceRequest" | "noteEntryLabels" | "verifySiteRelease"
+    >();
     expectTypeOf<VerifyForReleaseArgs["target"]>().toEqualTypeOf<{ kind: string; value: string }>();
     // P3-14: the user the SCOPES entry was provisioned for; required, never absent.
     expectTypeOf<VerifyForReleaseArgs["approverRef"]>().toEqualTypeOf<string>();
@@ -178,7 +196,7 @@ describe("vault release contract types", () => {
     const bad4: ReleaseResult = { ok: true, fields: [{ name: "n", value: "v", kind: "secret" }], locators, leaseSeconds: 1 };
     // @ts-expect-error a refusal has a code
     const bad5: ReleaseResult = { ok: false };
-    // @ts-expect-error a verifier refusal carries nothing but ok: false (G6)
+    // @ts-expect-error a verifier refusal carries nothing but ok: false (G6), except the live-hosts cap (RS26)
     const bad6: VerifyForReleaseResult = { ok: false, code: "no_grant" };
     const { approverRef: _pin, ...unpinned } = verify;
     // @ts-expect-error a verify always names the pinned approver (P3-14)
@@ -186,8 +204,12 @@ describe("vault release contract types", () => {
     void [bad1, bad2, bad3, bad4, bad5, bad6, bad7];
   });
 
-  it("GrantVerifierApi has verifyForRelease, verifyDeviceRelease, checkDeviceRequest and noteEntryLabels", () => {
-    expectTypeOf<keyof GrantVerifierApi>().toEqualTypeOf<"verifyForRelease" | "verifyDeviceRelease" | "checkDeviceRequest" | "noteEntryLabels">();
+  it("GrantVerifierApi has verifyForRelease, verifyDeviceRelease, checkDeviceRequest, noteEntryLabels and verifySiteRelease", () => {
+    expectTypeOf<keyof GrantVerifierApi>().toEqualTypeOf<
+      "verifyForRelease" | "verifyDeviceRelease" | "checkDeviceRequest" | "noteEntryLabels" | "verifySiteRelease"
+    >();
+    // Required like the others (D43); an approvals build without it throws at run time, and the vault answers unavailable.
+    expectTypeOf<GrantVerifierApi["verifySiteRelease"]>().toEqualTypeOf<(a: VerifySiteReleaseArgs) => Promise<VerifyForReleaseResult>>();
     // Required since P4B-11 (D43); an approvals build from before phase 4b lacks it at run time, and the vault answers unavailable.
     expectTypeOf<GrantVerifierApi["verifyDeviceRelease"]>().toEqualTypeOf<(a: VerifyDeviceReleaseArgs) => Promise<VerifyDeviceReleaseResult>>();
     expectTypeOf<keyof VerifyDeviceReleaseArgs>().toEqualTypeOf<
@@ -327,8 +349,76 @@ describe("vault release contract types", () => {
     // @ts-expect-error a refusal is a code or an HTTP status, not both
     const bad3: VerifyDeviceReleaseResult = { ok: false };
     void [bad1, bad2, bad3];
-    // VAULT_CONTRACT stays 2 (D6)
-    expect(VAULT_CONTRACT).toBe(2);
+    // VAULT_CONTRACT went to 3 with GrantVerifierSignApi (plan SB21); verifyDeviceRelease is unchanged
+    expect(VAULT_CONTRACT).toBe(3);
+  });
+
+  it("noteSignKeyLabel takes the signed approval and one cleaned title and answers ok only", () => {
+    // Required in the type like noteEntryLabels (D43); an approvals build without it throws at run time, and the vault ignores that.
+    expectTypeOf<GrantVerifierSignApi["noteSignKeyLabel"]>().toEqualTypeOf<(a: NoteSignKeyLabelArgs) => Promise<NoteSignKeyLabelResult>>();
+    expectTypeOf<NoteSignKeyLabelArgs>().toEqualTypeOf<{ tenant: string; deviceId: string; approvalId: string; label: string }>();
+    expectTypeOf<NoteSignKeyLabelResult>().toEqualTypeOf<{ ok: true } | { ok: false }>();
+    // identity comes from props, never an argument; ref and fingerprint come from the stored approval, never from the vault
+    expectTypeOf<Extract<keyof NoteSignKeyLabelArgs, keyof VerifierProps>>().toEqualTypeOf<never>();
+    const args: NoteSignKeyLabelArgs = {
+      tenant: "acme",
+      deviceId: "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+      approvalId: "s4sjL-9Cycp7mqG-tLJbtQ",
+      label: "SSH Proxymoxy root key pair",
+    };
+    // @ts-expect-error the vault names no ref: it is read from the approval
+    const bad1: NoteSignKeyLabelArgs = { ...args, ref: "ssh-key" };
+    // @ts-expect-error the vault names no fingerprint: it is read from the approval
+    const bad2: NoteSignKeyLabelArgs = { ...args, fingerprint: "SHA256:x" };
+    // @ts-expect-error a refusal carries no code
+    const bad3: NoteSignKeyLabelResult = { ok: false, code: "no_grant" };
+    void [bad1, bad2, bad3];
+    const withoutNote = {
+      async verifyDeviceSign() {
+        return { ok: false, code: "no_grant" } as const;
+      },
+    };
+    // @ts-expect-error noteSignKeyLabel is required
+    const older: GrantVerifierSignApi = withoutNote;
+    void older;
+    // an additive member: the vault contract is unchanged
+    expect(VAULT_CONTRACT).toBe(3);
+  });
+
+  it("GrantVerifierSignApi has verifyDeviceSign, with verifyDeviceRelease's arguments; GrantVerifierApi is unchanged (SB21)", () => {
+    expectTypeOf<keyof GrantVerifierSignApi>().toEqualTypeOf<"verifyDeviceSign" | "noteSignKeyLabel">();
+    expectTypeOf<GrantVerifierSignApi["verifyDeviceSign"]>().toEqualTypeOf<(a: VerifyDeviceReleaseArgs) => Promise<VerifyDeviceSignResult>>();
+    // a separate interface: GrantVerifierApi keeps exactly its five methods, so an approvals build implementing it still compiles
+    expectTypeOf<Extract<keyof GrantVerifierApi, "verifyDeviceSign">>().toEqualTypeOf<never>();
+    expectTypeOf<Extract<VerifyDeviceSignResult, { ok: true }>>().toEqualTypeOf<{
+      ok: true;
+      tenant: string;
+      deviceId: string;
+      approvalId: string;
+      requestDigest: string;
+      approverRef: string;
+      entryRef: string;
+      entryVersion?: string;
+      publicKey: string;
+      algorithm: "ssh-ed25519" | "ssh-mldsa44-ed25519";
+      purpose: "login" | "sshsig";
+    }>();
+    type Codes = "no_grant" | "not_found" | "policy" | "unavailable" | "algorithm_not_allowed" | "bad_data";
+    type Refusal = Extract<VerifyDeviceSignResult, { ok: false }>;
+    expectTypeOf<Extract<Refusal, { code: string }>>().toEqualTypeOf<{ ok: false; code: Codes }>();
+    expectTypeOf<Extract<Refusal, { http: number }>>().toEqualTypeOf<Extract<Extract<VerifyDeviceReleaseResult, { ok: false }>, { http: number }>>();
+    expectTypeOf<(typeof VERIFY_DEVICE_SIGN_CODES)[number]>().toEqualTypeOf<Codes>();
+    expect([...VERIFY_DEVICE_SIGN_CODES]).toEqual(["no_grant", "not_found", "policy", "unavailable", "algorithm_not_allowed", "bad_data"]);
+    expect(Object.isFrozen(VERIFY_DEVICE_SIGN_CODES)).toBe(true);
+    // @ts-expect-error key_mismatch is the vault's own answer (the key is read there), never the verifier's
+    const bad1: VerifyDeviceSignResult = { ok: false, code: "key_mismatch" };
+    // @ts-expect-error entry_inactive belongs to the release path
+    const bad2: VerifyDeviceSignResult = { ok: false, code: "entry_inactive" };
+    void [bad1, bad2];
+    // the vault's binding is typed as both: one entrypoint serves release and sign
+    const both = {} as GrantVerifierApi & GrantVerifierSignApi;
+    expectTypeOf(both.verifyDeviceSign).toEqualTypeOf<GrantVerifierSignApi["verifyDeviceSign"]>();
+    expectTypeOf(both.verifyDeviceRelease).toEqualTypeOf<GrantVerifierApi["verifyDeviceRelease"]>();
   });
 
   it("release target kind is exactly 'host'", () => {
@@ -339,15 +429,92 @@ describe("vault release contract types", () => {
     void [target, bad];
   });
 
-  it("ReleaseResult refusal codes are exactly the §5.10 set and equal RELEASE_REFUSAL_CODES", () => {
-    type Expected = "no_grant" | "not_found" | "locator_mismatch" | "entry_inactive" | "too_short" | "unavailable";
+  it("RELEASE_REFUSAL_CODES is exactly the six existing codes plus too_many_live_hosts", () => {
+    type Expected = "no_grant" | "not_found" | "locator_mismatch" | "entry_inactive" | "too_short" | "unavailable" | "too_many_live_hosts";
     expectTypeOf<ReleaseRefusalCode>().toEqualTypeOf<Expected>();
     expectTypeOf<Extract<ReleaseResult, { ok: false }>["code"]>().toEqualTypeOf<Expected>();
+    expectTypeOf<Extract<ReleaseSetResult, { ok: false }>>().toEqualTypeOf<Extract<ReleaseResult, { ok: false }>>();
     expectTypeOf<(typeof RELEASE_REFUSAL_CODES)[number]>().toEqualTypeOf<Expected>();
-    expect([...RELEASE_REFUSAL_CODES].sort()).toEqual(
-      ["entry_inactive", "locator_mismatch", "no_grant", "not_found", "too_short", "unavailable"],
+    // Appended, so the existing six keep their positions.
+    expect([...RELEASE_REFUSAL_CODES]).toEqual(
+      ["no_grant", "not_found", "locator_mismatch", "entry_inactive", "too_short", "unavailable", "too_many_live_hosts"],
     );
     expect(Object.isFrozen(RELEASE_REFUSAL_CODES)).toBe(true);
+    const capped: ReleaseResult = { ok: false, code: "too_many_live_hosts", retryAfterSeconds: 30 };
+    const plain: ReleaseResult = { ok: false, code: "unavailable" };
+    const setCapped: ReleaseSetResult = { ok: false, code: "too_many_live_hosts", retryAfterSeconds: 30 };
+    expect([capped.ok, plain.ok, setCapped.ok]).toEqual([false, false, false]);
+    // The cap refusal always names when to retry; every other code keeps it optional.
+    expectTypeOf<Extract<ReleaseResult, { code: "too_many_live_hosts" }>>().toEqualTypeOf<{ ok: false; code: "too_many_live_hosts"; retryAfterSeconds: number }>();
+    // @ts-expect-error the cap refusal names when to retry (RS26)
+    const bad1: ReleaseResult = { ok: false, code: "too_many_live_hosts" };
+    // @ts-expect-error the same on a set release
+    const bad2: ReleaseSetResult = { ok: false, code: "too_many_live_hosts" };
+    void [bad1, bad2];
+  });
+
+  it("the live-hosts cap is the verifier's one coded refusal, and always carries retryAfterSeconds (RS26)", () => {
+    const capped: VerifyForReleaseResult = { ok: false, code: "too_many_live_hosts", retryAfterSeconds: 1 };
+    const bare: VerifyForReleaseResult = { ok: false };
+    expect([capped.ok, bare.ok]).toEqual([false, false]);
+    // @ts-expect-error the cap refusal names when to retry
+    const bad1: VerifyForReleaseResult = { ok: false, code: "too_many_live_hosts" };
+    // @ts-expect-error no other code is given by the verifier (G6)
+    const bad2: VerifyForReleaseResult = { ok: false, code: "not_found", retryAfterSeconds: 1 };
+    void [bad1, bad2];
+  });
+
+  it("ConsumerApi.releaseSet is optional", () => {
+    const withoutSet: ConsumerApi = {} as Pick<ConsumerApi, "hello" | "listEntries" | "release">;
+    void withoutSet;
+    expectTypeOf<ConsumerApi["releaseSet"]>().toEqualTypeOf<((a: ReleaseSetArgs) => Promise<ReleaseSetResult>) | undefined>();
+  });
+
+  it("ReleaseSetArgs, ReleaseSetResult and VerifySiteReleaseArgs are the RS25 shapes", () => {
+    expectTypeOf<ReleaseSetArgs>().toEqualTypeOf<{
+      caller: ReleaseArgs["caller"];
+      grantId: string;
+      capability: string;
+      target: { kind: "site"; value: string };
+      entries: SiteReleaseEntry[];
+    }>();
+    expectTypeOf<Extract<ReleaseSetResult, { ok: true }>>().toEqualTypeOf<{
+      ok: true;
+      entries: { host: string; ref: string; fields: ReleasedField[]; locators: Locator[] }[];
+      leaseSeconds: number;
+      notAfter?: number;
+    }>();
+    expectTypeOf<VerifySiteReleaseArgs>().toEqualTypeOf<{
+      tenant: string;
+      deployment: string;
+      principal: string;
+      sessionRef: string;
+      grantId: string;
+      capability: string;
+      target: { kind: "site"; value: string };
+      entries: SiteReleaseEntry[];
+      approverRef: string;
+    }>();
+    // V7: identity comes only from ctx.props, never from an argument.
+    expectTypeOf<ConsumerArgOverlap<"releaseSet">>().toEqualTypeOf<never>();
+    const args: ReleaseSetArgs = {
+      caller,
+      grantId,
+      capability: "browser:login",
+      target: { kind: "site", value: "example.com" },
+      entries: [
+        { host: "example.com", ref: "a" },
+        { host: "login.example.com", ref: "b", version: "2" },
+      ],
+    };
+    void args;
+    // @ts-expect-error a set's target kind is site only
+    const bad1: ReleaseSetArgs = { ...args, target: { kind: "host", value: "example.com" } };
+    // @ts-expect-error a set names no single ref
+    const bad2: ReleaseSetArgs = { ...args, ref: "a" };
+    // @ts-expect-error a set verify carries the entries, not a single ref
+    const bad3: VerifySiteReleaseArgs = { tenant: "t", deployment: "d", principal: "p", sessionRef, grantId, capability: "c", target: { kind: "site", value: "example.com" }, ref: "a", approverRef: "0".repeat(32) };
+    void [bad1, bad2, bad3];
   });
 
   it("no ConsumerApi argument has a tenant, deployment or provider key", () => {
@@ -375,10 +542,10 @@ describe("vault release contract types", () => {
     >();
   });
 
-  it("VAULT_CONTRACT is 2 (verify carries approverRef, P3-14 / Mythos SP L1) and RELEASE_FEATURE is 'release'", () => {
-    expect(VAULT_CONTRACT).toBe(2);
+  it("VAULT_CONTRACT is 3 (GrantVerifierSignApi, plan SB21; 2 was verify carrying approverRef, P3-14) and RELEASE_FEATURE is 'release'", () => {
+    expect(VAULT_CONTRACT).toBe(3);
     expect(RELEASE_FEATURE).toBe("release");
-    expectTypeOf<typeof VAULT_CONTRACT>().toEqualTypeOf<2>();
+    expectTypeOf<typeof VAULT_CONTRACT>().toEqualTypeOf<3>();
     expectTypeOf<typeof RELEASE_FEATURE>().toEqualTypeOf<"release">();
   });
 
