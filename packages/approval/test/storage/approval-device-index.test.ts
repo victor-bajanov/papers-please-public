@@ -52,7 +52,7 @@ describe("the approval.deviceId index (S2-e, Q3)", () => {
       const before = indexes(sql);
       ensureApprovalDeviceIndex(sql);
       expect(indexes(sql)).toEqual(before);
-      expect(USER_SCHEMA).toHaveLength(6);
+      expect(USER_SCHEMA).toHaveLength(13);
       expect(schemaVersion(sql)).toBe(USER_SCHEMA.length);
     });
   });
@@ -73,7 +73,7 @@ describe("the approval.deviceId index (S2-e, Q3)", () => {
       const sql = s.storage.sql;
       expect(migrate(sql, USER_SCHEMA.slice(0, 2))).toBe(2);
       expect(() => ensureApprovalDeviceIndex(sql)).not.toThrow();
-      expect(schemaVersion(sql)).toBe(6);
+      expect(schemaVersion(sql)).toBe(USER_SCHEMA.length);
       expect(indexes(sql)).toContain("approval_by_device");
     });
   });
@@ -84,7 +84,7 @@ describe("the approval.deviceId index (S2-e, Q3)", () => {
       for (const ddl of PHASE1_USER_DDL) sql.exec(ddl);
       const ids = s.storage.transactionSync(() => pendingDeviceApprovalIds(sql, "d1", "x"));
       expect(ids).toEqual([]);
-      expect(schemaVersion(sql)).toBe(6);
+      expect(schemaVersion(sql)).toBe(USER_SCHEMA.length);
       expect(indexes(sql)).toContain("approval_by_device");
     });
   });

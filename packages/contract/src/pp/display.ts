@@ -12,7 +12,7 @@
 import { displayDigestHex } from "../display.js";
 import { LIMITS } from "../limits.js";
 import type { Display } from "../provider.js";
-import { ASSURANCES, isDeviceName, isValidatedBinding, ownVersion, type Binding } from "./binding.js";
+import { ASSURANCES, isDeviceName, isUnmasked, isValidatedBinding, ownVersion, type Binding } from "./binding.js";
 import { compareUtf8, invalid, utf8 } from "./bytes.js";
 import { q } from "./quote.js";
 
@@ -28,6 +28,12 @@ export const DISPLAY_REFUSAL_CODES = Object.freeze([
   "internal",
 ] as const);
 export type DisplayRefusalCode = (typeof DISPLAY_REFUSAL_CODES)[number];
+
+/**
+ * Revision 2 (PROTOCOL.md §8.2, plan NM3): appended to an unmasked request's
+ * headline, so `displayDigest` covers the flag. No fact and no action change.
+ */
+export const UNMASKED_HEADLINE_SUFFIX = ", output not masked";
 
 export type DeviceDisplayResult =
   | { ok: true; display: Display; action: string; displayDigest: string }
@@ -116,7 +122,8 @@ export async function buildDeviceDisplay(binding: Binding, device: DeviceLabel):
   if (action.length > MAX_ACTION) action = head + (n === 1 ? "1 secret" : `${n} secrets`);
   if (action.length > MAX_ACTION) return { ok: false, code: "internal" };
 
-  const headline = `Run a command with ${n} vault ${n === 1 ? "secret" : "secrets"} on ${name}, ${assurance} key`;
+  const headline =
+    `Run a command with ${n} vault ${n === 1 ? "secret" : "secrets"} on ${name}, ${assurance} key` + (isUnmasked(b) ? UNMASKED_HEADLINE_SUFFIX : "");
   if (headline.length > MAX_HEADLINE) return { ok: false, code: "headline_too_long" };
 
   const requestLine = b.argv.map(q).join(" ");

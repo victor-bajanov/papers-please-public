@@ -10,7 +10,14 @@
  *   /admin/grants  every live grant in the tenant (never a display)
  *   /admin/policy  the current policy and its history; replace
  *   /admin/audit   the tenant audit chain, paged, without the display
- *                  snapshot or the request's free text (Q16, I12)
+ *                  snapshot or the request's free text (Q16, I12); a
+ *                  `review.completed` row links to /admin/review while the
+ *                  policy lets admins read flagged reviews
+ *   /admin/review  card ADM (SR-D22, SR-D48): the confirm page of a
+ *                  flagged review's read; no review text. Its button runs
+ *                  the `review-read` action, and admin.js writes the JSON
+ *                  answer (intent, description, reasons) as text under
+ *                  page-script labels.
  *
  * Every action goes through admin.js (begin → passkey → finish). Every value
  * is escaped (G7). Nothing here renders an approval's display.
@@ -35,9 +42,9 @@ const NAV =
  * Every admin tab is `wide`, so the nav and heading sit in the same place on each: a table gets the full
  * width, and everything else keeps the reading column at the left of it.
  */
-function page(title: string, csrf: string, view: string, body: string): Response {
+function page(title: string, csrf: string, view: string, body: string, status = 200): Response {
   return htmlResponse(
-    200,
+    status,
     renderLayout({
       title,
       script: "admin",
@@ -210,7 +217,8 @@ export function adminPolicyResponse(p: { csrf: string; policy: TenantPolicy | nu
 /**
  * The fields the admin view shows of a row (Q16): an allow-list, in a fixed
  * order with fixed labels, so a new stored column is never shown by accident.
- * The display snapshot and the reason are never among them. `id` values are
+ * The display snapshot and the reason are never among them; only the derived
+ * `unmasked` flag is, as a fixed marker. `id` values are
  * identifiers (monospace, broken anywhere); the others are short plain text.
  */
 function auditDetails(r: AuditRow): [label: string, value: string, id: boolean][] {
@@ -237,6 +245,8 @@ function auditDetails(r: AuditRow): [label: string, value: string, id: boolean][
     ["Tier", r.tier === null ? null : String(r.tier), false],
     ["Policy", r.policyVersion === null ? null : String(r.policyVersion), false],
     ["State", r.state, false],
+    // the one fact the admin read derives from the snapshot (SEC L1): a fixed, server-authored marker
+    ["Output", r.unmasked === true ? "unmasked" : null, false],
   ];
   return fields.filter((f): f is [string, string, boolean] => typeof f[1] === "string" && f[1] !== "");
 }
@@ -252,12 +262,19 @@ type AuditCells = { r: AuditRow; user: string; details: ReturnType<typeof auditD
 type AuditColumns = { user: boolean; details: boolean; source: boolean };
 
 /** Seq, Time, Event and Chain always; User, Details and Source (who wrote the row: `tenant` or `user:<id>`) by `show`. */
-function auditRow({ r, user, details }: AuditCells, show: AuditColumns): string {
+/** The read link of a `review.completed` row with a user and a ref, unless its review was out of scope (nothing to read). */
+function reviewLink(r: AuditRow): string {
+  if (r.event !== "review.completed" || r.userId === null || r.approvalRef === null || r.state === "out-of-scope") return "";
+  if (!/^[0-9a-f]{12}$/.test(r.approvalRef)) return "";
+  return ` <a href="${escapeHtml(`/admin/review?user=${encodeURIComponent(r.userId)}&ref=${r.approvalRef}`)}">Read review</a>`;
+}
+
+function auditRow({ r, user, details }: AuditCells, show: AuditColumns, links: boolean): string {
   return (
     "<tr>" +
     `<td class="nowrap">${escapeHtml(String(r.seq))}</td>` +
     `<td class="nowrap">${escapeHtml(formatMinute(r.ts))}</td>` +
-    `<td class="nowrap">${escapeHtml(r.event)}</td>` +
+    `<td class="nowrap">${escapeHtml(r.event)}${links ? reviewLink(r) : ""}</td>` +
     (show.user ? (user === "" ? "<td></td>" : `<td><div class="cell">${idSpan(user)}</div></td>`) : "") +
     (show.details
       ? details.length === 0
@@ -270,7 +287,7 @@ function auditRow({ r, user, details }: AuditCells, show: AuditColumns): string 
   );
 }
 
-export function adminAuditResponse(p: { csrf: string; rows: AuditRow[]; next: number | null; emails: ReadonlyMap<string, string> }): Response {
+export function adminAuditResponse(p: { csrf: string; rows: AuditRow[]; next: number | null; emails: ReadonlyMap<string, string>; reviewLinks?: boolean }): Response {
   const rows = p.rows.map((r): AuditCells => ({ r, user: auditUser(r, p.emails), details: auditDetails(r) }));
   const show: AuditColumns = { user: rows.some((c) => c.user !== ""), details: rows.some((c) => c.details.length > 0), source: rows.some((c) => c.r.source !== "") };
   const head = ["Seq", "Time", "Event", ...(show.user ? ["User"] : []), ...(show.details ? ["Details"] : []), ...(show.source ? ["Source"] : []), "Chain"];
@@ -281,8 +298,29 @@ export function adminAuditResponse(p: { csrf: string; rows: AuditRow[]; next: nu
     scrollTable(
       "Audit events",
       `<table class="audit"><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>` +
-        rows.map((c) => auditRow(c, show)).join("") +
+        rows.map((c) => auditRow(c, show, p.reviewLinks === true)).join("") +
         "</tbody></table>",
     ) + (p.next === null ? "" : `<p><a href="/admin/audit?after=${escapeHtml(String(p.next))}">Next page</a></p>`),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Review reading (card ADM, SR-D22, SR-D48)
+
+/**
+ * The confirm page for reading a flagged review. It holds no review text:
+ * its button runs the `review-read` admin action (begin → passkey → finish)
+ * and admin.js writes the answer into `#review-text` with `textContent`.
+ */
+export function adminReviewConfirmResponse(p: { csrf: string; email: string; userId: string; approvalRef: string }): Response {
+  return page(
+    "Admin: review",
+    p.csrf,
+    "review",
+    `<p>User ${idSpan(p.email)}, approval ${idSpan(p.approvalRef)}</p>` +
+      "<p>Reading this review shows the agent's stated intent and the reviewer's findings, never the files. " +
+      "Each read needs your passkey and is recorded in the audit chain, and each read tries to send the user a notice.</p>" +
+      `<div class="actions">${actionButton("review-read", { userId: p.userId, approvalRef: p.approvalRef }, "Read the review with your passkey")}</div>` +
+      '<div id="review-text" class="review-text"></div>',
   );
 }

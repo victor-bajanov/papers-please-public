@@ -23,6 +23,19 @@
  *   the fixed names below. Bodies come from a button's `data-body` JSON or
  *   from a form's fields (a `data-json` field is parsed as JSON).
  *
+ * The New form's site release set editor (#72, SR10) is shown only while
+ * the target kind is exactly `site` (the single release fields hidden then);
+ * its 16 rows are server-rendered, and the script only shows, hides and
+ * clears them ("Add host", "Remove") and posts each of the four repeated
+ * fields as an array in row order; fields it hides (the set rows, or the
+ * single release while the set is shown) are not posted. It creates no
+ * element.
+ *
+ * `review-read` (card ADM, SR-D48) is one of those actions: its finish
+ * answers a flagged review's intent, description and reasons (or that the
+ * text was purged), which the script writes into `#review-text` as text
+ * under its own fixed labels, and the page is not reloaded.
+ *
  * Every value the server sends back is written with `textContent`.
  *
  * Composed with the shared picker fragment (`STANDING_FORM_JS`, first), so
@@ -40,7 +53,7 @@ export const ADMIN_JS = STANDING_FORM_JS + `"use strict";
   var statusEl = document.getElementById("status");
   var resultEl = document.getElementById("result");
 
-  var ACTIONS = ["user-create", "user-role", "link-add", "link-remove", "ticket-enrol", "ticket-recover", "policy-replace", "deprovision", "grant-revoke", "standing-revoke-all"];
+  var ACTIONS = ["user-create", "user-role", "link-add", "link-remove", "ticket-enrol", "ticket-recover", "policy-replace", "deprovision", "grant-revoke", "standing-revoke-all", "review-read"];
 
   var MESSAGES = {
     not_found: "That no longer exists.",
@@ -65,6 +78,7 @@ export const ADMIN_JS = STANDING_FORM_JS + `"use strict";
     too_many: "You already have the most standing approvals allowed. Revoke one first.",
     unavailable: "That cannot be done just now. Try again later.",
     no_passkey_standing: "You need a usable passkey to create a standing approval.",
+    not_flagged: "This review was not flagged, so its text cannot be read.",
     // S16: the same fixed words as the page's prompt
     no_subscription: ${JSON.stringify(NO_SUBSCRIPTION_LINE)},
   };
@@ -78,6 +92,20 @@ export const ADMIN_JS = STANDING_FORM_JS + `"use strict";
     gap: "does not exist in that time zone (the clocks go forward)",
     repeated: "happens twice in that time zone (the clocks go back)",
     zone: "unknown time zone",
+    order: "not in sorted order",
+  };
+
+  // #72 SR10: the set editor's repeated fields have one label per row; a problem names the field by these fixed words
+  var SET_NAMES = ["standingSetHost", "standingSetRef", "standingSetRefMode", "standingSetVersion"];
+  var SINGLE_RELEASE_NAMES = ["standingReleaseRef", "standingReleaseRefMode", "standingReleaseVersion"];
+  var FIELD_LABELS = {
+    standingSetHost: "Set hosts",
+    standingSetRef: "Set vault entries",
+    standingSetRefMode: "Set match modes",
+    standingSetVersion: "Set versions",
+    standingTargetValueMode: "Target match mode",
+    // #77: the device fieldset's no-masking box (its label wraps the input, so it has no label[for])
+    standingNoMasking: "Output not masked",
   };
 
   function say(text, isError) {
@@ -149,7 +177,48 @@ export const ADMIN_JS = STANDING_FORM_JS + `"use strict";
     return out;
   }
 
+  // card ADM: one labelled line of the review answer; every value goes in as text
+  function reviewLine(box, label, value) {
+    var p = document.createElement("p");
+    var l = document.createElement("strong");
+    l.textContent = label + ": ";
+    p.appendChild(l);
+    var v = document.createElement("span");
+    v.textContent = value;
+    p.appendChild(v);
+    box.appendChild(p);
+  }
+
+  function showReview(body) {
+    var box = document.getElementById("review-text");
+    if (!box) return;
+    box.textContent = "";
+    if (body && body.purged === true) {
+      reviewLine(box, "Review", "The review text has been deleted (30-day retention).");
+      return;
+    }
+    var r = body && body.review;
+    if (!r || typeof r !== "object") return;
+    reviewLine(box, "Result", String(r.result));
+    reviewLine(box, "Dangerous", r.dangerous === true ? "yes" : "no");
+    reviewLine(box, "Agent's stated intent (written by the agent, not checked)", typeof r.intent === "string" ? r.intent : "None given");
+    reviewLine(box, "Reviewer's description (model output)", typeof r.description === "string" ? r.description : "None");
+    var reasons = Array.isArray(r.reasons) ? r.reasons : [];
+    if (reasons.length === 0) reviewLine(box, "Reviewer's reasons (model output)", "None");
+    for (var i = 0; i < reasons.length; i++) {
+      reviewLine(box, "Reviewer's reason (model output, " + String(reasons[i] && reasons[i].code) + ")", String(reasons[i] && reasons[i].text));
+    }
+    var note = document.createElement("p");
+    note.textContent =
+      "This read is recorded in the audit chain. " +
+      (body.notified === true
+        ? "A notice was sent to the user's devices."
+        : "No notice reached the user's devices; the read is in their history and the audit chain.");
+    box.appendChild(note);
+  }
+
   function showResult(action, body) {
+    if (action === "review-read") return showReview(body);
     if (!resultEl) return;
     resultEl.textContent = "";
     if (body && typeof body.url === "string") {
@@ -178,7 +247,7 @@ export const ADMIN_JS = STANDING_FORM_JS + `"use strict";
           if (!f.ok) return fail(f.body, f.status);
           say("Done.");
           showResult(action, f.body);
-          if (typeof f.body.url !== "string") setTimeout(function () { location.reload(); }, 800);
+          if (typeof f.body.url !== "string" && action !== "review-read") setTimeout(function () { location.reload(); }, 800);
         });
       }, function () {
         say("The passkey prompt was cancelled or not allowed.", true);
@@ -229,10 +298,51 @@ export const ADMIN_JS = STANDING_FORM_JS + `"use strict";
 
       var collect = function () {
         var body = {};
+        // fields the script hides are not posted (the server reads absent as blank), so a problem never names one the owner cannot see
+        var setBox = form.querySelector("[data-set-editor]");
+        var singleBox = form.querySelector("[data-single-release]");
+        var setHidden = !!setBox && setBox.hidden;
+        var singleHidden = !!singleBox && singleBox.hidden;
+        var hiddenSetFields = [];
+        // plan P10: the signing purpose the owner did not choose is not posted either (its block is hidden)
+        var purposeBoxes = form.querySelectorAll("[data-sign-purpose]");
+        for (var pb = 0; pb < purposeBoxes.length; pb++) {
+          if (!purposeBoxes[pb].hidden) continue;
+          var inBox = purposeBoxes[pb].querySelectorAll("[name]");
+          for (var pf = 0; pf < inBox.length; pf++) hiddenSetFields.push(inBox[pf]);
+        }
+        // CR finding 1: once a kind is chosen, the other kinds' fieldsets (hidden) post nothing (e.g. a ticked "Output
+        // not masked" box after switching to provider or sign), so the server never refuses a control the owner cannot
+        // see. With no kind chosen the server refuses the missing kind first, and everything posts as before.
+        var hiddenKindFields = [];
+        var chosenKind = false;
+        var kindChoices = form.querySelectorAll('input[name="standingCallerKind"]');
+        for (var kc = 0; kc < kindChoices.length; kc++) if (kindChoices[kc].checked) chosenKind = true;
+        var kindSets = chosenKind ? form.querySelectorAll("fieldset[data-kind]") : [];
+        for (var ks = 0; ks < kindSets.length; ks++) {
+          if (!kindSets[ks].hidden) continue;
+          var inKind = kindSets[ks].querySelectorAll("[name]");
+          for (var kf = 0; kf < inKind.length; kf++) hiddenKindFields.push(inKind[kf]);
+        }
+        var setRowsNow = form.querySelectorAll("[data-set-row]");
+        for (var h = 0; h < setRowsNow.length; h++) {
+          if (!setRowsNow[h].hidden) continue;
+          var inRow = setRowsNow[h].querySelectorAll("[name]");
+          for (var hf = 0; hf < inRow.length; hf++) hiddenSetFields.push(inRow[hf]);
+        }
         for (var i = 0; i < form.elements.length; i++) {
           var f = form.elements[i];
           if (!f.name || f.disabled) continue;
-          if (f.type === "radio") {
+          if (hiddenKindFields.indexOf(f) >= 0) continue;
+          if (setHidden && SET_NAMES.indexOf(f.name) >= 0) continue;
+          if (singleHidden && SINGLE_RELEASE_NAMES.indexOf(f.name) >= 0) continue;
+          if (SET_NAMES.indexOf(f.name) < 0 && hiddenSetFields.indexOf(f) >= 0) continue;
+          if (SET_NAMES.indexOf(f.name) >= 0) {
+            // one item per rendered row, in row order; a row the page hides posts blank (its mode exact), so a value
+            // put there by a browser or an extension is never bound without being shown
+            if (!body[f.name]) body[f.name] = [];
+            body[f.name].push(hiddenSetFields.indexOf(f) >= 0 ? (f.name === "standingSetRefMode" ? "exact" : "") : f.value);
+          } else if (f.type === "radio") {
             if (f.checked) body[f.name] = f.value;
           } else if (f.type === "checkbox") {
             if (f.name === "standingWindowDays") {
@@ -252,7 +362,7 @@ export const ADMIN_JS = STANDING_FORM_JS + `"use strict";
         var parts = [];
         Object.keys(fields || {}).forEach(function (name) {
           var label = document.querySelector('label[for="' + name + '"]');
-          var what = label ? label.textContent : name;
+          var what = FIELD_LABELS[name] || (label ? label.textContent : name);
           parts.push(what + ": " + (FIELD_PROBLEMS[fields[name]] || "not valid"));
         });
         return parts.join("; ");
@@ -315,9 +425,71 @@ export const ADMIN_JS = STANDING_FORM_JS + `"use strict";
         for (var k = 0; k < kindRadios.length; k++) if (kindRadios[k].checked) kind = kindRadios[k].value;
         var sets = form.querySelectorAll("fieldset[data-kind]");
         for (var s = 0; s < sets.length; s++) sets[s].hidden = sets[s].getAttribute("data-kind") !== kind;
+        // plan P10 (D16): a signing row has its own rate box (sign.usesPerHour); the standing one is not its
+        var standingRate = form.querySelector('[data-rate="standing"]');
+        if (standingRate) standingRate.hidden = kind === "sign";
       };
       for (var r = 0; r < kindRadios.length; r++) kindRadios[r].addEventListener("change", showKind);
       showKind();
+
+      // plan P10: the signing purpose radios show only the chosen purpose's block (both stay visible without JS)
+      var purposeRadios = form.querySelectorAll('input[name="standingSignPurpose"]');
+      var showPurpose = function () {
+        var purpose = "";
+        for (var q = 0; q < purposeRadios.length; q++) if (purposeRadios[q].checked) purpose = purposeRadios[q].value;
+        var boxes = form.querySelectorAll("[data-sign-purpose]");
+        for (var x = 0; x < boxes.length; x++) boxes[x].hidden = boxes[x].getAttribute("data-sign-purpose") !== purpose;
+      };
+      for (var pr = 0; pr < purposeRadios.length; pr++) purposeRadios[pr].addEventListener("change", showPurpose);
+      showPurpose();
+
+      // #72 SR10: the site release set editor, only for target kind "site" (the single release fields hidden then).
+      // Every row is server-rendered: Add host unhides the next hidden row, Remove clears and hides its row; no
+      // element is created and nothing is written as HTML. Without this script every row shows.
+      var setEditor = form.querySelector("[data-set-editor]");
+      var single = form.querySelector("[data-single-release]");
+      var targetKind = form.querySelector('[name="standingTargetKind"]');
+      var setRowEls = form.querySelectorAll("[data-set-row]");
+      var rowFilled = function (row) {
+        var inputs = row.querySelectorAll("input[name]");
+        for (var j = 0; j < inputs.length; j++) if (inputs[j].value !== "") return true;
+        return false;
+      };
+      var showSet = function () {
+        var site = !!targetKind && targetKind.value === "site";
+        if (setEditor) setEditor.hidden = !site;
+        if (single) single.hidden = site;
+      };
+      if (setEditor) {
+        for (var sr = 0; sr < setRowEls.length; sr++) setRowEls[sr].hidden = !(sr < 2 || rowFilled(setRowEls[sr]));
+        var addBtn = form.querySelector("[data-set-add]");
+        if (addBtn) addBtn.addEventListener("click", function () {
+          for (var a = 0; a < setRowEls.length; a++) {
+            if (setRowEls[a].hidden) {
+              setRowEls[a].hidden = false;
+              break;
+            }
+          }
+          discard();
+        });
+        Array.prototype.forEach.call(form.querySelectorAll("[data-set-remove]"), function (btn) {
+          btn.addEventListener("click", function () {
+            var row = form.querySelector('[data-set-row="' + btn.getAttribute("data-set-remove") + '"]');
+            if (!row) return;
+            var inputs = row.querySelectorAll("input[name]");
+            for (var j = 0; j < inputs.length; j++) inputs[j].value = "";
+            var modes = row.querySelectorAll("select[name]");
+            for (var m = 0; m < modes.length; m++) modes[m].value = "exact";
+            row.hidden = true;
+            discard();
+          });
+        });
+      }
+      if (targetKind) {
+        targetKind.addEventListener("input", showSet);
+        targetKind.addEventListener("change", showSet);
+      }
+      showSet();
 
       // last, after the submit listener: a failing init must never leave Review to the browser's native submit (review finding 7)
       STANDING_FORM.init(form);

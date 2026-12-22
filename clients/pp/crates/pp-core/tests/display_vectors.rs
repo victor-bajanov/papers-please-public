@@ -134,7 +134,7 @@ fn every_display_vector_gives_the_same_action_display_json_canonical_bytes_and_d
         }
         built += 1;
     }
-    assert_eq!((built, refused, anchors), (23, 10, 1));
+    assert_eq!((built, refused, anchors), (25, 10, 1));
 }
 
 #[test]

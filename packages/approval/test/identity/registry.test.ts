@@ -2,6 +2,7 @@
 import type { TenantConfig } from "@papers-please/contract";
 import { describe, expect, it } from "vitest";
 import { createIdentityRegistry, identityConfigsDistinct, identityFor } from "../../src/identity/registry";
+import { IDENTITY_REFUSALS, identityRefusalOf, noteIdentityRefusal } from "../../src/identity/refusal";
 import { FakeB, MalformedIdentity, ThrowingIdentity, validateFakeB } from "./fake-adapters";
 import { BETA_AUD, BETA_TEAM_DOMAIN, TEST_AUD, TEST_TEAM_DOMAIN, accessRequest, mintAccessJwt } from "../support/access-jwt";
 
@@ -149,5 +150,48 @@ describe("sanitised identity text", () => {
     const v = { issuer: "i", subject: "s\u{1F600}", authTime: 1, sessionRef: "r" };
     const r = createIdentityRegistry({ "fake-b": { validate: validateFakeB, adapter: new MalformedIdentity(v) } });
     expect((await r(TENANT_B)!.verify(fakeBRequest(), TENANT_B))?.subject).toBe("s\u{1F600}");
+  });
+});
+
+describe("identity refusal reasons through the registry seam", () => {
+  it("an adapter's reason for a refusal is readable from the request after the guarded verify", async () => {
+    const req = accessRequest(null);
+    expect(await identityFor(TENANT_A)!.verify(req, TENANT_A)).toBeNull();
+    expect(identityRefusalOf(req)).toBe("no_token");
+  });
+
+  it("an adapter that throws, returns a malformed identity or is asked for another tenant → adapter_error", async () => {
+    const throwing = createIdentityRegistry({ "fake-b": { validate: validateFakeB, adapter: new ThrowingIdentity() } });
+    const malformed = createIdentityRegistry({ "fake-b": { validate: validateFakeB, adapter: new MalformedIdentity({ issuer: "x" }) } });
+    const ok = createIdentityRegistry({ "fake-b": { validate: validateFakeB, adapter: new FakeB() } });
+    const r1 = fakeBRequest();
+    expect(await throwing(TENANT_B)!.verify(r1, TENANT_B)).toBeNull();
+    expect(identityRefusalOf(r1)).toBe("adapter_error");
+    const r2 = fakeBRequest();
+    expect(await malformed(TENANT_B)!.verify(r2, TENANT_B)).toBeNull();
+    expect(identityRefusalOf(r2)).toBe("adapter_error");
+    const r3 = fakeBRequest();
+    expect(await ok(TENANT_B)!.verify(r3, { ...TENANT_B, host: "approve-other.example.test" })).toBeNull();
+    expect(identityRefusalOf(r3)).toBe("adapter_error");
+  });
+
+  it("an adapter that refuses without a reason leaves none; a verified request has none", async () => {
+    const ok = createIdentityRegistry({ "fake-b": { validate: validateFakeB, adapter: new FakeB() } });
+    const refused = new Request("https://approve-acme.example.test/");
+    expect(await ok(TENANT_B)!.verify(refused, TENANT_B)).toBeNull();
+    expect(identityRefusalOf(refused)).toBeUndefined();
+    const fine = fakeBRequest();
+    expect(await ok(TENANT_B)!.verify(fine, TENANT_B)).not.toBeNull();
+    expect(identityRefusalOf(fine)).toBeUndefined();
+  });
+
+  it("only a fixed code can be noted; the first one stays", () => {
+    const req = new Request("https://approve-acme.example.test/");
+    noteIdentityRefusal(req, "token eyJ-secret" as never);
+    expect(identityRefusalOf(req)).toBeUndefined();
+    noteIdentityRefusal(req, "expired");
+    noteIdentityRefusal(req, "no_key");
+    expect(identityRefusalOf(req)).toBe("expired");
+    expect([...IDENTITY_REFUSALS]).toEqual(["config", "no_token", "malformed", "no_key", "certs_unavailable", "bad_signature", "bad_claims", "expired", "adapter_error"]);
   });
 });

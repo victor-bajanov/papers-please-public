@@ -17,11 +17,12 @@ use pp_api::{
 use pp_core::wire::WireBinding;
 use serde_json::{Value, json};
 
-const FILES: [(&str, Endpoint); 7] = [
+const FILES: [(&str, Endpoint); 8] = [
     ("hello", Endpoint::Hello),
     ("enrol", Endpoint::Enrol),
     ("enrol-status", Endpoint::EnrolStatus),
     ("approvals", Endpoint::Approvals),
+    ("approvals-v3", Endpoint::Approvals),
     ("approvals-get", Endpoint::ApprovalsGet),
     ("approvals-cancel", Endpoint::ApprovalsCancel),
     ("release", Endpoint::Release),
@@ -44,6 +45,9 @@ fn reserialise(endpoint: Endpoint, text: &str) -> String {
         Endpoint::ApprovalsGet => rt::<GetApprovalRequest>(text),
         Endpoint::ApprovalsCancel => rt::<CancelApprovalRequest>(text),
         Endpoint::Release => rt::<ReleaseRequest>(text),
+        Endpoint::SignApproval | Endpoint::Sign => {
+            unreachable!("the sign targets are not in FILES")
+        }
     }
 }
 
@@ -76,7 +80,7 @@ fn every_wire_request_body_round_trips_byte_for_byte() {
             cases += 1;
         }
     }
-    assert_eq!(cases, 7 + 1 + 2 + 3 + 5, "every request of every file");
+    assert_eq!(cases, 7 + 1 + 2 + 3 + 5 + 6, "every request of every file");
 }
 
 #[test]
@@ -228,11 +232,19 @@ fn summary(endpoint: Endpoint, status: u16, body: &Value) -> Result<Value, ApiEr
                 v
             }
         },
+        Endpoint::SignApproval | Endpoint::Sign => {
+            unreachable!("the sign targets are not in FILES")
+        }
     })
 }
 
-/// The vector body minus what the client drops, with `retryAfterSeconds` capped at 60.
-fn expected(body: &Value) -> Value {
+/// The vector body minus what the client drops, with `retryAfterSeconds` capped: at a day for
+/// an `approvals` create refusal (#56), at 60 everywhere else.
+fn expected(endpoint: Endpoint, body: &Value) -> Value {
+    let cap = match (endpoint, body["status"].as_str()) {
+        (Endpoint::Approvals, Some("cooling_down" | "rate_limited" | "session_locked")) => 86_400,
+        _ => 60,
+    };
     let mut v = body.clone();
     if let Some(o) = v.as_object_mut() {
         for dropped in [
@@ -247,7 +259,7 @@ fn expected(body: &Value) -> Value {
             o.remove(dropped);
         }
         if let Some(r) = o.get("retryAfterSeconds").and_then(Value::as_u64) {
-            o.insert("retryAfterSeconds".into(), json!(r.min(60)));
+            o.insert("retryAfterSeconds".into(), json!(r.min(cap)));
         }
     }
     v
@@ -257,6 +269,7 @@ fn expected(body: &Value) -> Value {
 fn every_wire_response_parses_as_the_vector_says() {
     let mut cases = 0;
     let mut hostile = 0;
+    let mut gated = 0;
     for (name, endpoint) in FILES {
         let v = file(name);
         for r in v["responses"].as_array().expect("responses") {
@@ -269,7 +282,7 @@ fn every_wire_response_parses_as_the_vector_says() {
                 // (release-signature.json and the pp-hpke vector tests).
                 Some(71) if rule.contains("bad_server_signature") => {
                     hostile += 1;
-                    assert_eq!(got, Ok(expected(&r["body"])), "{case}");
+                    assert_eq!(got, Ok(expected(endpoint, &r["body"])), "{case}");
                     assert!(r["body"].get("serverSignature").is_none(), "{case}");
                 }
                 Some(71) => {
@@ -281,12 +294,23 @@ fn every_wire_response_parses_as_the_vector_says() {
                     let msg = got.err().map(|e| e.to_string()).unwrap_or_default();
                     assert!(!msg.contains('\u{1b}'), "{case}: no server text in {msg:?}");
                 }
+                // A server before revision 3: hello parses (the enrol range is unchanged) and
+                // `pp run` refuses its contract (plan SR-D4).
+                Some(69) => {
+                    let h = got.expect("hello parses");
+                    assert_eq!(endpoint, Endpoint::Hello, "{case}");
+                    assert!(
+                        h["contract"].as_u64().expect("contract") < wire::INTENT_CONTRACT,
+                        "{case}"
+                    );
+                    gated += 1;
+                }
                 Some(other) => panic!("{case}: unhandled client exit {other}"),
                 None if status == 401 => {
                     assert_eq!(got, Err(ApiError::UnknownDevice), "{case}");
                 }
                 None => {
-                    assert_eq!(got, Ok(expected(&r["body"])), "{case}");
+                    assert_eq!(got, Ok(expected(endpoint, &r["body"])), "{case}");
                 }
             }
             cases += 1;
@@ -294,10 +318,11 @@ fn every_wire_response_parses_as_the_vector_says() {
     }
     assert_eq!(
         cases,
-        1 + 9 + 9 + 12 + 11 + 3 + 8,
+        2 + 9 + 9 + 12 + 1 + 11 + 3 + 8,
         "every response of every file"
     );
     assert_eq!(hostile, 4 + 5 + 3 + 3 + 1, "every hostile response");
+    assert_eq!(gated, 1, "the contract-2 hello");
 }
 
 #[test]
@@ -453,6 +478,9 @@ mod with_fake {
                     let req: ReleaseRequest = serde_json::from_value(body.clone()).expect("req");
                     drop(api.release(&req).expect("release"));
                 }
+                Endpoint::SignApproval | Endpoint::Sign => {
+                    unreachable!("the sign targets are not in FILES")
+                }
             }
             let calls = fake.calls();
             assert_eq!(calls.len(), 1, "{name}");
@@ -520,7 +548,39 @@ mod with_fake {
                 cases += 1;
             }
         }
-        assert_eq!(cases, 7 + 1 + 2 + 3 + 5);
+        assert_eq!(cases, 7 + 1 + 2 + 3 + 5 + 6);
+    }
+
+    /// Revision 3 (plan R1): the fake accepts the revision 3 body, records its review member and
+    /// intent; at contract 2 (`set_contract(2)`, a server before the intent) it refuses the same
+    /// body as unknown members, so the CLI's hello gate is testable against it.
+    #[test]
+    fn the_fake_records_a_revision_3_review_and_refuses_it_below_contract_3() {
+        let v = file("approvals-v3");
+        let r = &v["request"];
+        let fake = vector_fake();
+        let resp = fake.handle(&raw(r));
+        assert_eq!(resp.status, 200);
+        let body = resp.json();
+        assert_eq!(body["status"], "pending", "{body}");
+        let id = str_of(&body, "approvalId").to_owned();
+        let sent: pp_api::wire::WireReview =
+            serde_json::from_value(r["body"]["review"].clone()).expect("review");
+        assert_eq!(fake.approval_review(&id), Some(sent));
+        assert_eq!(
+            fake.approval_intent(&id).as_deref(),
+            Some("Deploys the site build to staging")
+        );
+
+        let old = vector_fake();
+        old.set_contract(2);
+        let resp = old.handle(&raw(r));
+        assert_eq!(resp.status, 400);
+        assert_eq!(resp.json(), json!({ "error": "invalid_request" }));
+        // A revision 1/2 body is served as before.
+        let resp = old.handle(&raw(&file("approvals")["request"]));
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.json()["status"], "pending");
     }
 
     #[test]
@@ -540,7 +600,7 @@ mod with_fake {
                 assert_eq!(resp.json(), t["server"]["body"], "{target}");
             }
         }
-        assert_eq!(targets.len(), 11);
+        assert_eq!(targets.len(), 13);
         let bodies = v["bodies"].as_array().expect("bodies");
         for b in bodies {
             let fake = vector_fake();

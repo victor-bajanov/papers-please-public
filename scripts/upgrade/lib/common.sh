@@ -219,7 +219,7 @@ PP_CF_ACCOUNT_NAMES="CLOUDFLARE_ACCOUNT_ID CF_ACCOUNT_ID CLOUDFLARE_API_TOKEN CF
 # wrangler (under op run: with the token and a put's stdin); NODE_OPTIONS
 # preloads code into every node the scripts start (pnpm, wrangler, the N7
 # gate, the key generators). Also (M1-d fix round 1): npm_config_node_options
-# becomes NODE_OPTIONS in what pnpm exec starts, npm_config_script_shell
+# becomes NODE_OPTIONS in what pnpm starts, npm_config_script_shell
 # replaces sh for pnpm run, and npm_config_prefix moves the global config file
 # (<prefix>/etc/npmrc); with PREFIX unset, DESTDIR goes in front of node's
 # own prefix for that file (fix round 2), so it is refused set or empty.
@@ -558,7 +558,7 @@ pp_run_local() {
 pp_run_tofu() {
   echo "+ $PP_TOFU $*"
   [ "$DRY_RUN" = 1 ] && return 0
-  "$PP_TOFU" "$@"
+  infra/tofu.sh "$@"
 }
 
 # A command line as it is shown: under op run --env-file, or (pp mode) as it
@@ -640,14 +640,16 @@ pp_is_digest_ref() {
 # Read once; dies (exit 1, in a condition too) unless exactly one line
 # assigns it and that line has this shape.
 PP_ACCOUNT_ID=""
+# Read, never run.
+PP_ACCOUNT_SOURCE=infra/create-infra-token.sh
 pp_load_account_id() {
-  local f="$ROOT/infra/create-infra-token.sh" n good
+  local f="$ROOT/$PP_ACCOUNT_SOURCE" n good
   [ -n "$PP_ACCOUNT_ID" ] && return 0
-  [ -f "$f" ] || pp_die "infra/create-infra-token.sh is missing: it names the account of the Connect image's registry"
+  [ -f "$f" ] || pp_die "$PP_ACCOUNT_SOURCE is missing: it names the account of the Connect image's registry"
   n="$(LC_ALL=C grep -c '^CF_ACCOUNT_ID[=]' "$f" || true)"
   good="$(LC_ALL=C grep -E '^CF_ACCOUNT_ID[=]"[0-9a-f]{32}"$' "$f" || true)"
   if [ "$n" != 1 ] || [ -z "$good" ]; then
-    pp_die "infra/create-infra-token.sh must define CF_ACCOUNT_ID once, as 32 lower-case hex in double quotes: the account of the Connect image's registry"
+    pp_die "$PP_ACCOUNT_SOURCE must define CF_ACCOUNT_ID once, as 32 lower-case hex in double quotes: the account of the Connect image's registry"
   fi
   good="${good#*\"}"
   PP_ACCOUNT_ID="${good%\"}"

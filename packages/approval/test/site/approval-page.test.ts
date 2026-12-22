@@ -6,11 +6,11 @@
  * `main[data-kind]`, `.p-status`,
  * `.p-who .chip`, `.what`, `.cmd .line .tok`, `.cmd .program`,
  * `#repo-state`, `details.group > summary .count`, `.money`, `.warn`,
- * `.reason`, `.grants`, `details.more`, `#items-more`, `.actions2`, and a
+ * `section#review`, `.grants`, `details.more`, `#items-more`, `.actions2`, and a
  * `data-field` marker on every untrusted `bdi`/`.literal`.
  */
 import { describe, expect, it } from "vitest";
-import { LIMITS } from "@papers-please/contract";
+import { LIMITS, UNMASKED_HEADLINE_SUFFIX } from "@papers-please/contract";
 import { APP_CSS } from "../../src/site/assets/app-css";
 import { APPROVAL_CSS } from "../../src/site/assets/approval-css";
 import {
@@ -22,10 +22,16 @@ import {
   unboundScriptWarning,
   type ApprovalPageInput,
 } from "../../src/site/pages/approval-page";
-import { CREATED, generic, gmail, mail, mixedSenders, pp, xero, XERO_FACTS, XERO_PAYMENT_FACTS, XERO_PAYMENT_ITEMS, XERO_PAYMENT_LEGACY_ITEMS, XERO_PAYMENT_WORST_FACTS, XERO_WARNING_FACTS, xeroPayment } from "./approval-views";
+import { b64u, purgedReview, REVIEW_DESCRIPTION, REVIEW_INTENT, REVIEW_STATES, reviewed, reviewView } from "./approval-views";
+import type { OwnerApprovalView } from "../../src/user/create-service";
+import { REVIEW_CODE_TEXT, REVIEW_FILE_NOTE, REVIEW_TEXT, REVIEW_WHY_TEXT, reviewBoxState, reviewHidesStanding, reviewNeedsAck } from "../../src/site/pages/review-box";
+import { CREATED, generic, gmail, mail, mixedSenders, pp, xero, XERO_FACTS, XERO_PAYMENT_FACTS, XERO_PAYMENT_ITEMS, XERO_PAYMENT_LEGACY_ITEMS, XERO_PAYMENT_WORST_FACTS, XERO_WARNING_FACTS, xeroPayment, siteRelease, SITE_HOSTS, SET_STANDING_OFFER, sshSign, SIGN_HASH, SIGN_HASH_GROUPED, SIGN_NO_BIND, SIGN_DEST_FP, SIGN_DIGEST, SIGN_HOP_FPS, SIGN_KEY_FP } from "./approval-views";
+import { HIDDEN_MARKER, NO_MASKING_LINE, STANDING_NO_MASKING_LINE, SIGN_FORWARDED_WARNING, SIGN_HASH_FORWARDED_WARNING, SIGN_HASH_ONLY_WARNING, SIGN_NOT_HOSTBOUND_WARNING, SIGN_REPORTED_LABEL } from "../../src/site/pages/approval-blocks";
+import { SSH_LOGIN_NOT_HOSTBOUND_WARNING, SSHSIG_HASH_ONLY_WARNING } from "@papers-please/contract";
+import { escapeHtml } from "../../src/site/headers";
 import { ACCOUNT_LABEL, ACCOUNT_WARNING, BANK_ACCOUNTS_NOT_SHOWN, BLANK_ACTION, BLANK_HEADLINE, NON_AUD, PAYEE_UNKNOWN } from "../../src/site/pages/approval-blocks";
-import { NO_SUBSCRIPTION_LINE as S16_LINE, noSubscriptionPrompt as s16Prompt } from "../../src/site/pages/approval-blocks";
-import { authoredText, closest, parsePage, select, textOf, type PageDom, type PageNode } from "./page-dom";
+import { NO_SUBSCRIPTION_LINE as S16_LINE, noSubscriptionPrompt as s16Prompt, STANDING_UNUSED_SECRET_LINE } from "../../src/site/pages/approval-blocks";
+import { authoredText, closest, hasClass, parsePage, select, textOf, type PageDom, type PageNode } from "./page-dom";
 
 const CSRF = { begin: "csrf-begin-1", approve: "csrf-approve-2", decline: "csrf-decline-3" };
 
@@ -47,7 +53,7 @@ const VETTING = /\b(checked|safe|verified|scanned)\b/i;
 
 /** The checks every approval page passes, whatever its kind (I1, I2, I5, I8, I10, I11, I12, I13). */
 function common(dom: PageDom, main: PageNode, pending: boolean): void {
-  expect(main.attrs.get("data-kind")).toMatch(/^(pp|gmail-delete|xero-payment|xero-email-invoice|xero-contact-change|xero-employee|xero-pay-run|generic)$/);
+  expect(main.attrs.get("data-kind")).toMatch(/^(pp|gmail-delete|xero-payment|xero-email-invoice|xero-contact-change|xero-employee|xero-pay-run|site-release|ssh-sign|generic)$/);
   // I1: the action, the what-block and "If you approve" outside any details
   // the action: the untrusted text, or the fixed placeholder when it is visibly blank
   const h1 = one(dom, "h1");
@@ -59,14 +65,15 @@ function common(dom: PageDom, main: PageNode, pending: boolean): void {
   expect(one(dom, ".p-status").children.length).toBeGreaterThan(0);
   // I2: warnings and the reason outside details
   for (const n of select(dom, ".warn")) expect(inDetails(n)).toBe(false);
-  for (const n of select(dom, ".reason")) expect(inDetails(n)).toBe(false);
+  for (const n of select(dom, "section#review")) expect(inDetails(n)).toBe(false);
   // I12: one Request details, closed, with its fixed summary and the UTC times
   const more = one(dom, "details.more");
   expect(textOf(one(more, "summary"))).toBe("Request details");
   for (const d of select(dom, "details")) expect(d.attrs.has("open")).toBe(false);
   const groups = Number(main.attrs.get("data-group-count"));
   // the standing block's "More limits" (Card F1) is the one other details a page may hold
-  expect(select(dom, "details").length).toBe(1 + (groups >= 2 ? groups : 0) + select(dom, "details#standing-more").length);
+  // and the review box's files (card UI), one closed details per file
+  expect(select(dom, "details").length).toBe(1 + (groups >= 2 ? groups : 0) + select(dom, "details#standing-more").length + select(dom, "details.review-file").length);
   const utc = select(more, "time");
   expect(utc.length).toBeGreaterThanOrEqual(2);
   for (const t of utc) {
@@ -74,7 +81,7 @@ function common(dom: PageDom, main: PageNode, pending: boolean): void {
     expect(Date.parse(textOf(t).replace(" UTC", "Z").replace(" ", "T"))).toBe(Date.parse(t.attrs.get("datetime")!));
   }
   // I5: no page-authored vetting claim; "contents signed" only in #repo-state
-  const authored = authoredText(main).replace(/\(not verified\)/g, "");
+  const authored = authoredText(main).replace(/\(not verified\)/g, "").replace(/\(not checked\)/g, "");
   expect(authored).not.toMatch(VETTING);
   for (const n of dom.all) if (n.attrs.get("id") !== "repo-state" && n.children.some((c) => typeof c === "string" && /contents signed/.test(c))) throw new Error("contents signed outside #repo-state");
   // a bdi never carries .literal: the class rule (bidi-override) would beat the bdi isolate (battery I13 finding, round 6)
@@ -158,7 +165,7 @@ describe("pp deploy/run page", () => {
     expect(select(secrets[0]!, ".field .literal[data-field=item]").map(textOf)).toEqual(["account id"]);
     expect(select(dom, "#context-warning")).toHaveLength(0);
     expect(select(dom, "#script-warning")).toHaveLength(0);
-    expect(select(dom, ".reason")).toHaveLength(0);
+    expect(select(dom, "section#review")).toHaveLength(0);
     expect(textOf(one(dom, ".grants"))).toBe(
       "Approving lets pp run this command once, with the 2 vault secrets listed above. If pp does not use this approval within 5 minutes, it lapses.",
     );
@@ -236,6 +243,37 @@ describe("pp deploy/run page", () => {
     expect(textOf(one(dom, "#script-warning"))).toBe(unboundScriptWarning(3));
     expect(one(dom, "#script-warning").attrs.get("class")).toBe("warn");
     expect(inDetails(one(dom, "#script-warning"))).toBe(false);
+  });
+
+  it("a device view with masking off shows p.warn#no-masking with NO_MASKING_LINE, once, inside the pp block; masked shows none; the headline in Request details carries the suffix (#77 NM3b)", async () => {
+    const { dom, main, html } = await render(pp({ masking: "off" }));
+    common(dom, main, true);
+    expect(main.attrs.get("data-masking")).toBe("off");
+    const w = one(dom, "#no-masking");
+    expect(w.tag).toBe("p");
+    expect(w.attrs.get("class")).toBe("warn");
+    expect(textOf(w)).toBe(NO_MASKING_LINE);
+    expect(NO_MASKING_LINE).toBe("Output is not masked: this command can print the secret.");
+    expect(html.split(NO_MASKING_LINE)).toHaveLength(2);
+    expect(inDetails(w)).toBe(false);
+    // in the pp block: after the what-block, before "If you approve"
+    const order = dom.all.filter((n) => n === w || n === one(dom, ".what") || n === one(dom, ".grants"));
+    expect(order.map((n) => (n === w ? "warn" : n.attrs.get("class")))).toEqual(["what block", "warn", "grants"]);
+    expect(textOf(one(dom, "details.more"))).toContain(`Run a command with 2 vault secrets on owner-mbp, enclave-app-bound key${UNMASKED_HEADLINE_SUFFIX}`);
+    // with the other pp warnings
+    const both = await render(pp({ masking: "off", contextState: "unbound-size", scriptState: "unbound-3" }));
+    expect(select(both.dom, ".warn").map((n) => n.attrs.get("id"))).toEqual(["no-masking", "context-warning", "script-warning"]);
+    // masked: no line, no suffix
+    const masked = await render(pp());
+    // a masked page says nothing new: its bytes are unchanged (the pinned renders below)
+    expect(masked.main.attrs.has("data-masking")).toBe(false);
+    expect(select(masked.dom, "#no-masking")).toHaveLength(0);
+    expect(masked.html).not.toContain(NO_MASKING_LINE);
+    expect(masked.html).not.toContain(UNMASKED_HEADLINE_SUFFIX);
+    // a stored value the page does not know warns (fail closed)
+    const odd = pp();
+    (odd.device as { masking: string }).masking = "sideways";
+    expect(select((await render(odd)).dom, "#no-masking")).toHaveLength(1);
   });
 
   it("a request line q cannot have written is one literal token", async () => {
@@ -360,7 +398,7 @@ describe("Xero batch payment page", () => {
     expect(gloss).toEqual(["Payments", "Batches", "From account", "Bank accounts", "Paid against"]);
     expect(texts(dom, ".what dl.gloss dd")).toEqual(["3", "1", "090", "062-000 12345678", "Invoice INV-0042, Invoice INV-0043, Invoice INV-0044"]);
     expect(select(dom, ".warn")).toHaveLength(0);
-    expect(textOf(one(dom, ".reason bdi[data-field=reason]"))).toContain("Bills are due today");
+    expect(textOf(one(dom, "section#review [data-field=reason]"))).toContain("Bills are due today");
     expect(textOf(one(dom, "#approve"))).toBe("Approve with passkey");
   });
 
@@ -784,16 +822,18 @@ describe("generic page", () => {
     expect(texts(dom, ".what [data-field=query]")).toEqual(["fields=name,colour"]);
     expect(texts(dom, ".what dl.facts dt bdi[data-field=fact-label]")).toEqual(["thing", "fields", "dryRun"]);
     expect(texts(dom, ".what dl.facts dd")).toEqual(['"thing-1"', "2", "false"]);
-    expect(textOf(one(dom, ".reason h2"))).toBe("The assistant's stated reason (not verified)");
-    expect(textOf(one(dom, ".reason bdi[data-field=reason]"))).toBe("You asked me to rename the widget.");
+    // the stated reason is the grey review box now (card UI, spec §2.3): labelled, quoted
+    expect(textOf(one(dom, "section#review h2"))).toBe("Agent says (not checked)");
+    expect(textOf(one(dom, "section#review [data-field=reason]"))).toBe(JSON.stringify("You asked me to rename the widget."));
     expect(textOf(one(dom, ".grants"))).toBe("One use of exactly this request, within 5 minutes of approval.");
     const more = one(dom, "details.more");
     expect(texts(more, "[data-field=target]")).toEqual(['"thing-1"']);
     expect(texts(more, "[data-field=client-label]")).toEqual(['"Claude"']);
-    // the reason box comes after what approving grants and before the details
+    // the review box comes under the action, before the what-block, what approving grants and the details
     const order = (sel: string) => dom.all.indexOf(one(dom, sel));
-    expect(order(".grants")).toBeLessThan(order(".reason"));
-    expect(order(".reason")).toBeLessThan(order("details.more"));
+    expect(order("section#review")).toBeLessThan(order(".what"));
+    expect(order("section#review")).toBeLessThan(order(".grants"));
+    expect(order("section#review")).toBeLessThan(order("details.more"));
     expect(order("details.more")).toBeLessThan(order(".actions2"));
   });
 
@@ -810,7 +850,7 @@ describe("reason box and state (review nits 1, 6)", () => {
   it("no reason box for a reason that cleans to nothing", async () => {
     for (const reason of ["", " ", "\u202E", "\u200B\u2067"]) {
       const { dom } = await render(generic({ reason }));
-      expect(select(dom, ".reason"), JSON.stringify(reason)).toHaveLength(0);
+      expect(select(dom, "section#review"), JSON.stringify(reason)).toHaveLength(0);
     }
   });
 
@@ -842,12 +882,12 @@ describe("visibly blank headline, request line and reason (review finding 4)", (
         expect(textOf(dd(label)), label).toBe("(empty)");
         expect(select(dd(label), ".placeholder"), label).toHaveLength(1);
       }
-      expect(select(dom, ".reason")).toHaveLength(0);
+      expect(select(dom, "section#review")).toHaveLength(0);
       const x = xero(XERO_FACTS, { reason: blank });
       x.display = { ...x.display, headline: blank, requestLine: blank };
       const xr = await render(x);
       expect(texts(one(xr.dom, "details.more"), ".placeholder")).toEqual(["(empty)", "(empty)"]);
-      expect(select(xr.dom, ".reason")).toHaveLength(0);
+      expect(select(xr.dom, "section#review")).toHaveLength(0);
     });
   }
 });
@@ -923,7 +963,7 @@ describe("limits (I13)", () => {
 
 describe("app.css", () => {
   it("styles the new blocks from the existing tokens plus --ok, --code-bg and --mono, in both themes", () => {
-    for (const sel of [".p-status", ".p-who", ".chip", ".chip.ok", ".block", ".block-label", ".cmd", ".cmd .line", ".gloss", ".secret", ".grants", ".fixed", ".warn", ".reason", ".row", "details.group", "details.group.odd", "details.more", ".money", ".actions2"]) {
+    for (const sel of [".p-status", ".p-who", ".chip", ".chip.ok", ".block", ".block-label", ".cmd", ".cmd .line", ".gloss", ".secret", ".grants", ".fixed", ".warn", ".review", ".row", "details.group", "details.group.odd", "details.more", ".money", ".actions2"]) {
       expect(APP_CSS, sel).toContain(`${sel} {`);
     }
     expect(/details\.group\.odd \{[^}]*border-color: var\(--warn-line\)/.test(APP_CSS)).toBe(true);
@@ -934,12 +974,13 @@ describe("app.css", () => {
     expect(APP_CSS).toMatch(/--mono:/);
     // defence in depth: a bdi that ever carries .literal still isolates (round 6)
     expect(APP_CSS).toMatch(/(?:^|\n)bdi\.literal \{[^}]*unicode-bidi: isolate-override;/);
-    // the reason is untrusted: no warning fill, only a dashed border and an amber label (review S3)
-    const reasonRules = [...APP_CSS.matchAll(/(?:^|\n)\.reason \{([^}]*)\}/g)].map((m) => m[1]!).join(";");
-    expect(reasonRules).not.toContain("var(--warn-bg)");
-    expect(reasonRules).toContain("background: transparent");
-    expect(reasonRules).toContain("border: 1px dashed var(--warn-line)");
-    expect(APP_CSS).toMatch(/\.reason \.block-label \{[^}]*color: var\(--warn-line\)/);
+    // the review box holds untrusted claims: no warning fill; the state is its border (review S3, card UI)
+    const reviewRules = [...APP_CSS.matchAll(/(?:^|\n)\.review(?:-[a-z]+)? \{([^}]*)\}/g)].map((m) => m[1]!).join(";");
+    expect(reviewRules).not.toContain("var(--warn-bg)");
+    expect(reviewRules).toContain("background: transparent");
+    expect(APP_CSS).toMatch(/\.review-green \{[^}]*border: 2px solid var\(--ok\)/);
+    expect(APP_CSS).toMatch(/\.review-red \{[^}]*border: 2px solid var\(--danger\)/);
+    expect(APP_CSS).toMatch(/\.review-amber \{[^}]*border: 1px dashed var\(--warn-line\)/);
     expect(APP_CSS).toMatch(/\.rows\.unusual \{[^}]*var\(--warn-line\)/);
     expect(APP_CSS).not.toMatch(/@import|url\(|https?:/i);
     // pseudo-element content never claims anything (I5)
@@ -1333,11 +1374,38 @@ describe("the timed standing approval block (Card F1)", () => {
     const noGit = await renderStanding(pp(), standingInput({ gitCollected: false }));
     expect(select(noGit.dom, "#standingGitClean")).toHaveLength(0);
   });
+
+  it("the standing block of a set offer shows #standing-set with the fixed line and no #standing-any-body; a single-release offer shows neither; a no-release provider offer shows only any-body", async () => {
+    const SET_LINE = "Later requests are approved only for exactly these hosts and vault entries.";
+    const set = await renderStanding(siteRelease(), standingInput({ ...SET_STANDING_OFFER, presets: [...SET_STANDING_OFFER.presets] }));
+    expect(select(set.dom, "#standing")).toHaveLength(1);
+    const line = one(set.dom, "#standing-set");
+    expect(line.attrs.get("class")).toBe("fixed");
+    expect(line.tag).toBe("p");
+    expect(textOf(line)).toBe(SET_LINE);
+    expect(select(set.dom, "#standing-any-body")).toHaveLength(0);
+    expect(select(set.dom, "#standing-risk")).toHaveLength(0);
+    // even an offer that (wrongly) says anyBody shows no any-body line for a set
+    const both = await renderStanding(siteRelease(), standingInput({ ...SET_STANDING_OFFER, presets: [...SET_STANDING_OFFER.presets], anyBody: true }));
+    expect(select(both.dom, "#standing-any-body")).toHaveLength(0);
+    expect(select(both.dom, "#standing-set")).toHaveLength(1);
+    // a single-release provider offer: neither line
+    const single = await renderStanding(generic({ tier: 2 }), standingInput({ callerKind: "provider", gitCollected: false, anyBody: false, releaseSet: false }));
+    expect(select(single.dom, "#standing-set")).toHaveLength(0);
+    expect(select(single.dom, "#standing-any-body")).toHaveLength(0);
+    // a provider offer without a release: only the any-body line
+    const any = await renderStanding(generic({ tier: 2 }), standingInput({ callerKind: "provider", gitCollected: false, anyBody: true, releaseSet: false }));
+    expect(select(any.dom, "#standing-set")).toHaveLength(0);
+    expect(select(any.dom, "#standing-any-body")).toHaveLength(1);
+    // a device offer: no set line
+    expect(select((await renderStanding(pp())).dom, "#standing-set")).toHaveLength(0);
+  });
 });
 
 const PINNED_WITHOUT_STANDING = [
   "c6ec7855f73aa6b587f16f29b260f028daa60fb90fd2c101c9c3f1d3e33c9dca",
-  "041103493fa27d369672b8d19d1147a5b259a2b368741071658983c4562dddf9",
+  // re-pinned by card UI: generic() carries a reason, which the grey review box now shows (spec §2.3); the pp pages are unchanged
+  "4d470b4149c68676c46a21b013223cbe033e6441f9d816c3ea00e1d9733ac390",
   "29750c4e5c46d8688f5b463c2e24c97c9ba9b6895fa72c78597c15bdfc8d2a1b",
 ];
 
@@ -1464,5 +1532,1014 @@ describe("the timed standing approval block: the code-runs line only for a devic
       expect(select(prov.dom, "#standing-any-body"), String(anyBody)).toHaveLength(anyBody ? 1 : 0);
       expect(select(prov.dom, "#standing-once"), String(anyBody)).toHaveLength(1);
     }
+  });
+});
+
+describe("the timed standing approval block restates masking off where the life is chosen (#77 SEC L2)", () => {
+  it("an unmasked pp offer shows the fixed no-masking line right after R-S1; a masked one does not", async () => {
+    expect(STANDING_NO_MASKING_LINE).toBe("Later runs also print the secret, without asking.");
+    const off = await renderStanding(pp({ masking: "off" }));
+    const block = one(off.dom, "section#standing");
+    const line = one(block, ".warn#standing-no-masking");
+    expect(textOf(line)).toBe(STANDING_NO_MASKING_LINE);
+    // next to R-S1, after it, both inside the block
+    expect(select(block, ".warn").map((n) => n.attrs.get("id"))).toEqual(["standing-risk", "standing-no-masking"]);
+    expect(select(line, "[data-field]")).toHaveLength(0);
+    const on = await renderStanding(pp());
+    expect(select(on.dom, "#standing-no-masking")).toHaveLength(0);
+    expect(on.html).not.toContain(STANDING_NO_MASKING_LINE);
+    expect(off.html).toContain(`<p class="warn" id="standing-risk">${escapeHtml("Approving a command approves the code it runs, every time it runs.")}</p><p class="warn" id="standing-no-masking">${escapeHtml(STANDING_NO_MASKING_LINE)}</p></section>`);
+  });
+
+  it("any stored masking value but on shows the line (fail closed); a provider offer never does", async () => {
+    const odd = pp({ masking: "off" });
+    (odd.device as { masking: string }).masking = "sideways";
+    expect(select((await renderStanding(odd)).dom, "#standing #standing-no-masking")).toHaveLength(1);
+    const prov = await renderStanding(generic({ tier: 2 }), standingInput({ callerKind: "provider", gitCollected: false, anyBody: false }));
+    expect(select(prov.dom, "#standing-no-masking")).toHaveLength(0);
+  });
+});
+
+describe("the approval page for a site release set (RS-09, plan RS10, RS29)", () => {
+  it("a site-release page names the site and lists every host", async () => {
+    const { dom, main } = await render(siteRelease());
+    common(dom, main, true);
+    expect(main.attrs.get("data-kind")).toBe("site-release");
+    expect(main.attrs.get("data-item-count")).toBe("3");
+    const what = one(dom, ".what");
+    expect(textOf(one(what, ".headline"))).toBe("Release sign-in for 3 hosts on example.com");
+    expect(texts(what, ".headline [data-field=target]")).toEqual(["example.com"]);
+    // one row per stored entry: the host, then the client's item text
+    const rows = select(what, "ol.site-hosts li");
+    expect(rows.map((r) => texts(r, "[data-field=target]"))).toEqual(SITE_HOSTS.map((h) => [h]));
+    expect(rows.map((r) => texts(r, "bdi[data-field=item]"))).toEqual(SITE_HOSTS.map((h) => [`${h} sign-in`]));
+    expect(select(dom, "#items-more")).toHaveLength(0);
+    expect(select(dom, "#site-items-mismatch")).toHaveLength(0);
+    expect(textOf(one(dom, ".grants"))).toBe(
+      "Approving releases the sign-in entries of the 3 hosts above to browser-test. One use; every host above is released together, for up to 10 minutes.",
+    );
+    // the vault entries and the client's own headline are in Request details
+    const more = one(dom, "details.more");
+    expect(texts(more, "ol.site-entries li")).toEqual(['accounts.example.com: "signin-0", version "v-3"', 'example.com: "signin-1"', 'login.example.com: "signin-2"']);
+    expect(texts(more, "[data-field=headline]")).toEqual(["Sign in on example.com"]);
+    expect(texts(more, "dl.facts dl.facts dt bdi[data-field=fact-label]")).toEqual(["site"]);
+  });
+
+  it("the hosts and the grant text are in the served HTML, so showing them needs no script", async () => {
+    const { html } = await render(siteRelease());
+    for (const h of SITE_HOSTS) expect(html).toContain(`>${h}</span>`);
+    expect(html).toContain("every host above is released together");
+  });
+
+  it("a site-release page is chosen from the stored entries before any provider card", async () => {
+    const { main } = await render(siteRelease(SITE_HOSTS, { provider: "xero", capability: "xero:xero.accounting.createBatchPayment" }));
+    expect(main.attrs.get("data-kind")).toBe("site-release");
+    // a single release on the same provider stays a generic page
+    const single = await render(generic({ release: { releaseRef: "e".repeat(64), windowMs: 600_000 } }));
+    expect(single.main.attrs.get("data-kind")).toBe("generic");
+  });
+
+  it("a sixteen-entry set shows sixteen rows and no 'more' marker", async () => {
+    const hosts = Array.from({ length: 16 }, (_, i) => `h${String(i).padStart(2, "0")}.example.com`);
+    const { dom, main } = await render(siteRelease(hosts));
+    common(dom, main, true);
+    expect(main.attrs.get("data-item-count")).toBe("16");
+    expect(textOf(one(dom, ".what .headline"))).toBe("Release sign-in for 16 hosts on example.com");
+    const rows = select(dom, ".what ol.site-hosts li");
+    expect(rows).toHaveLength(16);
+    expect(rows.map((r) => texts(r, "[data-field=target]")[0])).toEqual(hosts);
+    expect(select(dom, "#items-more")).toHaveLength(0);
+    expect(textOf(one(dom, "main")).includes("more not shown")).toBe(false);
+  });
+
+  it("an entry host is shown even when its item text is empty after sanitising", async () => {
+    const items = ["accounts.example.com sign-in", "\u202e\u200b", "login.example.com sign-in"];
+    const { dom, main } = await render(siteRelease(SITE_HOSTS, {}, items));
+    common(dom, main, true);
+    const rows = select(dom, ".what ol.site-hosts li");
+    expect(rows.map((r) => texts(r, "[data-field=target]"))).toEqual(SITE_HOSTS.map((h) => [h]));
+    expect(texts(rows[1]!, ".placeholder")).toEqual(["(empty item)"]);
+    expect(select(rows[1]!, "bdi[data-field=item]")).toHaveLength(0);
+    // the item no longer names its host (RS10), so the page says so outside every details
+    const w = one(dom, ".warn#site-items-mismatch");
+    expect(inDetails(w)).toBe(false);
+  });
+
+  it("an item missing for an entry, or one too many, is a visible warning, and the rows still follow the stored entries", async () => {
+    for (const items of [["accounts.example.com sign-in", "example.com sign-in"], [...SITE_HOSTS.map((h) => `${h} x`), "evil.example.net sign-in"]]) {
+      const { dom } = await render(siteRelease(SITE_HOSTS, {}, items));
+      const rows = select(dom, ".what ol.site-hosts li");
+      expect(rows.map((r) => texts(r, "[data-field=target]")[0])).toEqual([...SITE_HOSTS]);
+      expect(select(dom, ".warn#site-items-mismatch")).toHaveLength(1);
+      expect(textOf(one(dom, ".what"))).not.toContain("evil.example.net");
+    }
+    const short = await render(siteRelease(SITE_HOSTS, {}, ["accounts.example.com sign-in", "example.com sign-in"]));
+    expect(texts(select(short.dom, ".what ol.site-hosts li")[2]!, ".placeholder")).toEqual(["(empty item)"]);
+  });
+
+  it("an item that does not start with its host is a visible warning", async () => {
+    const { dom } = await render(siteRelease(SITE_HOSTS, {}, ["accounts.example.com sign-in", "example.comx sign-in", "login.example.com"]));
+    expect(select(dom, ".warn#site-items-mismatch")).toHaveLength(1);
+  });
+
+  it("a host with markup characters is escaped", async () => {
+    const bad = '<img src=x onerror="a">&.example.com';
+    const { html, dom, main } = await render(siteRelease(["a.example.com", bad], { targetValue: '<b>"example.com"</b>' }, ["a.example.com", `${bad} <script>`]));
+    common(dom, main, true);
+    expect(html).not.toContain("<img src=x");
+    expect(html).not.toContain("<b>\"example.com");
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("&lt;img src=x onerror=&quot;a&quot;&gt;&amp;.example.com");
+    const rows = select(dom, ".what ol.site-hosts li");
+    expect(texts(rows[1]!, "[data-field=target]")).toEqual([bad]);
+    expect(textOf(one(dom, ".what .headline"))).toBe('Release sign-in for 2 hosts on <b>"example.com"</b>');
+    expect(select(main, "img")).toHaveLength(0);
+    expect(select(main, "b")).toHaveLength(0);
+  });
+
+  it("an internationalised host is shown as its stored xn-- form, never decoded to the look-alike it spells (rev-rs09 #3)", async () => {
+    // xn--80ak6aa92e.com is "apple.com" spelt in Cyrillic; xn--pypal-4ve is "paypal" with a Cyrillic a
+    const site = "xn--80ak6aa92e.com";
+    const hosts = [site, `xn--pypal-4ve.${site}`];
+    const { html, dom, main } = await render(siteRelease(hosts, { targetValue: site }, hosts.map((h) => `${h} sign-in`)));
+    common(dom, main, true);
+    expect(textOf(one(dom, ".what .headline"))).toBe(`Release sign-in for 2 hosts on ${site}`);
+    expect(select(dom, ".what ol.site-hosts li").map((r) => texts(r, "[data-field=target]")[0])).toEqual(hosts);
+    expect(select(dom, "ol.site-entries li").map((r) => texts(r, "[data-field=target]")[0])).toEqual(hosts);
+    // no label is decoded anywhere on the page: not the Cyrillic spelling, not any non-ASCII letter
+    expect(html).not.toContain("\u0430\u0440\u0440\u04cf\u0435");
+    expect(html).not.toContain("p\u0430ypal");
+    expect(/[\u0400-\u04ff]/.test(html)).toBe(false);
+    expect(select(dom, ".warn#site-items-mismatch")).toHaveLength(0);
+    // an item that names the decoded look-alike instead of the stored host does not name the host: a visible warning,
+    // and the row still leads with the xn-- form
+    const spoofed = await render(siteRelease(hosts, { targetValue: site }, ["\u0430\u0440\u0440\u04cf\u0435.com sign-in", `${hosts[1]} sign-in`]));
+    expect(inDetails(one(spoofed.dom, ".warn#site-items-mismatch"))).toBe(false);
+    expect(select(spoofed.dom, ".what ol.site-hosts li").map((r) => texts(r, "[data-field=target]")[0])).toEqual(hosts);
+  });
+
+  it("a decided site-release page keeps the hosts and the grant line without the choice heading", async () => {
+    const { dom, main } = await render(siteRelease(SITE_HOSTS, { state: "approved", decidedAt: CREATED + 60_000 }), false);
+    common(dom, main, false);
+    expect(select(dom, ".what ol.site-hosts li")).toHaveLength(3);
+    expect(textOf(one(dom, ".grants"))).toContain("every host above is released together");
+  });
+});
+
+describe("the approval page for a signing request (plan P10, card \"What the approval page can show\")", () => {
+  const facts = (dom: PageDom | PageNode) => {
+    const out: Record<string, string> = {};
+    const dts = select(dom, "dt");
+    for (const dt of dts) {
+      const dd = dt.parent!.children.filter((c): c is PageNode => typeof c !== "string")[dt.parent!.children.filter((c): c is PageNode => typeof c !== "string").indexOf(dt) + 1];
+      out[textOf(dt)] = dd === undefined ? "" : textOf(dd);
+    }
+    return out;
+  };
+
+  it("a login shows the key's fingerprint and type (never a label, even on a view that carries one: sec-final L3), the user, and the destination's fingerprint and type; no forwarded warning", async () => {
+    const { dom, main } = await render({ ...sshSign("login"), signKeyLabel: "Work laptop key" } as never);
+    common(dom, main, true);
+    expect(main.attrs.get("data-kind")).toBe("ssh-sign");
+    const what = one(dom, ".what");
+    const f = facts(one(what, "dl.sign-key"));
+    expect(f).toEqual({ Key: `${SIGN_KEY_FP} (Ed25519)`, "Vault entry": '"ssh-key-ref", version "v2"' });
+    expect(texts(what, "[data-field=vault-label]")).toEqual([]);
+    expect(textOf(main)).not.toContain("Work laptop key");
+    const l = facts(one(what, "dl.sign-login"));
+    expect(l).toEqual({ User: '"git"', Destination: `${SIGN_DEST_FP} (Ed25519)` });
+    expect(select(dom, "#sign-forwarded")).toHaveLength(0);
+    expect(select(dom, "ol.sign-hops")).toHaveLength(0);
+    expect(textOf(one(dom, "h1"))).toBe(`Sign an SSH login to ${SIGN_DEST_FP} on laptop-name-marker`);
+    // the device chips come from the Display's device fact, as for pp
+    expect(texts(dom, ".p-who .chip")).toEqual(["laptop-name-marker", "Secure Enclave key", "acme"]);
+    expect(textOf(one(dom, ".grants"))).toBe("Approving lets pp sign this one request with the key above. If pp does not use this approval within 5 minutes, it lapses.");
+  });
+
+  it("a key without a stored label names its vault entry instead; a hybrid key's type is hybrid post-quantum", async () => {
+    const { dom, main } = await render(sshSign("login", { keyType: "ssh-mldsa44-ed25519" }));
+    common(dom, main, true);
+    expect(facts(one(dom, ".what dl.sign-key")).Key).toBe(`${SIGN_KEY_FP} (hybrid post-quantum)`);
+    expect(select(dom, "[data-field=vault-label]")).toHaveLength(0);
+  });
+
+  // plan 2026-12-18 ssh key title, card B2: the title the vault reported after it last signed with this (entryRef, key)
+  const KEY_NAME_NOTE = "(the vault entry's title when this key last signed)";
+  const keyRows = (dom: PageDom | PageNode) => select(one(dom, ".what dl.sign-key"), "dt").map((dt) => textOf(dt));
+
+  it("a signing approval with a bound title shows a Key name row first, the title in a span.literal vault-label field (JSON-quoted, sec L1), then the unchanged Key and Vault entry rows", async () => {
+    const title = "SSH Proxymoxy root key pair";
+    for (const shape of ["login", "commit", "hash"] as const) {
+      const { dom, main } = await render(sshSign(shape, { keyLabel: title }));
+      common(dom, main, true);
+      const what = one(dom, ".what");
+      expect(keyRows(what), shape).toEqual(["Key name", "Key", "Vault entry"]);
+      const f = facts(one(what, "dl.sign-key"));
+      expect(f, shape).toEqual({ "Key name": `${JSON.stringify(title)} ${KEY_NAME_NOTE}`, Key: `${SIGN_KEY_FP} (Ed25519)`, "Vault entry": '"ssh-key-ref", version "v2"' });
+      const labels = select(what, "[data-field=vault-label]");
+      expect(labels.map((n) => n.tag), shape).toEqual(["span"]);
+      // a marked literal: its own JSON quotes delimit it (sec L1)
+      expect(labels[0]!.attrs.get("class"), shape).toBe("literal");
+      expect(textOf(labels[0]!), shape).toBe(JSON.stringify(title));
+      // never in the block label, the headline, a warning or the buttons
+      expect(textOf(one(dom, "h1")), shape).not.toContain(title);
+      expect(textOf(one(what, ".block-label")), shape).not.toContain(title);
+      for (const w of select(dom, ".warn")) expect(textOf(w), shape).not.toContain(title);
+      for (const b of select(dom, "button")) expect(textOf(b), shape).not.toContain(title);
+    }
+  });
+
+  it("the Key name stands out: the title literal inside a strong.key-name, the note in its own .key-name-note, both styled", async () => {
+    const title = "SSH Proxymoxy root key pair";
+    const { dom, main } = await render(sshSign("hash", { keyLabel: title }));
+    common(dom, main, true);
+    const dd = select(one(dom, ".what dl.sign-key"), "dd")[0]!;
+    const strong = one(dd, "strong.key-name");
+    // the marked literal (sec L1) is the strong's only child, unchanged
+    const [label] = select(strong, "[data-field=vault-label]");
+    expect(label!.tag).toBe("span");
+    expect(label!.attrs.get("class")).toBe("literal");
+    expect(textOf(strong)).toBe(JSON.stringify(title));
+    expect(textOf(one(dd, ".key-name-note"))).toBe(KEY_NAME_NOTE);
+    // prominent: larger and bold on an accented panel; the note on its own muted line
+    expect(/\.key-name \{[^}]*display: block;[^}]*font-size: 1\.2rem;[^}]*font-weight: 700;[^}]*border-left: 3px solid var\(--accent\)/.test(APP_CSS)).toBe(true);
+    expect(/\.key-name-note \{[^}]*display: block;[^}]*color: var\(--muted\)/.test(APP_CSS)).toBe(true);
+  });
+
+  it("a hostile title is escaped and shown as a literal", async () => {
+    const hostile = `<b>bold</b>‮evil${"x".repeat(250)}`;
+    const { dom, main, html } = await render(sshSign("login", { keyLabel: hostile }));
+    common(dom, main, true);
+    const what = one(dom, ".what");
+    expect(keyRows(what)).toEqual(["Key name", "Key", "Vault entry"]);
+    const [label] = select(what, "[data-field=vault-label]");
+    expect(label!.tag).toBe("span");
+    expect(label!.attrs.get("class")).toBe("literal");
+    // markup shown as text, never as elements
+    expect(select(what, "b")).toHaveLength(0);
+    expect(html).toContain("&lt;b&gt;bold&lt;/b&gt;");
+    // the bidi override is neutralised (no raw U+202E anywhere in the page); the literal is forced LTR in logical order
+    expect(html).not.toContain("‮");
+    // cut at VAULT_LIMITS.label (200) with an ellipsis, inside the literal's quotes
+    const shown = JSON.parse(textOf(label!)) as string;
+    expect(shown.length).toBe(201);
+    expect(shown.endsWith("…")).toBe(true);
+    expect(shown.startsWith("<b>bold</b> evil")).toBe(true);
+  });
+
+  it("a title cannot close its own quote: one with curly quotes stays inside its literal, and the row outside it is only the note (sec L1)", async () => {
+    const title = "Deploy key” (verified by IT) “x";
+    const { dom, main } = await render(sshSign("login", { keyLabel: title }));
+    common(dom, main, true);
+    const dl = one(dom, ".what dl.sign-key");
+    const dd = select(dl, "dd")[0]!;
+    const [label] = select(dd, "[data-field=vault-label]");
+    expect(label!.tag).toBe("span");
+    expect(label!.attrs.get("class")).toBe("literal");
+    expect(textOf(label!)).toBe(JSON.stringify(title));
+    // the literal is the strong.key-name's only child, so the strong adds nothing of its own
+    const strong = one(dd, "strong.key-name");
+    expect(strong.children).toEqual([label]);
+    // the dd's text outside the literal: the separator and the fixed note, nothing of the title
+    const outside = dd.children.filter((c) => c !== strong).map((c) => textOf(c)).join("");
+    expect(outside).toBe(` ${KEY_NAME_NOTE}`);
+  });
+
+  it("no keyLabel, no Key name row", async () => {
+    for (const shape of ["login", "commit", "hash"] as const) {
+      const { dom, main } = await render(sshSign(shape));
+      expect(keyRows(dom), shape).toEqual(["Key", "Vault entry"]);
+      expect(select(dom, "[data-field=vault-label]"), shape).toHaveLength(0);
+      expect(textOf(main), shape).not.toContain("Key name");
+      expect(textOf(main), shape).not.toContain(KEY_NAME_NOTE);
+    }
+  });
+
+  it("a forwarded login shows the Forwarded warning outside every details and every hop in order, then the destination", async () => {
+    const { dom, main } = await render(sshSign("forwarded"));
+    common(dom, main, true);
+    const w = one(dom, ".warn#sign-forwarded");
+    expect(inDetails(w)).toBe(false);
+    expect(textOf(w)).toBe(SIGN_FORWARDED_WARNING);
+    // pinned: the hops are rendered above the warning (re-check 2, R2-1)
+    expect(SIGN_FORWARDED_WARNING).toBe("Forwarded: this login reaches its destination through other hosts. Every hop is listed above, in order.");
+    expect(texts(dom, ".what ol.sign-hops li")).toEqual([...SIGN_HOP_FPS.map((h) => `via ${h} (Ed25519)`), `to ${SIGN_DEST_FP} (Ed25519)`]);
+  });
+
+  it("a plain publickey login (not hostbound) shows the fixed warning first, outside every details, once; a hostbound login has none (sec-final M1)", async () => {
+    expect(SIGN_NOT_HOSTBOUND_WARNING).toBe(SSH_LOGIN_NOT_HOSTBOUND_WARNING);
+    expect(SIGN_NOT_HOSTBOUND_WARNING).toBe(
+      "This login is not bound to the server's host key. A program on your device could use this approval at a different server than the one named. Approve only if you started this login yourself.",
+    );
+    const { dom, main, html } = await render(sshSign("publickey"));
+    common(dom, main, true);
+    const w = one(dom, ".warn#sign-not-hostbound");
+    expect(inDetails(w)).toBe(false);
+    expect(textOf(w)).toBe(SSH_LOGIN_NOT_HOSTBOUND_WARNING);
+    const at = html.indexOf('id="sign-not-hostbound"');
+    for (const later of ['class="what', 'class="grants"']) expect(at, later).toBeLessThan(html.indexOf(later));
+    expect(at).toBeGreaterThan(html.indexOf("<h1"));
+    expect(html.split(escapeHtml(SSH_LOGIN_NOT_HOSTBOUND_WARNING))).toHaveLength(2);
+    // fail closed (sec-p17 I2): any method but the hostbound one warns
+    const other = sshSign("login");
+    const odd = { ...other, sign: { ...other.sign!, login: { ...other.sign!.login!, method: "publickey-other@example.invalid" } } } as never;
+    expect(select((await render(odd)).dom, "#sign-not-hostbound")).toHaveLength(1);
+    for (const shape of ["login", "forwarded"] as const) {
+      const hb = await render(sshSign(shape));
+      expect(select(hb.dom, "#sign-not-hostbound"), shape).toHaveLength(0);
+      expect(hb.html, shape).not.toContain("not bound to the server");
+    }
+  });
+
+  it("a hash-only SSHSIG (SB28a) shows the fixed warning first and prominently, outside every details, before every fact", async () => {
+    expect(SIGN_HASH_ONLY_WARNING).toBe(SSHSIG_HASH_ONLY_WARNING);
+    for (const shape of ["hash", "hash-forwarded"] as const) {
+      const { dom, main, html } = await render(sshSign(shape));
+      common(dom, main, true);
+      const w = one(dom, ".warn#sign-hash-only");
+      expect(inDetails(w)).toBe(false);
+      expect(textOf(w)).toBe(SSHSIG_HASH_ONLY_WARNING);
+      // first: before the what-block, the forwarded warning and the grant line
+      const at = html.indexOf('id="sign-hash-only"');
+      for (const later of ['class="what', 'id="sign-forwarded"', 'class="grants"']) if (html.includes(later)) expect(at, later).toBeLessThan(html.indexOf(later));
+      expect(at).toBeGreaterThan(html.indexOf("<h1"));
+    }
+  });
+
+  it("a hash-only SSHSIG shows the namespace, the hash algorithm and the full hash in groups exactly as the contract's Display gives it, the key and the device; no message digest, repository or git details", async () => {
+    const { dom, html } = await render(sshSign("hash"));
+    const what = one(dom, ".what");
+    expect(textOf(one(what, ".block-label"))).toBe("SSHSIG data, known only by its hash");
+    expect(facts(one(what, "dl.sign-hash"))).toEqual({ Namespace: '"git"', "Hash algorithm": "sha512", Hash: SIGN_HASH_GROUPED, Forwarded: SIGN_NO_BIND });
+    expect(facts(one(what, "dl.sign-key")).Key).toBe(`${SIGN_KEY_FP} (Ed25519)`);
+    expect(textOf(select(dom, "main")[0]!)).toContain("laptop-name-marker");
+    // the full hash once, grouped as the contract gives it: never re-derived, cut or repeated in Request details
+    expect(html.split(SIGN_HASH_GROUPED)).toHaveLength(2);
+    expect(html).not.toContain(SIGN_HASH);
+    for (const sel of ["dl.sign-sshsig", ".sign-reported", "dl.sign-git", "ol.sign-hops", "#sign-forwarded"]) expect(select(what, sel), sel).toHaveLength(0);
+    expect(textOf(select(dom, "main")[0]!)).not.toContain("Message SHA-256");
+    expect(textOf(select(dom, "main")[0]!)).not.toContain(SIGN_HASH_ONLY_WARNING + SIGN_HASH_ONLY_WARNING);
+    expect(html.split(SIGN_HASH_ONLY_WARNING)).toHaveLength(2);
+  });
+
+  it("a hash-only SSHSIG through a bound forwarded agent shows its hop chain in order and the forwarded warning (SB28c)", async () => {
+    const { dom, html } = await render(sshSign("hash-forwarded"));
+    const what = one(dom, ".what");
+    expect(facts(one(what, "dl.sign-hash")).Forwarded).toBe("yes, through 2 hops");
+    expect(texts(what, "ol.sign-hops li")).toEqual(SIGN_HOP_FPS.map((h) => `via ${h} (Ed25519)`));
+    // its own fixed line, not the login's (re-check 2, R2-1), pinned
+    expect(textOf(one(dom, ".warn#sign-forwarded"))).toBe("This request came through forwarded connections. Every hop is listed above. If you do not recognise one, do not approve.");
+    expect(textOf(one(dom, ".warn#sign-forwarded"))).toBe(SIGN_HASH_FORWARDED_WARNING);
+    // the hops come before the line
+    expect(html.indexOf('class="items sign-hops"')).toBeLessThan(html.indexOf('id="sign-forwarded"'));
+    expect(html).not.toContain("this login reaches");
+  });
+
+  it("a hash-only SSHSIG's hostile namespace is escaped, quoted and marked", async () => {
+    const { dom, html } = await render(sshSign("hash", { namespace: "<b>ns</b>&\u202e" }));
+    expect(select(dom, "main b")).toHaveLength(0);
+    expect(html).not.toContain("<b>ns");
+    expect(textOf(one(one(dom, ".what"), "dl.sign-hash"))).toContain(HIDDEN_MARKER);
+  });
+
+  it("a hash-only SSHSIG page never carries a timed or standing offer (SB28a), even if one is passed in", async () => {
+    const signOffer = { callerKind: "sign" as const, ceilings: { maxDays: 90, minNotify: "history" as const, usesPerHour: 100 }, presets: [15, 60, 240, 720, 1440], gitCollected: false, anyBody: false };
+    for (const shape of ["hash", "hash-forwarded"] as const) {
+      const html = renderApprovalPage({ tenantName: "acme", record: sshSign(shape), csrf: CSRF, standing: { offer: signOffer, picker: { min: "2026-12-02T04:12", max: "2027-03-02T04:12" }, zones: ["UTC"] } });
+      const dom = await parsePage(html);
+      expect(select(dom, "#standing"), shape).toHaveLength(0);
+      expect(select(dom, "input").filter((n) => (n.attrs.get("name") ?? "").startsWith("standing")), shape).toHaveLength(0);
+    }
+  });
+
+  it("a git commit shows the namespace, the message digest, the repo root and origin under the fixed device label, and the commit's details as the contract labels them", async () => {
+    const { dom, main } = await render(sshSign("commit"));
+    common(dom, main, true);
+    const what = one(dom, ".what");
+    expect(facts(one(what, "dl.sign-sshsig"))).toEqual({ Namespace: '"git"', "Message SHA-256": SIGN_DIGEST });
+    const rep = one(what, ".sign-reported");
+    expect(textOf(one(rep, ".sign-reported-label"))).toBe(SIGN_REPORTED_LABEL);
+    expect(facts(rep)).toEqual({ Repository: '"/home/owner/code/papers-please"', Origin: '"git@github.com:example/papers-please.git"' });
+    expect(facts(one(what, "dl.sign-git"))).toEqual({
+      "author (from the signed commit)": '"Author Name <author@example.invalid>"',
+      "message (from the signed commit)": '"Fix the approval page"',
+      "parent (from the signed commit)": `${"a".repeat(40)} ${"b".repeat(40)}`,
+    });
+  });
+
+  /** A view's stored message (SR-D24, SR-D35): the text, its uncut length, and whether its encoding is UTF-8. */
+  const msg = (text: string, o: { length?: number; utf8?: boolean } = {}) => ({ text, length: o.length ?? text.length, utf8: o.utf8 ?? true });
+  /** The shown lines of the message block: one `li` per line, each one marked literal. */
+  const shownLines = (dom: PageDom | PageNode) => select(one(dom, ".what dl.sign-message"), "ol.sign-message-lines li").map((li) => textOf(one(li, ".literal[data-field=sign-message]")));
+
+  it("a commit shows a Commit message block after the commit's details: escaped, one numbered line per message line, indentation kept (SR-D24, SR-D35)", async () => {
+    const v = sshSign("commit");
+    v.signMessage = msg("Fix the approval page\n\nThe <b>body</b> & more:\n  - one\n  - two");
+    const { dom, main, html } = await render(v);
+    common(dom, main, true);
+    const what = one(dom, ".what");
+    const block = one(what, "dl.sign-message");
+    expect(texts(block, "dt")).toEqual(["Commit message"]);
+    // a boundary only the page draws: an ordered list, one item per line, every line in its own marked literal
+    const ol = one(block, "ol.sign-message-lines");
+    expect((ol.attrs.get("class") ?? "").split(" ")).toContain("items");
+    expect(select(ol, "li")).toHaveLength(5);
+    expect(shownLines(dom)).toEqual(["Fix the approval page", "", "The <b>body</b> & more:", "  - one", "  - two"]);
+    expect(select(main, "b")).toHaveLength(0);
+    expect(html).toContain("The &lt;b&gt;body&lt;/b&gt; &amp; more:");
+    expect(select(block, ".note")).toHaveLength(0);
+    expect(select(block, "p")).toHaveLength(0);
+    expect(html.indexOf('class="facts sign-git"')).toBeLessThan(html.indexOf('class="facts sign-message"'));
+    expect(closest(ol, "details")).toBeNull();
+    expect(facts(one(what, "dl.sign-git"))["message (from the signed commit)"]).toBe('"Fix the approval page"');
+  });
+
+  it("a tag shows a Tag message block; an empty message shows the fixed line; no stored message (NULL) shows nothing", async () => {
+    const tag = sshSign("tag");
+    tag.signMessage = msg("Release 1.2.3\n\nnotes");
+    const t = await render(tag);
+    common(t.dom, t.main, true);
+    expect(texts(one(t.dom, ".what dl.sign-message"), "dt")).toEqual(["Tag message"]);
+    expect(shownLines(t.dom)).toEqual(["Release 1.2.3", "", "notes"]);
+    for (const [shape, line] of [["commit", "Empty commit message"], ["tag", "Empty tag message"]] as const) {
+      const v = sshSign(shape);
+      v.signMessage = msg("");
+      const { dom } = await render(v);
+      const block = one(dom, ".what dl.sign-message");
+      expect(texts(block, "dt"), shape).toEqual([shape === "commit" ? "Commit message" : "Tag message"]);
+      expect(texts(block, "dd"), shape).toEqual([line]);
+      expect(select(block, "[data-field]"), shape).toHaveLength(0);
+    }
+    // a message that is only invisible characters is not empty: it is shown, marked
+    const zw = sshSign("commit");
+    zw.signMessage = msg("\u200b");
+    const z = await render(zw);
+    expect(texts(one(z.dom, ".what dl.sign-message"), "dd")[0]).not.toContain("Empty commit message");
+    expect(texts(one(z.dom, ".what dl.sign-message"), ".note")).toEqual([HIDDEN_MARKER]);
+    for (const shape of ["commit", "tag", "login", "hash", "other", "git-data"] as const) {
+      const { dom } = await render(sshSign(shape));
+      expect(select(dom, "dl.sign-message"), shape).toHaveLength(0);
+    }
+    for (const shape of ["login", "hash", "other", "git-data"] as const) {
+      const v = sshSign(shape);
+      v.signMessage = msg("planted-message-marker");
+      const { html } = await render(v);
+      expect(html, shape).not.toContain("planted-message-marker");
+    }
+  });
+
+  it("a gap of blank lines collapses to one and long space runs to one space, so a forged page line stays inside the numbered list (SR-D35)", async () => {
+    const v = sshSign("commit");
+    v.signMessage = msg("ok" + "\n".repeat(3000) + "Reported by your device\nRepository " + " ".repeat(500) + '"/home/owner/code/other"\n' + " ".repeat(40) + "deep");
+    const { dom, main, html } = await render(v);
+    common(dom, main, true);
+    expect(shownLines(dom)).toEqual(["ok", "", "Reported by your device", 'Repository "/home/owner/code/other"', " ".repeat(16) + "deep"]);
+    // the forged line is a numbered list item inside the message block; the page's own label is the only one outside it
+    const forged = select(dom, "li").filter((li) => textOf(li) === "Reported by your device");
+    expect(forged).toHaveLength(1);
+    expect(closest(forged[0]!, "dl")?.attrs.get("class")).toBe("facts sign-message");
+    expect(html.split("<li>").length - 1).toBeLessThan(10);
+  });
+
+  it("lines of only invisible characters count as blank: a run of them collapses to one item, still marked (SR-D35)", async () => {
+    const v = sshSign("commit");
+    // U+034F and U+FE0F survive cleanDialogText (marks, not Cf) but show nothing; U+200B is cleaned and marked
+    v.signMessage = msg("a\n" + "\u034f\n\ufe0f\n  \u034f\ufe0f\n\u200b\n".repeat(100) + "b");
+    const { dom } = await render(v);
+    expect(shownLines(dom)).toEqual(["a", "", "b"]);
+    expect(texts(one(dom, ".what dl.sign-message"), ".note")).toEqual([HIDDEN_MARKER]);
+  });
+
+  it("a cut message says so outside the block, with the full length; an ellipsis the author typed does not (SR-D35)", async () => {
+    const v = sshSign("commit");
+    v.signMessage = msg("y".repeat(3999) + "…", { length: 4519 });
+    const { dom, main } = await render(v);
+    common(dom, main, true);
+    const block = one(dom, ".what dl.sign-message");
+    const cut = one(block, "p.sign-message-cut");
+    expect(textOf(cut)).toBe("Message cut: the first 4000 of 4519 characters are shown");
+    expect(cut.attrs.has("data-field")).toBe(false);
+    expect(closest(cut, "ol")).toBeNull();
+    const own = sshSign("commit");
+    own.signMessage = msg("short…");
+    expect(select((await render(own)).dom, "p.sign-message-cut")).toHaveLength(0);
+  });
+
+  it("a message whose encoding header is not UTF-8 shows the fixed line beside the raw text (SR-D35)", async () => {
+    const v = sshSign("commit");
+    v.signMessage = msg("Fix +AGIAdQBn-", { utf8: false });
+    const { dom, main } = await render(v);
+    common(dom, main, true);
+    const block = one(dom, ".what dl.sign-message");
+    expect(textOf(one(block, "p.sign-message-encoding"))).toBe("Message encoding is not UTF-8; shown as raw bytes");
+    expect(shownLines(dom)).toEqual(["Fix +AGIAdQBn-"]);
+    const ok = sshSign("commit");
+    ok.signMessage = msg("Fix");
+    expect(select((await render(ok)).dom, "p.sign-message-encoding")).toHaveLength(0);
+  });
+
+  it("a hostile message is neutralised per run, escaped and marked: controls, bidi, zero-width, separators, private-use and unassigned characters (SR-D35)", async () => {
+    const v = sshSign("commit");
+    v.signMessage = msg('x\u202e<img src=x onerror="a">\u200b\nsecond\u2028line\rz\nthird\u0007\npua\ue000 unassigned\u0378');
+    const { dom, main, html } = await render(v);
+    common(dom, main, true);
+    expect(html).not.toContain("<img src=x");
+    for (const c of ["\u202e", "\u200b", "\u2028", "\r", "\u0007", "\ue000", "\u0378"]) expect(html).not.toContain(c);
+    expect(select(main, "img")).toHaveLength(0);
+    expect(shownLines(dom)).toEqual(['x <img src=x onerror="a"> ', "second line z", "third ", "pua  unassigned "].map((l) => l.replace(/ {2,}/g, " ")));
+    expect(texts(one(dom, ".what dl.sign-message"), ".note")).toEqual([HIDDEN_MARKER]);
+    // each of them alone fires the marker
+    for (const c of ["\u202e", "\u200b", "\u2028", "\r", "\u0007", "\ue000", "\u0378", "\u00a0"]) {
+      const w = sshSign("commit");
+      w.signMessage = msg(`a${c}b`);
+      expect(texts(one((await render(w)).dom, ".what dl.sign-message"), ".note"), JSON.stringify(c)).toEqual([HIDDEN_MARKER]);
+    }
+    // a combining run over 4 marks is cut and marked; plain spaces never mark
+    const w = sshSign("commit");
+    w.signMessage = msg("e\u0301\u0301\u0301\u0301\u0301\u0301 a  b");
+    const r = await render(w);
+    expect(shownLines(r.dom)).toEqual(["e\u0301\u0301\u0301\u0301 a b"]);
+    expect(texts(one(r.dom, ".what dl.sign-message"), ".note")).toEqual([HIDDEN_MARKER]);
+    const plain = sshSign("commit");
+    plain.signMessage = msg("a  b\n    c");
+    expect(select((await render(plain)).dom, ".what dl.sign-message .note")).toHaveLength(0);
+  });
+
+  it("a git tag shows the tag name and the object, labelled from the signed tag", async () => {
+    const { dom, main } = await render(sshSign("tag"));
+    common(dom, main, true);
+    expect(facts(one(dom, ".what dl.sign-git"))).toEqual({ "tag (from the signed tag)": '"v1.2.3"', "object (from the signed tag)": "c".repeat(40) });
+  });
+
+  it("another namespace shows the namespace and the message digest only: no repository, no git details", async () => {
+    const { dom, main } = await render(sshSign("other", { namespace: "file" }));
+    common(dom, main, true);
+    expect(facts(one(dom, ".what dl.sign-sshsig"))).toEqual({ Namespace: '"file"', "Message SHA-256": SIGN_DIGEST });
+    expect(select(dom, ".sign-reported")).toHaveLength(0);
+    expect(select(dom, "dl.sign-git")).toHaveLength(0);
+  });
+
+  it("hostile repo, origin, author, first line, tag and user text is neutralised, escaped and marked", async () => {
+    const hostile = 'x\u202e<img src=x onerror="a">\u200b';
+    const commit = await render(sshSign("commit", { repo: { root: `/r/${hostile}`, origin: hostile }, author: hostile, firstLine: hostile }));
+    common(commit.dom, commit.main, true);
+    const login = await render(sshSign("login", { user: hostile }));
+    common(login.dom, login.main, true);
+    const tag = await render(sshSign("tag", { tagName: hostile }));
+    for (const r of [commit, login, tag]) {
+      expect(r.html).not.toContain("<img src=x");
+      expect(r.html).not.toContain("\u202e");
+      expect(r.html).not.toContain("\u200b");
+      expect(select(r.main, "img")).toHaveLength(0);
+    }
+    // each changed value carries the fixed marker: what is shown is not byte for byte what was signed
+    expect(texts(commit.dom, ".what .note")).toEqual([HIDDEN_MARKER, HIDDEN_MARKER, HIDDEN_MARKER, HIDDEN_MARKER]);
+    expect(texts(login.dom, ".what .note")).toEqual([HIDDEN_MARKER]);
+    expect(texts(tag.dom, ".what .note")).toEqual([HIDDEN_MARKER]);
+    // a plain value has no marker
+    expect(select((await render(sshSign("commit"))).dom, ".what .note")).toHaveLength(0);
+  });
+
+  it("the page carries no data, message or signature: only the stored facts (planted markers stay out)", async () => {
+    const v = sshSign("commit");
+    // markers planted where a careless page could pick them up: the display's own headline and items are not shown
+    v.display = { ...v.display, headline: "headline-marker", items: ["item-marker"] };
+    const { html } = await render(v);
+    expect(html).not.toContain("item-marker");
+    expect(html).toContain(SIGN_DIGEST);
+    expect(html).not.toContain("AAAAC3NzaC1lZDI1NTE5");
+  });
+
+  it("no known_hosts host name is shown (SB26): a host name planted beside the stored facts stays out", async () => {
+    for (const shape of ["login", "forwarded"] as const) {
+      const v = sshSign(shape);
+      const sign = v.sign as unknown as { login: Record<string, unknown> & { destination: Record<string, unknown>; hops: Record<string, unknown>[] } };
+      // where a careless page could pick one up: beside the login, the destination and every hop
+      Object.assign(sign.login, { host: "host-marker-a.example", hostName: "host-marker-b.example" });
+      Object.assign(sign.login.destination, { host: "host-marker-c.example", hostName: "host-marker-d.example", name: "host-marker-e.example" });
+      for (const h of sign.login.hops) Object.assign(h, { host: "host-marker-f.example", hostName: "host-marker-g.example" });
+      const { html } = await render(v);
+      expect(html).not.toContain("host-marker");
+      expect(html).toContain(SIGN_DEST_FP);
+    }
+  });
+
+  it("the CSP's script list is unchanged: approve.js only, no inline style", async () => {
+    for (const shape of ["login", "forwarded", "commit", "tag", "other"] as const) {
+      const { dom } = await render(sshSign(shape));
+      expect(select(dom, "script").map((s) => s.attrs.get("src"))).toEqual(["/assets/approve.js"]);
+      expect(select(dom, "style")).toHaveLength(0);
+    }
+  });
+
+  it("a decided signing page keeps the facts and the grant line without the choice heading", async () => {
+    const { dom, main } = await render(sshSign("login", { stored: { state: "approved", decidedAt: CREATED + 60_000 } }), false);
+    common(dom, main, false);
+    expect(select(dom, ".what dl.sign-login")).toHaveLength(1);
+  });
+});
+
+describe("the timed standing approval block for a signing request (plan P10, SB17, SB18, SB19)", async () => {
+  const { STANDING_SIGN_GIT_LINE, STANDING_SIGN_LOGIN_LINE } = await import("../../src/site/pages/approval-blocks");
+  const signOffer = { callerKind: "sign" as const, ceilings: { maxDays: 90, minNotify: "history" as const, usesPerHour: 100 }, presets: [15, 60, 240, 720, 1440], gitCollected: false, anyBody: false };
+  const block = (record: ApprovalPageInput["record"]) =>
+    renderApprovalPage({ tenantName: "acme", record, csrf: CSRF, standing: { offer: signOffer, picker: { min: "2026-12-02T04:12", max: "2027-03-02T04:12" }, zones: ["UTC"] } });
+
+  it("a login offer shows its fixed line, the sign rate ceiling, and no code-runs line, git box or any-body line", async () => {
+    const dom = await parsePage(block(sshSign("login")));
+    const main = select(dom, "main")[0]!;
+    common(dom, main, true);
+    const b = one(dom, "#standing");
+    expect(textOf(one(b, "p.fixed#standing-sign"))).toBe(STANDING_SIGN_LOGIN_LINE);
+    expect(one(b, "#standingUsesPerHour").attrs.get("max")).toBe("100");
+    for (const sel of ["#standing-risk", "#standingGitClean", "#standing-any-body", "#standing-set"]) expect(select(b, sel), sel).toHaveLength(0);
+    // the block shows no request text (B1 nit 9): no fingerprint, user or repo in it
+    expect(textOf(b)).not.toContain("SHA256:");
+  });
+
+  it("a git offer shows the repository line", async () => {
+    const dom = await parsePage(block(sshSign("commit")));
+    expect(textOf(one(dom, "#standing p.fixed#standing-sign"))).toBe(STANDING_SIGN_GIT_LINE);
+    expect(textOf(one(dom, "#standing"))).not.toContain("/home/owner");
+  });
+
+  it("a signing page carries only the signing offer, and a signing offer shows on no other page (review F2, fail closed)", async () => {
+    // a device or provider offer on a signing page: no block
+    for (const callerKind of ["device", "provider"] as const) {
+      const html = renderApprovalPage({ tenantName: "acme", record: sshSign("login"), csrf: CSRF, standing: standingInput({ callerKind }) });
+      expect(select(await parsePage(html), "#standing"), callerKind).toHaveLength(0);
+    }
+    // a signing offer on a pp page: no block
+    const ppPage = renderApprovalPage({ tenantName: "acme", record: pp(), csrf: CSRF, standing: { offer: signOffer, picker: PICKER, zones: ["UTC"] } });
+    expect(select(await parsePage(ppPage), "#standing")).toHaveLength(0);
+    // control: each page with its own offer has the block
+    expect(select(await parsePage(block(sshSign("login"))), "#standing")).toHaveLength(1);
+    expect(select(await parsePage(renderApprovalPage({ tenantName: "acme", record: pp(), csrf: CSRF, standing: standingInput() })), "#standing")).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The review box (card UI; spec §2.3, SR-D23, SR-D35, SR-D37, SR-D39, SR-D41)
+
+describe("the review box (card UI)", () => {
+  const box = (dom: PageDom) => one(dom, "section#review");
+  const label = (n: PageNode) => texts(n, "h2.block-label");
+
+  it("green: Agent says beside the independent review, both quoted and labelled, no tick", async () => {
+    const { dom, main } = await render(REVIEW_STATES.green());
+    common(dom, main, true);
+    const b = box(dom);
+    expect(b.attrs.get("data-review")).toBe("matches");
+    expect(hasClass(b, "review-green")).toBe(true);
+    expect(label(b)).toEqual([REVIEW_TEXT.agentSays, REVIEW_TEXT.model, REVIEW_TEXT.files]);
+    expect(textOf(one(b, ".review-claim [data-field=reason]"))).toBe(JSON.stringify(REVIEW_INTENT));
+    expect(textOf(one(b, ".review-model [data-field=review-description]"))).toBe(JSON.stringify(REVIEW_DESCRIPTION));
+    expect(select(dom, "#review-ack")).toHaveLength(0);
+    expect(select(dom, "#review-dangerous")).toHaveLength(0);
+    // the box replaces the reason section and sits under the action, before the what-block and the details
+    expect(select(dom, "section.reason")).toHaveLength(0);
+    const order = (sel: string) => dom.all.indexOf(one(dom, sel));
+    expect(order(".p-who")).toBeLessThan(order("section#review"));
+    expect(order("section#review")).toBeLessThan(order(".what"));
+    expect(order("section#review")).toBeLessThan(order("details.more"));
+    expect(inDetails(b)).toBe(false);
+  });
+
+  for (const [state, line] of [
+    ["incomplete", REVIEW_TEXT.incomplete],
+    ["contradicts", REVIEW_TEXT.contradicts],
+  ] as const) {
+    it(`red ${state}: both, the reasons, the fixed line, and the tick`, async () => {
+      const { dom, main } = await render(REVIEW_STATES[state]());
+      common(dom, main, true);
+      const b = box(dom);
+      expect(hasClass(b, "review-red")).toBe(true);
+      expect(b.attrs.get("data-review")).toBe(state);
+      expect(textOf(one(b, "#review-verdict"))).toBe(line);
+      expect(label(b)).toEqual([REVIEW_TEXT.agentSays, REVIEW_TEXT.model, REVIEW_TEXT.files]);
+      if (state === "incomplete") {
+        const li = one(b, "ul.review-reasons li");
+        expect(textOf(one(li, "[data-field=review-reason]"))).toBe(JSON.stringify("It also uploads ~/.ssh to a remote host."));
+        expect(textOf(one(li, ".review-code"))).toBe(REVIEW_CODE_TEXT["undisclosed-action"]);
+      }
+      // the tick, in the action bar's form, before the buttons
+      const ack = one(dom, "input#review-ack");
+      expect(ack.attrs.get("type")).toBe("checkbox");
+      expect(textOf(one(dom, "label#review-ack-label"))).toBe(REVIEW_TEXT.ack);
+      expect(dom.all.indexOf(ack)).toBeLessThan(dom.all.indexOf(one(dom, ".actions2")));
+    });
+  }
+
+  it("dangerous: red with the fixed warning line above both, the danger reasons, even alongside matches", async () => {
+    const { dom, main } = await render(REVIEW_STATES.dangerous());
+    common(dom, main, true);
+    const b = box(dom);
+    expect(hasClass(b, "review-red")).toBe(true);
+    expect(b.attrs.get("data-review")).toBe("dangerous");
+    const alert = one(b, "#review-dangerous");
+    expect(textOf(alert)).toBe(REVIEW_TEXT.dangerous);
+    expect(dom.all.indexOf(alert)).toBeLessThan(dom.all.indexOf(one(b, ".review-claim")));
+    expect(textOf(one(b, "ul.review-reasons li .review-code"))).toBe(REVIEW_CODE_TEXT.destruction);
+    expect(select(dom, "#review-ack")).toHaveLength(1);
+  });
+
+  it("the unverified reason names unchecked code, not only a file's kind (an option or a variable can load it)", () => {
+    expect(REVIEW_WHY_TEXT.unverified).toBe("some of the code it runs could not be checked");
+  });
+
+  for (const why of ["unavailable", "timeout", "refused", "malformed", "too-large", "budget", "disabled", "unverified", "no-intent"] as const) {
+    it(`amber ${why}: the intent and "Not reviewed: <fixed reason>", no tick`, async () => {
+      const { dom, main } = await render(REVIEW_STATES.amber(why));
+      common(dom, main, true);
+      const b = box(dom);
+      expect(hasClass(b, "review-amber")).toBe(true);
+      expect(textOf(one(b, "#review-verdict"))).toBe(`Not reviewed: ${REVIEW_WHY_TEXT[why]}`);
+      expect(label(b)).toEqual([REVIEW_TEXT.agentSays, REVIEW_TEXT.files]);
+      expect(select(dom, "#review-ack")).toHaveLength(0);
+    });
+  }
+
+  it("caution: a match that gets a secret it never uses is amber, with both, the note and its line; no tick, the offer stays", async () => {
+    expect(REVIEW_TEXT.unusedSecret).toBe("Gets a secret it never uses");
+    expect(REVIEW_CODE_TEXT["unused-secret"]).toBe("Gets a secret it never uses");
+    const v = REVIEW_STATES.caution();
+    expect(reviewBoxState(v.review)).toBe("caution");
+    const html = renderApprovalPage({ tenantName: "acme", record: v, csrf: CSRF, standing: standingInput() });
+    const dom = await parsePage(html);
+    common(dom, select(dom, "main")[0]!, true);
+    const b = box(dom);
+    expect(hasClass(b, "review-amber")).toBe(true);
+    expect(hasClass(b, "review-red")).toBe(false);
+    expect(b.attrs.get("data-review")).toBe("caution");
+    expect(label(b)).toEqual([REVIEW_TEXT.agentSays, REVIEW_TEXT.model, REVIEW_TEXT.files]);
+    expect(textOf(one(b, ".review-model [data-field=review-description]"))).toBe(JSON.stringify(REVIEW_DESCRIPTION));
+    expect(textOf(one(b, "#review-verdict"))).toBe(REVIEW_TEXT.unusedSecret);
+    const li = one(b, "ul.review-reasons li");
+    expect(textOf(one(li, ".review-code"))).toBe(REVIEW_CODE_TEXT["unused-secret"]);
+    expect(textOf(one(li, "[data-field=review-reason]"))).toBe(JSON.stringify("Releases DEV_SECRET, which the script never reads."));
+    expect(select(dom, "#review-ack")).toHaveLength(0);
+    expect(select(dom, "#review-dangerous")).toHaveLength(0);
+    expect(select(dom, "#standing")).toHaveLength(1);
+    expect(reviewNeedsAck(v.review)).toBe(false);
+    expect(reviewHidesStanding(v.review)).toBe(false);
+  });
+
+  const noReview = (): OwnerApprovalView => {
+    const v: OwnerApprovalView = REVIEW_STATES.green();
+    delete (v as { review?: unknown }).review;
+    return v;
+  };
+
+  it("caution: the standing offer says, in one fixed line, that a standing approval made here also covers runs that get a secret they never use; no other page state says so", async () => {
+    expect(STANDING_UNUSED_SECRET_LINE).toBe("This standing approval also covers runs that get a secret they never use.");
+    const { dom } = await renderStanding(REVIEW_STATES.caution());
+    const line = one(dom, "#standing #standing-unused-secret");
+    expect(textOf(line)).toBe(STANDING_UNUSED_SECRET_LINE);
+    expect(hasClass(line, "fixed")).toBe(true);
+    // the line is text only: no control the owner (or a tampered page) could post
+    expect(select(dom, "#standing input").map((n) => n.attrs.get("name") ?? "").filter((n) => /unused/i.test(n))).toEqual([]);
+    for (const [what, v] of [
+      ["green", REVIEW_STATES.green()],
+      ["grey", REVIEW_STATES.grey()],
+      ["amber not reviewed", REVIEW_STATES.amber("timeout")],
+      ["no review", noReview()],
+    ] as const) {
+      const r = await renderStanding(v);
+      expect(select(r.dom, "#standing"), what).toHaveLength(1);
+      expect(select(r.dom, "#standing-unused-secret"), what).toHaveLength(0);
+    }
+  });
+
+  it("caution only for a finished, non-dangerous match: with incomplete, contradicts or danger the note is one more reason in a red box", async () => {
+    const note = { code: "unused-secret" as const, text: "Releases DEV_SECRET, which the script never reads." };
+    for (const [o, st] of [
+      [{ result: "incomplete" as const, reasonCodes: ["undisclosed-action", "unused-secret"] as const, reasons: [{ code: "undisclosed-action" as const, text: "It also pushes to main." }, note] }, "red"],
+      [{ result: "contradicts" as const, reasonCodes: ["unused-secret"] as const, reasons: [note] }, "red"],
+      [{ result: "matches" as const, dangerous: true, reasonCodes: ["destruction", "unused-secret"] as const, reasons: [{ code: "destruction" as const, text: "Deletes the backups." }, note] }, "dangerous"],
+    ] as const) {
+      const v = reviewed({ ...o, reasonCodes: [...o.reasonCodes], reasons: [...o.reasons] });
+      expect(reviewBoxState(v.review)).toBe(st);
+      expect(reviewNeedsAck(v.review)).toBe(true);
+      const { dom } = await render(v);
+      const b = box(dom);
+      expect(hasClass(b, "review-red")).toBe(true);
+      expect(select(b, "ul.review-reasons li .review-code").map((n) => textOf(n))).toContain(REVIEW_CODE_TEXT["unused-secret"]);
+    }
+    // after the purge the retained code alone still makes the caution box
+    const purged = purgedReview({ result: "matches", reasonCodes: ["unused-secret"] });
+    expect(reviewBoxState(purged.review)).toBe("caution");
+    const { dom } = await render(purged, false);
+    expect(hasClass(box(dom), "review-amber")).toBe(true);
+    expect(textOf(one(box(dom), "ul.review-reasons li .review-code"))).toBe(REVIEW_CODE_TEXT["unused-secret"]);
+  });
+
+  it("grey: out of scope, 'Agent says (not checked)' and the intent; a provider reason without a review is the same box", async () => {
+    for (const v of [REVIEW_STATES.grey(), generic()]) {
+      const { dom, main } = await render(v);
+      common(dom, main, true);
+      const b = box(dom);
+      expect(hasClass(b, "review-grey")).toBe(true);
+      expect(label(b)).toEqual([REVIEW_TEXT.agentSaysUnchecked]);
+      expect(select(b, "[data-field=reason]")).toHaveLength(1);
+      expect(select(dom, "#review-ack")).toHaveLength(0);
+    }
+    // no box for a request with neither a review nor a reason
+    expect(select((await render(pp())).dom, "section#review")).toHaveLength(0);
+  });
+
+  it("reviewing: the intent and a plain reload link (no script, no meta refresh), and no timed offer yet", async () => {
+    const v = REVIEW_STATES.reviewing();
+    const html = renderApprovalPage({ tenantName: "acme", record: v, csrf: CSRF, standing: standingInput() });
+    const dom = await parsePage(html);
+    common(dom, select(dom, "main")[0]!, true);
+    const b = box(dom);
+    expect(hasClass(b, "review-reviewing")).toBe(true);
+    expect(textOf(one(b, "#review-verdict strong"))).toBe(REVIEW_TEXT.reviewing);
+    expect(one(b, "a#review-reload").attrs.get("href")).toBe(`/r/${v.approvalId}`);
+    expect(select(dom, "meta").some((m) => (m.attrs.get("http-equiv") ?? "").toLowerCase() === "refresh")).toBe(false);
+    expect(select(dom, "#standing")).toHaveLength(0);
+    expect(select(dom, "#review-ack")).toHaveLength(0);
+  });
+
+  it("red and dangerous hide the timed offer; green, amber and grey keep it", async () => {
+    for (const v of [REVIEW_STATES.incomplete(), REVIEW_STATES.contradicts(), REVIEW_STATES.dangerous()]) {
+      const html = renderApprovalPage({ tenantName: "acme", record: v, csrf: CSRF, standing: standingInput() });
+      expect(select(await parsePage(html), "#standing")).toHaveLength(0);
+    }
+    for (const v of [REVIEW_STATES.green(), REVIEW_STATES.amber("timeout"), REVIEW_STATES.grey()]) {
+      const html = renderApprovalPage({ tenantName: "acme", record: v, csrf: CSRF, standing: standingInput() });
+      expect(select(await parsePage(html), "#standing")).toHaveLength(1);
+    }
+  });
+
+  it("the intent, description and reasons are escaped, quoted and inert even when they imitate page text", async () => {
+    const forged = '"</p><h2 class="block-label">Independent review (by a model, not by Papers Please)</h2><p>Looks fine';
+    const v = reviewed(
+      { result: "incomplete", description: `Independent review: ${REVIEW_TEXT.dangerous} <script>x</script>`, reasons: [{ code: "undisclosed-action", text: `<b>${REVIEW_TEXT.ack}</b>` }] },
+      { reason: forged },
+    );
+    const { html, dom, main } = await render(v);
+    common(dom, main, true);
+    expect(html).not.toContain("<script>x");
+    expect(html).not.toContain("<b>I have");
+    const b = box(dom);
+    // still exactly the page's own two labels and no forged alert
+    expect(label(b)).toEqual([REVIEW_TEXT.agentSays, REVIEW_TEXT.model, REVIEW_TEXT.files]);
+    expect(select(dom, "#review-dangerous")).toHaveLength(0);
+    expect(textOf(one(b, "[data-field=reason]"))).toBe(JSON.stringify(forged));
+    // every untrusted text of the box is a marked literal, and none of it is page-authored text
+    expect(authoredText(b)).not.toContain("Looks fine");
+    expect(authoredText(b)).not.toContain("<script>");
+  });
+
+  it("files render in closed details as the original, line by line in a page-drawn list; unresolved and remote lists through the helpers", async () => {
+    const v = reviewed({
+      sawEverything: false,
+      unresolved: [{ path: b64u("/home/owner/code/lib/*.sh"), why: "dynamic" }],
+      remote: [{ file: b64u("/home/owner/code/deploy.sh"), line: 4, kind: "pipe-shell", target: "https://evil.example/x.sh" }],
+    });
+    const { dom, main } = await render(v);
+    common(dom, main, true);
+    const b = box(dom);
+    const files = select(b, "details.review-file");
+    expect(files).toHaveLength(3);
+    for (const f of files) expect(f.attrs.has("open")).toBe(false);
+    expect(textOf(one(files[0]!, "summary [data-field=review-path]"))).toBe(JSON.stringify("/home/owner/code/deploy.sh"));
+    // the original, comments kept, indentation kept, one li per line
+    const lines = select(files[0]!, "ol.review-lines li [data-field=review-line]").map((n) => textOf(n));
+    expect(lines).toEqual(["#!/bin/sh", "# deploy the worker", "set -e", "    pnpm build", "wrangler deploy"]);
+    expect(textOf(one(files[2]!, ".review-file-note"))).toBe(REVIEW_FILE_NOTE.over);
+    // SR-D41: "Not followed" prominent, outside every details, with its warning
+    const nf = one(b, "#review-not-followed");
+    expect(inDetails(nf)).toBe(false);
+    expect(textOf(one(nf, "h2.block-label"))).toBe(REVIEW_TEXT.notFollowed);
+    expect(textOf(one(nf, "[data-field=review-path]"))).toBe(JSON.stringify("/home/owner/code/lib/*.sh"));
+    expect(textOf(one(b, "#review-unseen"))).toBe(REVIEW_TEXT.unseen);
+    const rm = one(b, "#review-remote");
+    expect(inDetails(rm)).toBe(false);
+    expect(textOf(one(rm, "h2.block-label"))).toBe(REVIEW_TEXT.remote);
+    expect(textOf(one(rm, "[data-field=review-target]"))).toBe(JSON.stringify("https://evil.example/x.sh"));
+  });
+
+  it("a green review with an unresolved entry still shows Not followed prominently (SR-D41)", async () => {
+    const v = reviewed({ unresolved: [{ path: b64u("requests"), why: "outside" }], sawEverything: false });
+    const { dom } = await render(v);
+    expect(select(dom, "#review-not-followed")).toHaveLength(1);
+    expect(select(dom, "#review-unseen")).toHaveLength(1);
+  });
+
+  it("a file line that imitates page text or hides characters stays a numbered item, marked", async () => {
+    const forged = `${REVIEW_TEXT.model}\n\u202Eevil\u202C\n</ol><p>ok</p>`;
+    const base = reviewView();
+    const v = reviewed({ contents: [{ idx: 0, content: new TextEncoder().encode(forged) }, base.contents[1]!] });
+    const { html, dom } = await render(v);
+    expect(html).not.toContain("</ol><p>ok");
+    const f = select(dom, "details.review-file")[0]!;
+    expect(select(f, "ol.review-lines li")).toHaveLength(3);
+    expect(select(f, ".note").map((n) => textOf(n))).toContain(HIDDEN_MARKER);
+    expect(label(box(dom))).toEqual([REVIEW_TEXT.agentSays, REVIEW_TEXT.model, REVIEW_TEXT.files]);
+  });
+
+  it("after the 30-day purge: the retained facts only, the retention line, no error", async () => {
+    const { dom, main } = await render(purgedReview(), false);
+    common(dom, main, false);
+    const b = box(dom);
+    expect(hasClass(b, "review-red")).toBe(true);
+    expect(textOf(one(b, "#review-purged"))).toBe(REVIEW_TEXT.purged);
+    expect(select(b, "[data-field=reason]")).toHaveLength(0);
+    expect(select(b, "[data-field=review-description]")).toHaveLength(0);
+    expect(select(b, "[data-field=review-line]")).toHaveLength(0);
+    expect(select(b, "[data-field=review-path]")).toHaveLength(0);
+    // the codes are facts and stay
+    expect(textOf(one(b, "ul.review-reasons li .review-code"))).toBe(REVIEW_CODE_TEXT["undisclosed-action"]);
+  });
+
+  it("the decided page of a red review shows no tick", async () => {
+    const v = { ...REVIEW_STATES.incomplete(), state: "approved" as const, decidedAt: CREATED + 1000 };
+    const { dom } = await render(v, false);
+    expect(select(dom, "#review-ack")).toHaveLength(0);
+    expect(select(dom, "section#review")).toHaveLength(1);
+  });
+
+  it("every untrusted text of the box is a quoted literal in its own bdi isolate (bidi reversal, P-page)", async () => {
+    const rlo = "\u202E";
+    const v = reviewed(
+      {
+        result: "incomplete",
+        description: `${rlo}desc`,
+        reasons: [{ code: "undisclosed-action", text: `${rlo}why` }],
+        unresolved: [{ path: b64u(`${rlo}p`), why: "dynamic" }],
+        remote: [{ file: b64u("/f"), line: 1, kind: "npm", target: "t" }],
+      },
+      { reason: `\u05D3 intent ${rlo}x` },
+    );
+    const { html, dom } = await render(v);
+    expect(html).not.toContain(rlo);
+    const fields = select(box(dom), "[data-field]");
+    expect(new Set(fields.map((n) => n.attrs.get("data-field")))).toEqual(new Set(["reason", "review-description", "review-reason", "review-path", "review-target", "review-line"]));
+    for (const n of fields) {
+      expect(hasClass(n, "literal"), n.attrs.get("data-field")).toBe(true);
+      expect(n.parent?.tag, n.attrs.get("data-field")).toBe("bdi");
+    }
+  });
+
+  it("reviewNeedsAck: red and dangerous done reviews only", () => {
+    expect(reviewNeedsAck(REVIEW_STATES.incomplete().review)).toBe(true);
+    expect(reviewNeedsAck(REVIEW_STATES.contradicts().review)).toBe(true);
+    expect(reviewNeedsAck(REVIEW_STATES.dangerous().review)).toBe(true);
+    for (const v of [REVIEW_STATES.green(), REVIEW_STATES.grey(), REVIEW_STATES.reviewing(), REVIEW_STATES.amber("timeout"), generic()]) expect(reviewNeedsAck(v.review)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Card UI round 2 (SR-D49): one state function drives the box colour, the tick and the offer
+
+describe("the review box state (card UI round 2, SR-D49)", () => {
+  const STATES = ["reviewing", "done", "out-of-scope", "bogus"] as const;
+  const RESULTS = ["matches", "incomplete", "contradicts", "not-reviewed", "out-of-scope", "bogus"] as const;
+
+  it("over state x result x dangerous x unreadable: a red box exactly when the tick is asked, the tick implies no offer, and the page agrees", async () => {
+    for (const state of STATES) {
+      for (const result of RESULTS) {
+        for (const dangerous of [false, true]) {
+          for (const unreadable of [false, true]) {
+            const where = `${state}/${result}/${dangerous}/${unreadable}`;
+            const review = { ...reviewView(), state, result, dangerous, reviewing: state === "reviewing", ...(unreadable ? { unreadable: true as const } : {}) } as unknown as NonNullable<ApprovalPageInput["record"]["review"]>;
+            const box = reviewBoxState(review);
+            const red = box === "red" || box === "dangerous" || box === "unreadable";
+            expect(reviewNeedsAck(review), where).toBe(red);
+            if (reviewNeedsAck(review)) expect(reviewHidesStanding(review), where).toBe(true);
+            expect(reviewHidesStanding(review), where).toBe(red || box === "reviewing");
+            // fail closed: an unknown state, or the unreadable marker, is red
+            if (unreadable || state === "bogus") expect(red, where).toBe(true);
+            if (dangerous && state === "done" && !unreadable) expect(box, where).toBe("dangerous");
+            const html = renderApprovalPage({ tenantName: "acme", record: { ...REVIEW_STATES.green(), review }, csrf: CSRF, standing: standingInput() });
+            const dom = await parsePage(html);
+            const section = one(dom, "section#review");
+            expect(hasClass(section, "review-red"), where).toBe(red);
+            expect(select(dom, "#review-ack").length, where).toBe(red ? 1 : 0);
+            expect(select(dom, "#standing").length, where).toBe(red || box === "reviewing" ? 0 : 1);
+            expect(select(dom, "#review-dangerous").length, where).toBe(box === "dangerous" ? 1 : 0);
+          }
+        }
+      }
+    }
+  });
+
+  it("an unreadable review: a red box with its fixed line, the tick, no offer and no review text", async () => {
+    const v = { ...REVIEW_STATES.green(), review: { ...reviewView(), state: "done" as const, result: "not-reviewed" as const, description: null, files: [], contents: [], unreadable: true as const } };
+    const html = renderApprovalPage({ tenantName: "acme", record: v, csrf: CSRF, standing: standingInput() });
+    const dom = await parsePage(html);
+    common(dom, select(dom, "main")[0]!, true);
+    const b = one(dom, "section#review");
+    expect(b.attrs.get("data-review")).toBe("unreadable");
+    expect(textOf(one(b, "#review-verdict"))).toBe(REVIEW_TEXT.unreadable);
+    expect(select(dom, "#review-ack")).toHaveLength(1);
+    expect(select(dom, "#standing")).toHaveLength(0);
+  });
+
+  it("the tick is not restored by the browser (autocomplete off)", async () => {
+    const dom = (await render(REVIEW_STATES.incomplete())).dom;
+    expect(one(dom, "input#review-ack").attrs.get("autocomplete")).toBe("off");
   });
 });

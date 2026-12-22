@@ -15,8 +15,12 @@
 pub mod digest;
 mod fsx;
 pub mod git;
+pub mod imports;
+pub mod lang;
+pub mod remote;
 mod runner;
 pub mod script;
+mod shell_dirs;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -48,6 +52,9 @@ pub struct Request {
     pub program: PathBuf,
     /// The command line exactly as given, `argv[0]` unresolved.
     pub argv: Vec<OsString>,
+    /// The names, never the values, that the child's environment gets beside the fixed ones:
+    /// what `--pass-env` passes and what `.pp.env` maps.
+    pub env_names: Vec<String>,
 }
 
 impl Request {
@@ -56,7 +63,14 @@ impl Request {
             cwd: cwd.into(),
             program: program.into(),
             argv,
+            env_names: Vec::new(),
         }
+    }
+
+    /// With the names the child's environment gets.
+    pub fn with_env_names(mut self, names: Vec<String>) -> Self {
+        self.env_names = names;
+        self
     }
 
     /// A request that knows only `cwd` (no program, no arguments).
@@ -336,6 +350,7 @@ mod tests {
                 name: "git".into(),
                 outcome,
             }],
+            no_masking: false,
         })
         .is_ok()
     }

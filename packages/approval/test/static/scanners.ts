@@ -69,8 +69,15 @@ function spdxDirs(root: string): string[] {
   return dirs;
 }
 
+/**
+ * The one MPL-2.0 file: public-suffix rules derived from Chromium's MPL-2.0 list (RS-02, plan
+ * 2026-12-13-provider-release-set RS7). Exactly this path; no pattern.
+ */
+const MPL_DATA_FILE = "packages/approval/src/psl/rules.generated.ts";
+
 /** Expected licence for a repository-relative path (§8.5). */
-export function expectedLicence(relPath: string): "Apache-2.0" | "BUSL-1.1" {
+export function expectedLicence(relPath: string): "Apache-2.0" | "BUSL-1.1" | "MPL-2.0" {
+  if (relPath === MPL_DATA_FILE) return "MPL-2.0";
   return relPath.startsWith("packages/contract/") ? "Apache-2.0" : "BUSL-1.1";
 }
 

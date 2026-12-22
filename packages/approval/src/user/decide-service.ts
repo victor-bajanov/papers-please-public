@@ -19,6 +19,9 @@
  * of its release window (Q29) is kept apart in `grant.releaseNotAfter` and
  * enforced only by `verifyForRelease` (CR#1). The approval's plain entry
  * columns are never read here.
+ * The grant also carries the release hosts the live-hosts cap counts
+ * (RS14, `grantReleaseHostsOf`): a site release set's entry hosts, a
+ * single release's normalised `host` target, none otherwise.
  *
  * Rules, all checked before anything is written:
  * - the approval exists and is pending; once `expiresAt` has passed it is
@@ -31,7 +34,7 @@
  *   than the nonce lifetime plus skew; T3 never (Q12). A denial needs only the
  *   right actor: declining is always allowed to the approver.
  */
-import type { ApprovalState, Decision } from "@papers-please/contract";
+import { SITE_TARGET_KIND, type ApprovalState, type Decision } from "@papers-please/contract";
 import { isWellFormedText } from "../identity/text";
 import { refusal } from "../util/errors";
 import { isId } from "../util/ids";
@@ -44,12 +47,13 @@ import {
   publish,
   recordApprovalEvent,
   rowById,
+  signDeviceOf,
   transition,
   type Effects,
   type ServiceDeps,
   type StoredApproval,
 } from "./approvals";
-import { onceLifeMsOf, writeGrant } from "./grants";
+import { isHost, onceLifeMsOf, writeGrant, type WriteGrantInput } from "./grants";
 import { recordDecided, recordDenied } from "./limits";
 import { NONCE_TTL_MS } from "./nonces";
 import type { UserState } from "./state";
@@ -135,9 +139,63 @@ function credentialRefOf(evidence: unknown): string | null {
 
 const SIDE_EFFECT_FAILED = Symbol("side-effect-failed");
 
+/**
+ * The release hosts a release approval's grant carries for the live-hosts
+ * cap (RS14, `writeGrant`'s `release.hosts`): a site release set's entry
+ * hosts (already normalised and in strict byte order; a site approval
+ * without them throws `unavailable`, so its decision fails closed); for a single release
+ * on a `host` target, `[targetValue]` only when that value is
+ * `normaliseHost`-stable; otherwise none. No hosts stores NULL, which the cap
+ * counts as one host of its own (fail closed), so a host target stored
+ * before targets were normalised still decides rather than failing
+ * `writeGrant`. A device approval (its own target kind, on the `pp-device`
+ * deployment) and an approval without a release get none.
+ */
+export function grantReleaseHostsOf(rec: Pick<StoredApproval, "release" | "targetKind" | "targetValue" | "siteEntries">): string[] | undefined {
+  if (rec.release === undefined) return undefined;
+  if (rec.targetKind === SITE_TARGET_KIND) {
+    // a site grant without its entries would count as one host while releasing up to 16 (rev-rs08 F2): never written
+    const entries = rec.siteEntries;
+    if (!Array.isArray(entries) || entries.length === 0) throw refusal("unavailable");
+    return entries.map((e) => e.host);
+  }
+  if (rec.targetKind !== "host" || rec.siteEntries !== undefined) return undefined;
+  return isHost(rec.targetValue) ? [rec.targetValue] : undefined;
+}
+
+/**
+ * The `release` a release approval's grant is written with (`writeGrant`): the stored ref digest and window and,
+ * when there are any, the hosts of `grantReleaseHostsOf` (which throws `unavailable` for a site approval without
+ * its entries); undefined for an approval without a release. Both grant writers use it (`applyDecision` and the
+ * standing auto-approval in create-service.ts), so the two grants are the same.
+ */
+export function grantReleaseOf(rec: Pick<StoredApproval, "release" | "targetKind" | "targetValue" | "siteEntries">): WriteGrantInput["release"] {
+  const release = rec.release;
+  if (release === undefined) return undefined;
+  const hosts = grantReleaseHostsOf(rec);
+  return { releaseRef: release.releaseRef, windowMs: release.windowMs, ...(hosts !== undefined ? { hosts } : {}) };
+}
+
 /** The `detail` of a device ask cancelled because another ask of its device was declined, or the decline locked the device (D64). */
 export const DEVICE_DECLINED_DETAIL = "device-declined";
 export const DEVICE_LOCKED_DETAIL = "device-locked";
+
+/**
+ * The device part of a `pp-device` approval for the limits (D64): its device
+ * and the refs it named. A `pp run` approval names its release set's refs; a
+ * signing approval (pp ssh-agent build SB16) names its one key entry, so its
+ * denial cools that entry down on that device and counts towards the device's
+ * lock as any device ask does (D10). Null for any other approval.
+ */
+function devicePartOf(sql: SqlStorage, rec: StoredApproval): { deviceId: string; refs: string[] } | null {
+  const cols = deviceColumnsOf(sql, rec.approvalId);
+  if (cols !== null) return { deviceId: cols.deviceId, refs: cols.entries.map((e) => e.ref) };
+  if (rec.signRequest === undefined) return null;
+  const deviceId = signDeviceOf(sql, rec.approvalId);
+  // a signing row always has its device (written in the create transaction): without one it is damaged
+  if (deviceId === null) throw refusal("unavailable");
+  return { deviceId, refs: [rec.signRequest.entryRef] };
+}
 
 /**
  * Inside the decline's transaction (D64, fix round 1 S1): cancels the other
@@ -153,8 +211,8 @@ function cancelDeviceAsksInTx(state: UserState, declinedId: string, deviceId: st
     const rec = rowById(sql, id);
     if (rec === null || rec.state !== "pending") continue;
     if (refs !== null) {
-      const cols = deviceColumnsOf(sql, id);
-      if (cols === null || !cols.entries.some((e) => refs.has(e.ref))) continue;
+      const part = devicePartOf(sql, rec);
+      if (part === null || !part.refs.some((r) => refs.has(r))) continue;
     }
     const a = expireIfDueInTx(state, rec, now, fx);
     if (a.state === "pending" && transition(sql, id, "cancelled", now)) {
@@ -207,7 +265,7 @@ export function applyDecision(state: UserState, input: ApplyDecisionInput, deps:
       let grantId: string | null = null;
       if (to === "approved") {
         // a release approval's ref digest and window, from the row read in this transaction (Q30); never its entry
-        const release = rec.release;
+        const release = grantReleaseOf(rec);
         grantId = writeGrant(state.storage, {
           approvalId: rec.approvalId,
           approvalRef: rec.approvalRef,
@@ -223,12 +281,12 @@ export function applyDecision(state: UserState, input: ApplyDecisionInput, deps:
           // the once life the approval was created under (item 107); an older approval's legacy rule and a
           // malformed value (refused by writeGrant) both come from onceLifeMsOf
           onceLifeMs: onceLifeMsOf(rec.policy.onceGrantSeconds, release?.windowMs),
-          ...(release !== undefined ? { release: { releaseRef: release.releaseRef, windowMs: release.windowMs } } : {}),
+          ...(release !== undefined ? { release } : {}),
         }).grantId;
       } else {
-        // a device approval's denial also cools down its refs and counts towards its device's lock (D64)
-        const device = deviceColumnsOf(sql, rec.approvalId);
-        const refs = device?.entries.map((e) => e.ref) ?? [];
+        // a device approval's denial (pp run or signing) also cools down its refs and counts towards its device's lock (D64)
+        const device = devicePartOf(sql, rec);
+        const refs = device?.refs ?? [];
         const { deviceLocked } = recordDenied(
           state.storage,
           {

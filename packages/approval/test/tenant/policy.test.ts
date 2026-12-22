@@ -3,8 +3,27 @@ import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_DEVICE_POLICY,
   DEFAULT_POLICY,
+  DEFAULT_SIGN_POLICY,
   DEFAULT_STANDING_POLICY,
+  DEFAULT_AUDIT_POLICY,
+  DEFAULT_REVIEW_POLICY,
+  AUDIT_KEYS,
+  MAX_REVIEW_CAPABILITIES,
+  REVIEW_BUDGET_KEYS,
+  REVIEW_BUDGET_MAX,
+  REVIEW_KEYS,
+  resolveAuditPolicy,
+  resolveReviewPolicy,
+  reviewCapabilityMatches,
+  validateAuditPolicy,
+  validateReviewPolicy,
+  type AuditPolicy,
+  type ReviewPolicy,
   MAX_NEVER_ENTRIES,
+  SIGN_KEYS,
+  resolveSignPolicy,
+  validateSignPolicy,
+  type SignPolicy,
   MAX_REUSE_SECONDS as POLICY_MAX_REUSE_SECONDS,
   STANDING_MAX_DAYS,
   STANDING_MAX_USES_PER_HOUR,
@@ -16,6 +35,9 @@ import {
   policyHistory,
   policyRpc,
   meetsAssurance,
+  ALLOW_ALL,
+  parseRefAllowList,
+  refListAllows,
   resolveDevicePolicy,
   resolveTerms,
   setPolicy,
@@ -24,8 +46,10 @@ import {
   type TenantPolicy,
   type TermsRequest,
 } from "../../src/tenant/policy";
+import { SSH_SIGN_ALGORITHMS } from "@papers-please/contract";
 import { readAudit } from "../../src/tenant/audit-chain";
 import { MAX_REUSE_SECONDS } from "../../src/user/grants";
+import { LIVE_HOSTS_DEFAULT, LIVE_HOSTS_MAX } from "../../src/user/limits";
 import { isRefusal } from "../../src/util/errors";
 import { inTenantDo } from "./support";
 
@@ -67,6 +91,7 @@ describe("policy", () => {
       createdPerDeploymentPer10Min: 6,
       expiredStreakPause: 3,
       expiredPauseSeconds: 900,
+      liveReleasedHostsPerSession: 5,
     });
     expect("tier1MaxSessionAgeSeconds" in DEFAULT_POLICY).toBe(false); // T1 rests on the Access session (D25)
     expect(DEFAULT_POLICY.requireDeviceBoundCredential).toBe(false);
@@ -354,6 +379,7 @@ describe("policy: device section (P4B-07, D23, D24, D31, D32)", () => {
     allowInlineInterpreters: false,
     allowCodeLoadingPassEnv: false,
     refuseUnboundContext: false,
+    noMasking: { entries: [], minAssurance: "enclave-app-bound" },
   };
 
   function withDevice(device: unknown): unknown {
@@ -390,6 +416,7 @@ describe("policy: device section (P4B-07, D23, D24, D31, D32)", () => {
       allowInlineInterpreters: true,
       allowCodeLoadingPassEnv: true,
       refuseUnboundContext: true,
+      noMasking: { entries: ["cloudflare-token"], minAssurance: "tpm" },
     };
     expect(validatePolicy(withDevice(device)).device).toEqual(device);
     await inTenantDo((s) => {
@@ -461,11 +488,157 @@ describe("policy: device section (P4B-07, D23, D24, D31, D32)", () => {
     const r = resolveDevicePolicy(p);
     expect(Object.isFrozen(r)).toBe(true);
     expect(Object.isFrozen(r.entryMinAssurance)).toBe(true);
+    expect(Object.isFrozen(r.noMasking)).toBe(true);
+    expect(Object.isFrozen(r.noMasking.entries)).toBe(true);
     expect(r).not.toBe(p.device);
     for (const device of [null, "x", { ...DEVICE_DEFAULTS, minAssurance: "none" }]) {
       expectRefusal(() => resolveDevicePolicy({ ...p, device } as unknown as TenantPolicy), "unavailable");
     }
     expectRefusal(() => resolveDevicePolicy(null as unknown as TenantPolicy), "unavailable");
+  });
+});
+
+describe("policy: device.noMasking (#77 NM5, NM15)", () => {
+  const DEFAULT_NO_MASKING = { entries: [], minAssurance: "enclave-app-bound" };
+
+  function withNoMasking(noMasking: unknown): unknown {
+    const p = structuredClone(DEFAULT_POLICY);
+    return { ...p, device: { ...p.device, noMasking } };
+  }
+
+  function withoutNoMasking(): unknown {
+    const p = structuredClone(DEFAULT_POLICY);
+    const { noMasking: _n, ...device } = p.device;
+    return { ...p, device };
+  }
+
+  const refs = (n: number) => Array.from({ length: n }, (_, i) => `op:item-${i}`);
+
+  it("a stored document without device.noMasking validates and resolves to entries [] and minAssurance enclave-app-bound", async () => {
+    const old = withoutNoMasking() as TenantPolicy;
+    expect("noMasking" in old.device).toBe(false);
+    expect(DEFAULT_POLICY.device.noMasking).toEqual(DEFAULT_NO_MASKING);
+    expect(Object.isFrozen(DEFAULT_POLICY.device.noMasking.entries)).toBe(true);
+    expect(validatePolicy(structuredClone(old)).device.noMasking).toEqual(DEFAULT_NO_MASKING);
+    expect(resolveDevicePolicy(old).noMasking).toEqual(DEFAULT_NO_MASKING);
+    await inTenantDo((s) => {
+      // a build before #77 stored this document (no device.noMasking); the reader fills the default
+      s.storage.sql.exec(
+        "CREATE TABLE IF NOT EXISTS policy (version INTEGER PRIMARY KEY, doc TEXT NOT NULL, author TEXT NOT NULL, createdAt INTEGER NOT NULL)",
+      );
+      s.storage.sql.exec("INSERT INTO policy (version, doc, author, createdAt) VALUES (?, ?, ?, ?)", 2, JSON.stringify({ ...old, version: 2 }), "a", s.now());
+      expect(currentPolicy(s).device.noMasking).toEqual(DEFAULT_NO_MASKING);
+      expect(resolveDevicePolicy(currentPolicy(s)).noMasking).toEqual(DEFAULT_NO_MASKING);
+    });
+  });
+
+  it('noMasking with entries ["*"], with 1 and 64 refs, and each minAssurance level validates', () => {
+    for (const entries of [[], ["*"], ["cloudflare-token"], refs(64)]) {
+      for (const minAssurance of ["software", "tpm", "enclave-app-bound"]) {
+        const got = validatePolicy(withNoMasking({ entries, minAssurance })).device.noMasking;
+        expect(got).toEqual({ entries, minAssurance });
+        // a fresh copy, never the caller's array
+        expect(got.entries).not.toBe(entries);
+      }
+    }
+  });
+
+  it("entries with a ref outside the isVaultRef grammar, * beside a ref, a repeat, 65 refs, a non-array; a missing key, an unknown key, a bad level: each invalid_request", () => {
+    const ok = { entries: ["cloudflare-token"], minAssurance: "tpm" };
+    const bad: unknown[] = [
+      null,
+      "*",
+      [],
+      ["*"],
+      { ...ok, entries: ["a/b"] },
+      { ...ok, entries: [""] },
+      { ...ok, entries: [".."] },
+      { ...ok, entries: ["x".repeat(129)] },
+      { ...ok, entries: ["has space"] },
+      { ...ok, entries: ["*", "cloudflare-token"] },
+      { ...ok, entries: ["cloudflare-token", "*"] },
+      { ...ok, entries: ["*", "*"] },
+      { ...ok, entries: ["**"] },
+      { ...ok, entries: ["cloudflare-token", "cloudflare-token"] },
+      { ...ok, entries: refs(65) },
+      { ...ok, entries: "cloudflare-token" },
+      { ...ok, entries: "*" },
+      { ...ok, entries: null },
+      { ...ok, entries: { 0: "cloudflare-token", length: 1 } },
+      { ...ok, entries: [1] },
+      { ...ok, entries: [null] },
+      // a hole in a sparse array
+      { ...ok, entries: [, "cloudflare-token"] }, // eslint-disable-line no-sparse-arrays
+      { minAssurance: "tpm" },
+      { entries: [] },
+      {},
+      { ...ok, extra: true },
+      { ...ok, minAssurance: "none" },
+      { ...ok, minAssurance: "TPM" },
+      { ...ok, minAssurance: null },
+      { ...ok, minAssurance: undefined },
+    ];
+    for (const noMasking of bad) expectRefusal(() => validatePolicy(withNoMasking(noMasking)), "invalid_request");
+  });
+
+  it("storedForm leaves noMasking out at its default and keeps it otherwise; the stored form re-validates to the same policy", async () => {
+    await inTenantDo((s) => {
+      const storedDoc = () =>
+        JSON.parse(s.storage.sql.exec<{ doc: string }>("SELECT doc FROM policy ORDER BY version DESC LIMIT 1").one().doc) as { device: Record<string, unknown> };
+      // named at the default, or not named: the stored device section has only the keys an earlier build knows
+      for (const doc of [withNoMasking({ entries: [], minAssurance: "enclave-app-bound" }), withoutNoMasking()]) {
+        const r = setPolicy(s, doc, "admin-user-id", s.now());
+        expect(r.device.noMasking).toEqual(DEFAULT_NO_MASKING);
+        expect("noMasking" in storedDoc().device).toBe(false);
+        expect(Object.keys(storedDoc().device).sort()).toEqual(
+          ["minAssurance", "entryMinAssurance", "allowInlineInterpreters", "allowCodeLoadingPassEnv", "refuseUnboundContext"].sort(),
+        );
+        expect(validatePolicy(storedDoc())).toEqual(r);
+        expect(currentPolicy(s)).toEqual(r);
+        expect(currentPolicyReadonly(s).device.noMasking).toEqual(DEFAULT_NO_MASKING);
+      }
+      // anything else is stored, and reads back the same
+      for (const noMasking of [
+        { entries: [], minAssurance: "tpm" },
+        { entries: ["*"], minAssurance: "enclave-app-bound" },
+        { entries: ["cloudflare-token", "op:npm.publish"], minAssurance: "software" },
+      ]) {
+        const r = setPolicy(s, withNoMasking(noMasking), "admin-user-id", s.now());
+        expect(storedDoc().device.noMasking).toEqual(noMasking);
+        expect(validatePolicy(storedDoc())).toEqual(r);
+        expect(currentPolicy(s)).toEqual(r);
+        expect(policyHistory(s, 1)[0]!.policy.device.noMasking).toEqual(noMasking);
+      }
+    });
+  });
+
+  it("parseRefAllowList is the D18 rule", () => {
+    expect(ALLOW_ALL).toBe("*");
+    expect(parseRefAllowList([])).toEqual([]);
+    expect(parseRefAllowList(["*"])).toEqual(["*"]);
+    expect(parseRefAllowList(["cloudflare-token", "op:npm.publish"])).toEqual(["cloudflare-token", "op:npm.publish"]);
+    expect(parseRefAllowList(refs(64))).toEqual(refs(64));
+    const input = ["a"];
+    expect(parseRefAllowList(input)).not.toBe(input);
+    for (const v of [null, undefined, "*", "a", {}, refs(65), ["*", "a"], ["a", "*"], ["*", "*"], ["a", "a"], ["a/b"], [""], [".."], [1], [null], [, "a"]]) { // eslint-disable-line no-sparse-arrays
+      expect(parseRefAllowList(v), JSON.stringify(v)).toBeNull();
+    }
+  });
+
+  it('refListAllows: ["*"] allows every ref, otherwise exact case-sensitive membership; never throws', () => {
+    expect(refListAllows(["*"], "anything")).toBe(true);
+    expect(refListAllows(["*"], "*")).toBe(true);
+    expect(refListAllows(["*"], "a~b")).toBe(true);
+    expect(refListAllows(["cloudflare-token", "op:npm.publish"], "cloudflare-token")).toBe(true);
+    expect(refListAllows(["cloudflare-token", "op:npm.publish"], "op:npm.publish")).toBe(true);
+    expect(refListAllows(["cloudflare-token"], "Cloudflare-Token")).toBe(false);
+    expect(refListAllows(["cloudflare-token"], "cloudflare")).toBe(false);
+    expect(refListAllows(["cloudflare-token"], "*")).toBe(false);
+    expect(refListAllows([], "cloudflare-token")).toBe(false);
+    expect(refListAllows([], "*")).toBe(false);
+    expect(refListAllows(["cloudflare-token"], 1 as unknown as string)).toBe(false);
+    expect(refListAllows(null as unknown as string[], "a")).toBe(false);
+    expect(refListAllows("*" as unknown as string[], "*")).toBe(false);
   });
 });
 
@@ -927,5 +1100,630 @@ describe("policy: standing section (standing approvals §5)", () => {
     // the standing section never reaches the terms: enabling it changes nothing
     const on = validatePolicy(withStanding({ ...STANDING_DEFAULTS, enabled: true, minNotify: "history", usesPerHour: 1, neverEntries: ["x"] }));
     expect(resolveTerms(on, REQ)).toEqual(resolveTerms(DEFAULT_POLICY, REQ));
+  });
+});
+
+describe("policy: liveReleasedHostsPerSession (RS-03, #70 D3, D6)", () => {
+  const LIMIT_NAMES_REQUIRED = [
+    "openPerUser",
+    "createdPer10Min",
+    "createdPerDay",
+    "denyCoolDownSeconds",
+    "sessionLockAfterDenials",
+    "sessionLockSeconds",
+    "createdPerDeploymentPer10Min",
+    "expiredStreakPause",
+    "expiredPauseSeconds",
+  ] as const;
+
+  function withCap(v: unknown): unknown {
+    return { ...structuredClone(DEFAULT_POLICY), limits: { ...structuredClone(DEFAULT_POLICY.limits), liveReleasedHostsPerSession: v } };
+  }
+
+  function withoutCap(): TenantPolicy {
+    const p = structuredClone(DEFAULT_POLICY) as TenantPolicy;
+    const { liveReleasedHostsPerSession: _cap, ...limits } = p.limits;
+    return { ...p, limits: limits as TenantPolicy["limits"] };
+  }
+
+  it("the default policy carries a cap of 5, the user limits default", () => {
+    expect(DEFAULT_POLICY.limits.liveReleasedHostsPerSession).toBe(5);
+    expect(DEFAULT_POLICY.limits.liveReleasedHostsPerSession).toBe(LIVE_HOSTS_DEFAULT);
+    expect(validatePolicy(structuredClone(DEFAULT_POLICY)).limits.liveReleasedHostsPerSession).toBe(5);
+  });
+
+  it("a stored policy without liveReleasedHostsPerSession validates and reads 5", async () => {
+    const old = withoutCap();
+    expect("liveReleasedHostsPerSession" in old.limits).toBe(false);
+    expect(validatePolicy(structuredClone(old)).limits.liveReleasedHostsPerSession).toBe(5);
+    await inTenantDo((s) => {
+      // a Worker before RS-03 stored this document (no liveReleasedHostsPerSession); the reader fills the default
+      s.storage.sql.exec(
+        "CREATE TABLE IF NOT EXISTS policy (version INTEGER PRIMARY KEY, doc TEXT NOT NULL, author TEXT NOT NULL, createdAt INTEGER NOT NULL)",
+      );
+      s.storage.sql.exec("INSERT INTO policy (version, doc, author, createdAt) VALUES (?, ?, ?, ?)", 2, JSON.stringify({ ...old, version: 2 }), "a", s.now());
+      const p = currentPolicy(s);
+      expect(p.version).toBe(2);
+      expect(p.limits.liveReleasedHostsPerSession).toBe(5);
+      expect(currentPolicyReadonly(s).limits.liveReleasedHostsPerSession).toBe(5);
+    });
+  });
+
+  it("liveReleasedHostsPerSession 1 and 100 are accepted", async () => {
+    expect(LIVE_HOSTS_MAX).toBe(100);
+    expect(validatePolicy(withCap(1)).limits.liveReleasedHostsPerSession).toBe(1);
+    expect(validatePolicy(withCap(100)).limits.liveReleasedHostsPerSession).toBe(100);
+    await inTenantDo((s) => {
+      setPolicy(s, withCap(7), "admin-user-id", s.now());
+      expect(currentPolicy(s).limits.liveReleasedHostsPerSession).toBe(7);
+    });
+  });
+
+  it("a cap at the default is not stored, so a build without the key still reads the document (CR-PP 4)", async () => {
+    await inTenantDo((s) => {
+      const storedDoc = () =>
+        JSON.parse(s.storage.sql.exec<{ doc: string }>("SELECT doc FROM policy ORDER BY version DESC LIMIT 1").one().doc) as { limits: Record<string, unknown> };
+      // named at the default, or not named: the stored limits are exactly the nine keys an earlier build requires
+      for (const doc of [withCap(5), withoutCap()]) {
+        const r = setPolicy(s, doc, "admin-user-id", s.now());
+        expect(r.limits.liveReleasedHostsPerSession).toBe(5);
+        expect(Object.keys(storedDoc().limits).sort()).toEqual([...LIMIT_NAMES_REQUIRED].sort());
+        // still filled in on read
+        expect(currentPolicy(s).limits.liveReleasedHostsPerSession).toBe(5);
+        expect(currentPolicyReadonly(s).limits.liveReleasedHostsPerSession).toBe(5);
+        expect(policyHistory(s, 1)[0]!.policy.limits.liveReleasedHostsPerSession).toBe(5);
+      }
+      // any other value is stored
+      for (const v of [1, 4, 6, 100]) {
+        setPolicy(s, withCap(v), "admin-user-id", s.now());
+        expect(storedDoc().limits.liveReleasedHostsPerSession).toBe(v);
+        expect(currentPolicy(s).limits.liveReleasedHostsPerSession).toBe(v);
+      }
+    });
+  });
+
+  it("0, 101, 2.5, '5' and null are refused", () => {
+    for (const v of [0, 101, 2.5, "5", null, -1, Number.NaN, Number.POSITIVE_INFINITY, true, [5], { n: 5 }]) {
+      expectRefusal(() => validatePolicy(withCap(v)), "invalid_request");
+    }
+  });
+
+  it("an unknown limits key is still refused", () => {
+    expectRefusal(() => validatePolicy({ ...structuredClone(DEFAULT_POLICY), limits: { ...DEFAULT_POLICY.limits, liveReleasedHosts: 5 } }), "invalid_request");
+    expectRefusal(() => validatePolicy({ ...structuredClone(DEFAULT_POLICY), limits: { ...DEFAULT_POLICY.limits, extra: 1 } }), "invalid_request");
+  });
+
+  it("the nine existing limits keys stay required", () => {
+    for (const k of LIMIT_NAMES_REQUIRED) {
+      const limits: Record<string, unknown> = { ...DEFAULT_POLICY.limits };
+      delete limits[k];
+      expectRefusal(() => validatePolicy({ ...structuredClone(DEFAULT_POLICY), limits }), "invalid_request");
+    }
+    expect(Object.keys(DEFAULT_POLICY.limits).sort()).toEqual([...LIMIT_NAMES_REQUIRED, "liveReleasedHostsPerSession"].sort());
+  });
+});
+
+describe("policy: sign section (D8, D11, D16, D18)", () => {
+  const SIGN_DEFAULTS: SignPolicy = {
+    enabled: false,
+    algorithms: ["ssh-ed25519", "ssh-mldsa44-ed25519"],
+    usesPerHour: 60,
+    allowForwarded: true,
+    minAssurance: "enclave-app-bound",
+  };
+
+  function withSign(sign: unknown): unknown {
+    return { ...structuredClone(DEFAULT_POLICY), sign };
+  }
+
+  function withoutSign(): Omit<TenantPolicy, "sign"> {
+    const { sign: _s, ...older } = structuredClone(DEFAULT_POLICY);
+    return older;
+  }
+
+  function isDeepFrozen(v: unknown): boolean {
+    if (v === null || typeof v !== "object") return true;
+    return Object.isFrozen(v) && Object.values(v).every(isDeepFrozen);
+  }
+
+  function storeRaw(s: Parameters<Parameters<typeof inTenantDo>[0]>[0], version: number, doc: unknown): void {
+    s.storage.sql.exec("CREATE TABLE IF NOT EXISTS policy (version INTEGER PRIMARY KEY, doc TEXT NOT NULL, author TEXT NOT NULL, createdAt INTEGER NOT NULL)");
+    s.storage.sql.exec("INSERT INTO policy (version, doc, author, createdAt) VALUES (?, ?, ?, ?)", version, JSON.stringify(doc), "a", s.now());
+  }
+
+  it("a document without sign reads as the defaults", () => {
+    expect(SIGN_KEYS).toEqual(["enabled", "algorithms", "usesPerHour", "allowForwarded", "minAssurance"]);
+    // the default is the card's: off, every contract algorithm, 60 an hour, forwarding allowed, enclave-app-bound
+    expect(DEFAULT_POLICY.sign).toEqual(SIGN_DEFAULTS);
+    expect(DEFAULT_SIGN_POLICY).toBe(DEFAULT_POLICY.sign);
+    expect(DEFAULT_SIGN_POLICY.algorithms).toEqual([...SSH_SIGN_ALGORITHMS]);
+    expect(isDeepFrozen(DEFAULT_POLICY.sign)).toBe(true);
+    expect(() => (DEFAULT_POLICY.sign.algorithms as string[]).push("x")).toThrow(TypeError);
+    expect(validatePolicy(structuredClone(DEFAULT_POLICY))).toEqual(DEFAULT_POLICY);
+    const older = withoutSign();
+    expect("sign" in older).toBe(false);
+    const v = validatePolicy(structuredClone(older));
+    expect(v.sign).toEqual(SIGN_DEFAULTS);
+    expect(v.sign).not.toBe(DEFAULT_POLICY.sign);
+    expect(v.sign.algorithms).not.toBe(DEFAULT_POLICY.sign.algorithms);
+    expect(resolveSignPolicy(older as unknown as TenantPolicy)).toEqual(SIGN_DEFAULTS);
+    expect(resolveSignPolicy(DEFAULT_POLICY)).toEqual(SIGN_DEFAULTS);
+    // the sign section never reaches the terms
+    expect(resolveTerms(validatePolicy(withSign({ ...SIGN_DEFAULTS, enabled: true })), REQ)).toEqual(resolveTerms(DEFAULT_POLICY, REQ));
+  });
+
+  it("sign validates: each key's range and type", () => {
+    const full: SignPolicy = { enabled: true, algorithms: ["ssh-mldsa44-ed25519"], usesPerHour: 3600, allowForwarded: false, minAssurance: "software" };
+    const v = validatePolicy(withSign(full));
+    expect(v.sign).toEqual(full);
+    expect(v.sign).not.toBe(full);
+    expect(v.sign.algorithms).not.toBe(full.algorithms);
+    expect(validateSignPolicy(full)).toEqual(full);
+    for (const usesPerHour of [1, 60, 3599, 3600]) expect(validatePolicy(withSign({ ...SIGN_DEFAULTS, usesPerHour })).sign.usesPerHour).toBe(usesPerHour);
+    for (const minAssurance of ["software", "tpm", "enclave-app-bound"] as const) {
+      expect(validatePolicy(withSign({ ...SIGN_DEFAULTS, minAssurance })).sign.minAssurance).toBe(minAssurance);
+    }
+    for (const algorithms of [["ssh-ed25519"], ["ssh-mldsa44-ed25519"], ["ssh-mldsa44-ed25519", "ssh-ed25519"]]) {
+      // the order as given
+      expect(validatePolicy(withSign({ ...SIGN_DEFAULTS, algorithms })).sign.algorithms).toEqual(algorithms);
+    }
+    for (const b of [true, false]) {
+      expect(validatePolicy(withSign({ ...SIGN_DEFAULTS, enabled: b })).sign.enabled).toBe(b);
+      expect(validatePolicy(withSign({ ...SIGN_DEFAULTS, allowForwarded: b })).sign.allowForwarded).toBe(b);
+    }
+  });
+
+  it("sign refused: unknown keys, an unknown or repeated algorithm, an empty list, usesPerHour 0 and 3601, wrong types, a missing key", () => {
+    expect(validatePolicy(withSign(SIGN_DEFAULTS)).sign).toEqual(SIGN_DEFAULTS);
+    const sparse: unknown[] = ["ssh-ed25519"];
+    sparse[2] = "ssh-mldsa44-ed25519";
+    const bad: unknown[] = [
+      null,
+      "sign",
+      [],
+      true,
+      0,
+      { ...SIGN_DEFAULTS, extra: 1 },
+      { ...SIGN_DEFAULTS, maxDays: 30 },
+      { ...SIGN_DEFAULTS, neverEntries: [] },
+      { ...SIGN_DEFAULTS, Enabled: true },
+      { ...SIGN_DEFAULTS, algorithms: [] },
+      { ...SIGN_DEFAULTS, algorithms: ["ssh-rsa"] },
+      { ...SIGN_DEFAULTS, algorithms: ["ssh-ed25519", "ssh-ed25519"] },
+      { ...SIGN_DEFAULTS, algorithms: ["ssh-ed25519", "rsa-sha2-256"] },
+      { ...SIGN_DEFAULTS, algorithms: ["SSH-ED25519"] },
+      { ...SIGN_DEFAULTS, algorithms: ["ssh-ed25519 "] },
+      { ...SIGN_DEFAULTS, algorithms: "ssh-ed25519" },
+      { ...SIGN_DEFAULTS, algorithms: { 0: "ssh-ed25519", length: 1 } },
+      { ...SIGN_DEFAULTS, algorithms: [null] },
+      { ...SIGN_DEFAULTS, algorithms: sparse },
+      { ...SIGN_DEFAULTS, algorithms: ["ssh-ed25519", "ssh-mldsa44-ed25519", "ssh-ed25519"] },
+      { ...SIGN_DEFAULTS, usesPerHour: 0 },
+      { ...SIGN_DEFAULTS, usesPerHour: 3601 },
+      { ...SIGN_DEFAULTS, usesPerHour: 60.5 },
+      { ...SIGN_DEFAULTS, usesPerHour: "60" },
+      { ...SIGN_DEFAULTS, usesPerHour: -1 },
+      { ...SIGN_DEFAULTS, usesPerHour: Number.NaN },
+      { ...SIGN_DEFAULTS, usesPerHour: null },
+      { ...SIGN_DEFAULTS, enabled: "true" },
+      { ...SIGN_DEFAULTS, enabled: 1 },
+      { ...SIGN_DEFAULTS, allowForwarded: "false" },
+      { ...SIGN_DEFAULTS, allowForwarded: null },
+      { ...SIGN_DEFAULTS, minAssurance: "none" },
+      { ...SIGN_DEFAULTS, minAssurance: "TPM" },
+      { ...SIGN_DEFAULTS, minAssurance: null },
+      ...SIGN_KEYS.map((k) => {
+        const { [k]: _gone, ...rest } = SIGN_DEFAULTS;
+        return rest;
+      }),
+    ];
+    for (const sign of bad) {
+      expectRefusal(() => validatePolicy(withSign(sign)), "invalid_request");
+      expectRefusal(() => validateSignPolicy(sign), "invalid_request");
+    }
+    // an own __proto__ key from JSON is an unknown key too
+    const doc = JSON.parse(JSON.stringify(withSign(SIGN_DEFAULTS)));
+    doc.sign = JSON.parse(JSON.stringify(SIGN_DEFAULTS).replace(/^\{/, '{"__proto__":{"enabled":true},'));
+    expectRefusal(() => validatePolicy(doc), "invalid_request");
+    // a misspelt section is an unknown top-level key
+    expectRefusal(() => validatePolicy({ ...withoutSign(), Sign: { ...SIGN_DEFAULTS, enabled: true } }), "invalid_request");
+  });
+
+  it("the stored document keeps sign as given", async () => {
+    const older = withoutSign();
+    await inTenantDo(async (s, t) => {
+      // a Worker before sign stored this document; the reader serves the defaults
+      storeRaw(s, 2, { ...older, version: 2 });
+      expect(currentPolicy(s).sign).toEqual(SIGN_DEFAULTS);
+      expect(currentPolicyReadonly(s).sign).toEqual(SIGN_DEFAULTS);
+      expect(policyHistory(s)[0]!.policy.sign).toEqual(SIGN_DEFAULTS);
+      // a full section round-trips through setPolicy, currentPolicy, policyHistory and the stored text, order kept
+      const sign: SignPolicy = { enabled: true, algorithms: ["ssh-mldsa44-ed25519", "ssh-ed25519"], usesPerHour: 7, allowForwarded: false, minAssurance: "tpm" };
+      const v3 = setPolicy(s, withSign(sign), "admin-user-id", s.now());
+      expect(v3.version).toBe(3);
+      expect(v3.sign).toEqual(sign);
+      expect(currentPolicy(s).sign).toEqual(sign);
+      expect(currentPolicyReadonly(s).sign).toEqual(sign);
+      expect(policyHistory(s)[0]!.policy.sign).toEqual(sign);
+      const stored = s.storage.sql.exec<{ doc: string }>("SELECT doc FROM policy ORDER BY version DESC LIMIT 1").one().doc;
+      expect(JSON.parse(stored).sign).toEqual(sign);
+      expect(resolveSignPolicy(currentPolicy(s))).toEqual(sign);
+      // currentPolicy's own answer stores again unchanged
+      const v4 = setPolicy(s, currentPolicy(s), "admin-user-id", s.now());
+      expect({ ...v4, version: 3 }).toEqual(v3);
+      // a refused section changes nothing
+      expectRefusal(() => setPolicy(s, withSign({ ...sign, usesPerHour: 3601 }), "admin-user-id", s.now()), "invalid_request");
+      expect(currentPolicy(s).version).toBe(4);
+      // a stored malformed section makes the whole policy unavailable (fail closed)
+      storeRaw(s, 5, { ...structuredClone(DEFAULT_POLICY), version: 5, sign: { ...sign, algorithms: ["ssh-rsa"] } });
+      expectRefusal(() => currentPolicy(s), "unavailable");
+      await t.settle();
+    });
+  });
+
+  it("resolveSignPolicy returns a fresh frozen section and throws unavailable for one of the wrong shape", () => {
+    const p = structuredClone(DEFAULT_POLICY) as TenantPolicy;
+    const r = resolveSignPolicy(p);
+    expect(r).toEqual(SIGN_DEFAULTS);
+    expect(isDeepFrozen(r)).toBe(true);
+    expect(r).not.toBe(p.sign);
+    expect(resolveSignPolicy(DEFAULT_POLICY)).not.toBe(DEFAULT_SIGN_POLICY);
+    expect(Object.getPrototypeOf(r)).toBe(Object.prototype);
+    expect(Object.getPrototypeOf(r.algorithms)).toBe(Array.prototype);
+    const own = { ...SIGN_DEFAULTS, algorithms: ["ssh-ed25519"] };
+    const mine = resolveSignPolicy({ ...p, sign: own } as unknown as TenantPolicy);
+    own.algorithms.push("ssh-mldsa44-ed25519");
+    expect(mine.algorithms).toEqual(["ssh-ed25519"]);
+    for (const sign of [null, "x", [], 1, { ...SIGN_DEFAULTS, algorithms: [] }, { ...SIGN_DEFAULTS, usesPerHour: 0 }, { ...SIGN_DEFAULTS, extra: 1 }]) {
+      expectRefusal(() => resolveSignPolicy({ ...p, sign } as unknown as TenantPolicy), "unavailable");
+    }
+    expectRefusal(() => resolveSignPolicy(null as unknown as TenantPolicy), "unavailable");
+    const trap = Object.defineProperty({ ...p }, "sign", {
+      get() {
+        throw new Error("boom");
+      },
+    });
+    expectRefusal(() => resolveSignPolicy(trap as TenantPolicy), "unavailable");
+  });
+});
+
+describe("policy: review and audit sections (SR-D11, SR-D12, SR-D13)", () => {
+  const PROVIDER_CAPABILITIES = [
+    "gmail:gmail.users.messages.send",
+    "gmail:gmail.users.messages.send.media",
+    "gmail:gmail.users.drafts.send",
+    "xero:xero.accounting.createInvoices",
+    "xero:xero.accounting.updateOrCreateInvoices",
+    "xero:xero.accounting.updateInvoice",
+    "xero:xero.accounting.emailInvoice",
+    "xero:xero.accounting.createContacts",
+    "xero:xero.accounting.updateOrCreateContacts",
+    "xero:xero.accounting.updateContact",
+    "xero:xero.accounting.createBankTransactions",
+    "xero:xero.accounting.updateBankTransaction",
+    "xero:xero.payroll.au.createEmployee",
+    "xero:xero.payroll.au.updateEmployee",
+  ];
+  const REVIEW_DEFAULTS: ReviewPolicy = {
+    enabled: false,
+    standingGate: false,
+    requireIntent: { provider: false },
+    providerCapabilities: PROVIDER_CAPABILITIES,
+    budget: { perDevicePerHour: 30, perUserPerHour: 60, inputBytesPerUserPerDay: 33554432 },
+  };
+  const AUDIT_DEFAULTS: AuditPolicy = { adminCanReadReview: false };
+
+  function withSections(patch: { review?: unknown; audit?: unknown }): unknown {
+    return { ...structuredClone(DEFAULT_POLICY), ...patch };
+  }
+
+  function withoutSections(): Omit<TenantPolicy, "review" | "audit"> {
+    const { review: _r, audit: _a, ...older } = structuredClone(DEFAULT_POLICY);
+    return older;
+  }
+
+  function isDeepFrozen(v: unknown): boolean {
+    if (v === null || typeof v !== "object") return true;
+    return Object.isFrozen(v) && Object.values(v).every(isDeepFrozen);
+  }
+
+  function storeRaw(s: Parameters<Parameters<typeof inTenantDo>[0]>[0], version: number, doc: unknown): void {
+    s.storage.sql.exec("CREATE TABLE IF NOT EXISTS policy (version INTEGER PRIMARY KEY, doc TEXT NOT NULL, author TEXT NOT NULL, createdAt INTEGER NOT NULL)");
+    s.storage.sql.exec("INSERT INTO policy (version, doc, author, createdAt) VALUES (?, ?, ?, ?)", version, JSON.stringify(doc), "a", s.now());
+  }
+
+  const REVIEW_FULL: ReviewPolicy = {
+    enabled: true,
+    standingGate: true,
+    requireIntent: { provider: true },
+    providerCapabilities: ["gmail:*", "xero:xero.accounting.createInvoices"],
+    budget: { perDevicePerHour: 5, perUserPerHour: 9, inputBytesPerUserPerDay: 1024 },
+  };
+
+  it("a document without review/audit validates to the SR-D13 defaults", () => {
+    expect(REVIEW_KEYS).toEqual(["enabled", "standingGate", "requireIntent", "providerCapabilities", "budget"]);
+    expect(REVIEW_BUDGET_KEYS).toEqual(["perDevicePerHour", "perUserPerHour", "inputBytesPerUserPerDay"]);
+    expect(AUDIT_KEYS).toEqual(["adminCanReadReview"]);
+    expect(DEFAULT_POLICY.review).toEqual(REVIEW_DEFAULTS);
+    expect(DEFAULT_POLICY.audit).toEqual(AUDIT_DEFAULTS);
+    expect(DEFAULT_REVIEW_POLICY).toBe(DEFAULT_POLICY.review);
+    expect(DEFAULT_AUDIT_POLICY).toBe(DEFAULT_POLICY.audit);
+    expect(isDeepFrozen(DEFAULT_POLICY.review)).toBe(true);
+    expect(isDeepFrozen(DEFAULT_POLICY.audit)).toBe(true);
+    expect(() => (DEFAULT_POLICY.review.providerCapabilities as string[]).push("x")).toThrow(TypeError);
+    expect(validatePolicy(structuredClone(DEFAULT_POLICY))).toEqual(DEFAULT_POLICY);
+    const older = withoutSections();
+    expect("review" in older || "audit" in older).toBe(false);
+    const v = validatePolicy(structuredClone(older));
+    expect(v.review).toEqual(REVIEW_DEFAULTS);
+    expect(v.audit).toEqual(AUDIT_DEFAULTS);
+    expect(v.review).not.toBe(DEFAULT_POLICY.review);
+    expect(v.review.providerCapabilities).not.toBe(DEFAULT_POLICY.review.providerCapabilities);
+    expect(v.audit).not.toBe(DEFAULT_POLICY.audit);
+    // either section alone: the other gets its defaults
+    expect(validatePolicy({ ...older, review: REVIEW_FULL }).audit).toEqual(AUDIT_DEFAULTS);
+    expect(validatePolicy({ ...older, audit: { adminCanReadReview: true } }).review).toEqual(REVIEW_DEFAULTS);
+    expect(resolveReviewPolicy(older as unknown as TenantPolicy)).toEqual(REVIEW_DEFAULTS);
+    expect(resolveAuditPolicy(older as unknown as TenantPolicy)).toEqual(AUDIT_DEFAULTS);
+    // neither section reaches the terms
+    expect(resolveTerms(validatePolicy(withSections({ review: REVIEW_FULL, audit: { adminCanReadReview: true } })), REQ)).toEqual(resolveTerms(DEFAULT_POLICY, REQ));
+  });
+
+  it("each section present with every key validates, as given", () => {
+    const v = validatePolicy(withSections({ review: REVIEW_FULL, audit: { adminCanReadReview: true } }));
+    expect(v.review).toEqual(REVIEW_FULL);
+    expect(v.audit).toEqual({ adminCanReadReview: true });
+    expect(v.review).not.toBe(REVIEW_FULL);
+    expect(v.review.providerCapabilities).not.toBe(REVIEW_FULL.providerCapabilities);
+    expect(v.review.requireIntent).not.toBe(REVIEW_FULL.requireIntent);
+    expect(v.review.budget).not.toBe(REVIEW_FULL.budget);
+    expect(validateReviewPolicy(REVIEW_FULL)).toEqual(REVIEW_FULL);
+    expect(validateAuditPolicy({ adminCanReadReview: true })).toEqual({ adminCanReadReview: true });
+    for (const b of [true, false]) {
+      expect(validatePolicy(withSections({ review: { ...REVIEW_DEFAULTS, enabled: b } })).review.enabled).toBe(b);
+      expect(validatePolicy(withSections({ review: { ...REVIEW_DEFAULTS, standingGate: b } })).review.standingGate).toBe(b);
+      expect(validatePolicy(withSections({ review: { ...REVIEW_DEFAULTS, requireIntent: { provider: b } } })).review.requireIntent.provider).toBe(b);
+      expect(validatePolicy(withSections({ audit: { adminCanReadReview: b } })).audit.adminCanReadReview).toBe(b);
+    }
+    // capability lists: empty, the PolicyMatch.capability grammar, up to the cap, the order as given
+    const many = Array.from({ length: MAX_REVIEW_CAPABILITIES }, (_, i) => `p:${i}`);
+    expect(MAX_REVIEW_CAPABILITIES).toBe(128);
+    for (const providerCapabilities of [[], ["*"], ["gmail:*"], ["x".repeat(256)], [`${"x".repeat(255)}*`], ["b:op", "a:op"], many]) {
+      expect(validatePolicy(withSections({ review: { ...REVIEW_DEFAULTS, providerCapabilities } })).review.providerCapabilities).toEqual(providerCapabilities);
+    }
+    // budget bounds: 1 up to each maximum
+    expect(REVIEW_BUDGET_MAX).toEqual({ perDevicePerHour: 3600, perUserPerHour: 3600, inputBytesPerUserPerDay: 1_073_741_824 });
+    for (const k of REVIEW_BUDGET_KEYS) {
+      for (const n of [1, REVIEW_BUDGET_MAX[k]]) {
+        const budget = { ...REVIEW_DEFAULTS.budget, [k]: n };
+        expect(validatePolicy(withSections({ review: { ...REVIEW_DEFAULTS, budget } })).review.budget).toEqual(budget);
+      }
+    }
+  });
+
+  it("refused: a missing key, an unknown key, a bad type, a negative or zero budget, too many or malformed capability patterns", () => {
+    const sparse: unknown[] = ["gmail:*"];
+    sparse[2] = "xero:*";
+    const tooMany = Array.from({ length: MAX_REVIEW_CAPABILITIES + 1 }, (_, i) => `p:${i}`);
+    const badReview: unknown[] = [
+      null,
+      "review",
+      [],
+      true,
+      0,
+      {},
+      { ...REVIEW_DEFAULTS, extra: 1 },
+      { ...REVIEW_DEFAULTS, Enabled: true },
+      ...REVIEW_KEYS.map((k) => {
+        const { [k]: _gone, ...rest } = REVIEW_DEFAULTS;
+        return rest;
+      }),
+      ...(["enabled", "standingGate"] as const).flatMap((k) => [{ ...REVIEW_DEFAULTS, [k]: "true" }, { ...REVIEW_DEFAULTS, [k]: 1 }, { ...REVIEW_DEFAULTS, [k]: null }]),
+      // requireIntent
+      { ...REVIEW_DEFAULTS, requireIntent: true },
+      { ...REVIEW_DEFAULTS, requireIntent: null },
+      { ...REVIEW_DEFAULTS, requireIntent: [] },
+      { ...REVIEW_DEFAULTS, requireIntent: {} },
+      { ...REVIEW_DEFAULTS, requireIntent: { provider: "false" } },
+      { ...REVIEW_DEFAULTS, requireIntent: { provider: false, device: true } },
+      // providerCapabilities
+      { ...REVIEW_DEFAULTS, providerCapabilities: "gmail:*" },
+      { ...REVIEW_DEFAULTS, providerCapabilities: null },
+      { ...REVIEW_DEFAULTS, providerCapabilities: { 0: "gmail:*", length: 1 } },
+      { ...REVIEW_DEFAULTS, providerCapabilities: tooMany },
+      { ...REVIEW_DEFAULTS, providerCapabilities: ["x".repeat(257)] },
+      { ...REVIEW_DEFAULTS, providerCapabilities: [`${"x".repeat(256)}*`] },
+      { ...REVIEW_DEFAULTS, providerCapabilities: ["gmail*:send"] },
+      { ...REVIEW_DEFAULTS, providerCapabilities: ["*gmail"] },
+      { ...REVIEW_DEFAULTS, providerCapabilities: ["gmail:**"] },
+      { ...REVIEW_DEFAULTS, providerCapabilities: [""] },
+      { ...REVIEW_DEFAULTS, providerCapabilities: ["gmail: send"] },
+      { ...REVIEW_DEFAULTS, providerCapabilities: ["gmail:send\n"] },
+      { ...REVIEW_DEFAULTS, providerCapabilities: ["gmail:\u202esend"] },
+      { ...REVIEW_DEFAULTS, providerCapabilities: ["gmail:\ud800"] },
+      { ...REVIEW_DEFAULTS, providerCapabilities: [1] },
+      { ...REVIEW_DEFAULTS, providerCapabilities: [null] },
+      { ...REVIEW_DEFAULTS, providerCapabilities: sparse },
+      { ...REVIEW_DEFAULTS, providerCapabilities: ["gmail:*", "gmail:*"] },
+      // budget
+      { ...REVIEW_DEFAULTS, budget: null },
+      { ...REVIEW_DEFAULTS, budget: 30 },
+      { ...REVIEW_DEFAULTS, budget: [] },
+      { ...REVIEW_DEFAULTS, budget: { ...REVIEW_DEFAULTS.budget, extra: 1 } },
+      ...REVIEW_BUDGET_KEYS.flatMap((k) => {
+        const { [k]: _gone, ...rest } = REVIEW_DEFAULTS.budget;
+        return [
+          { ...REVIEW_DEFAULTS, budget: rest },
+          ...[0, -1, REVIEW_BUDGET_MAX[k] + 1, 1.5, "30", null, Number.NaN, Number.POSITIVE_INFINITY].map((n) => ({
+            ...REVIEW_DEFAULTS,
+            budget: { ...REVIEW_DEFAULTS.budget, [k]: n },
+          })),
+        ];
+      }),
+    ];
+    for (const review of badReview) {
+      expectRefusal(() => validatePolicy(withSections({ review })), "invalid_request");
+      expectRefusal(() => validateReviewPolicy(review), "invalid_request");
+    }
+    const badAudit: unknown[] = [null, "audit", [], true, {}, { adminCanReadReview: "true" }, { adminCanReadReview: 1 }, { adminCanReadReview: null }, { adminCanReadReview: false, extra: 1 }];
+    for (const audit of badAudit) {
+      expectRefusal(() => validatePolicy(withSections({ audit })), "invalid_request");
+      expectRefusal(() => validateAuditPolicy(audit), "invalid_request");
+    }
+    // an own __proto__ key from JSON is an unknown key too
+    const doc = JSON.parse(JSON.stringify(withSections({ review: REVIEW_DEFAULTS })));
+    doc.review = JSON.parse(JSON.stringify(REVIEW_DEFAULTS).replace(/^\{/, '{"__proto__":{"enabled":true},'));
+    expectRefusal(() => validatePolicy(doc), "invalid_request");
+    const doc2 = JSON.parse(JSON.stringify(withSections({ audit: AUDIT_DEFAULTS })));
+    doc2.audit = JSON.parse('{"__proto__":{"adminCanReadReview":true},"adminCanReadReview":false}');
+    expectRefusal(() => validatePolicy(doc2), "invalid_request");
+    // a misspelt section is an unknown top-level key
+    expectRefusal(() => validatePolicy({ ...withoutSections(), Review: REVIEW_FULL }), "invalid_request");
+    expectRefusal(() => validatePolicy({ ...withoutSections(), audits: { adminCanReadReview: true } }), "invalid_request");
+  });
+
+  it("storedForm leaves each section out at its default and keeps it otherwise; the stored form re-validates equal", async () => {
+    await inTenantDo(async (s, t) => {
+      const storedDoc = () => JSON.parse(s.storage.sql.exec<{ doc: string }>("SELECT doc FROM policy ORDER BY version DESC LIMIT 1").one().doc) as Record<string, unknown>;
+      // named at the default (the capability list as a set: any order), or not named: an earlier build can read the stored document
+      const reorderedDefaults = { ...REVIEW_DEFAULTS, providerCapabilities: [...PROVIDER_CAPABILITIES].reverse() };
+      for (const doc of [
+        withSections({ review: REVIEW_DEFAULTS, audit: AUDIT_DEFAULTS }),
+        withoutSections(),
+        withSections({ review: reorderedDefaults }),
+        withSections({ review: { ...REVIEW_DEFAULTS, providerCapabilities: [...PROVIDER_CAPABILITIES.slice(7), ...PROVIDER_CAPABILITIES.slice(0, 7)] } }),
+      ]) {
+        const r = setPolicy(s, doc, "admin-user-id", s.now());
+        expect(r.review).toEqual(REVIEW_DEFAULTS);
+        expect(r.audit).toEqual(AUDIT_DEFAULTS);
+        expect("review" in storedDoc()).toBe(false);
+        expect("audit" in storedDoc()).toBe(false);
+        expect(validatePolicy(storedDoc())).toEqual(r);
+        expect(currentPolicy(s)).toEqual(r);
+        expect(currentPolicyReadonly(s).review).toEqual(REVIEW_DEFAULTS);
+      }
+      // any difference from the default keeps the whole section; the other stays out
+      for (const review of [
+        REVIEW_FULL,
+        { ...REVIEW_DEFAULTS, enabled: true },
+        { ...REVIEW_DEFAULTS, standingGate: true },
+        { ...REVIEW_DEFAULTS, requireIntent: { provider: true } },
+        { ...REVIEW_DEFAULTS, providerCapabilities: [] },
+        { ...REVIEW_DEFAULTS, providerCapabilities: PROVIDER_CAPABILITIES.slice(1) },
+        { ...REVIEW_DEFAULTS, providerCapabilities: [...PROVIDER_CAPABILITIES.slice(1), "gmail:other"] },
+        { ...REVIEW_DEFAULTS, providerCapabilities: [...PROVIDER_CAPABILITIES, "gmail:other"] },
+        { ...REVIEW_DEFAULTS, budget: { ...REVIEW_DEFAULTS.budget, inputBytesPerUserPerDay: 1 } },
+      ]) {
+        const r = setPolicy(s, withSections({ review }), "admin-user-id", s.now());
+        expect(storedDoc().review).toEqual(review);
+        expect("audit" in storedDoc()).toBe(false);
+        expect(validatePolicy(storedDoc())).toEqual(r);
+        expect(currentPolicy(s)).toEqual(r);
+        expect(policyHistory(s, 1)[0]!.policy.review).toEqual(review);
+      }
+      const r = setPolicy(s, withSections({ audit: { adminCanReadReview: true } }), "admin-user-id", s.now());
+      expect(storedDoc().audit).toEqual({ adminCanReadReview: true });
+      expect("review" in storedDoc()).toBe(false);
+      expect(validatePolicy(storedDoc())).toEqual(r);
+      expect(currentPolicy(s).audit).toEqual({ adminCanReadReview: true });
+      // currentPolicy's own answer stores again unchanged
+      const again = setPolicy(s, currentPolicy(s), "admin-user-id", s.now());
+      expect({ ...again, version: r.version }).toEqual(r);
+      // a stored malformed section makes the whole policy unavailable (fail closed)
+      storeRaw(s, again.version + 1, { ...structuredClone(DEFAULT_POLICY), version: again.version + 1, review: { ...REVIEW_DEFAULTS, budget: { ...REVIEW_DEFAULTS.budget, perUserPerHour: 0 } } });
+      expectRefusal(() => currentPolicy(s), "unavailable");
+      storeRaw(s, again.version + 2, { ...structuredClone(DEFAULT_POLICY), version: again.version + 2, audit: { adminCanReadReview: "yes" } });
+      expectRefusal(() => currentPolicy(s), "unavailable");
+      await t.settle();
+    });
+  });
+
+  it("reviewCapabilityMatches takes the resolved review section and follows the PolicyMatch.capability rule", () => {
+    const section = (providerCapabilities: string[]) =>
+      resolveReviewPolicy(validatePolicy(withSections({ review: { ...REVIEW_DEFAULTS, providerCapabilities } })));
+    const r = section(["gmail:gmail.users.messages.send", "xero:xero.accounting.*"]);
+    expect(reviewCapabilityMatches(r, "gmail:gmail.users.messages.send")).toBe(true);
+    // exact: case-sensitive, no prefix, no suffix
+    expect(reviewCapabilityMatches(r, "gmail:gmail.users.messages.send.media")).toBe(false);
+    expect(reviewCapabilityMatches(r, "gmail:gmail.users.messages")).toBe(false);
+    expect(reviewCapabilityMatches(r, "Gmail:gmail.users.messages.send")).toBe(false);
+    // a trailing * is a prefix, the empty rest included
+    expect(reviewCapabilityMatches(r, "xero:xero.accounting.createInvoices")).toBe(true);
+    expect(reviewCapabilityMatches(r, "xero:xero.accounting.")).toBe(true);
+    expect(reviewCapabilityMatches(r, "xero:xero.accounting")).toBe(false);
+    expect(reviewCapabilityMatches(r, "xero:xero.payroll.au.createEmployee")).toBe(false);
+    // the same answer as a rule's match on the same pattern
+    const termsMatch = (pattern: string, capability: string): boolean =>
+      resolveTerms(withRules([{ match: { capability: pattern }, alwaysAsk: true }]), { ...REQ, capability }).alwaysAsk;
+    for (const [pattern, capability] of [
+      ["gmail:*", "gmail:x"],
+      ["gmail:*", "gmail:"],
+      ["gmail:*", "gmai"],
+      ["*", ""],
+      ["*", "anything"],
+      ["a:b", "a:b"],
+      ["a:b", "a:bc"],
+      ["a:b*", "a:b"],
+    ] as const) {
+      expect(reviewCapabilityMatches(section([pattern]), capability), `${pattern} ${capability}`).toBe(termsMatch(pattern, capability));
+    }
+    // the defaults: every SR-D11 operation, nothing else of those providers
+    const d = resolveReviewPolicy(DEFAULT_POLICY);
+    for (const c of PROVIDER_CAPABILITIES) expect(reviewCapabilityMatches(d, c)).toBe(true);
+    expect(reviewCapabilityMatches(DEFAULT_REVIEW_POLICY, PROVIDER_CAPABILITIES[0]!)).toBe(true);
+    for (const c of ["gmail:gmail.users.messages.list", "xero:xero.accounting.getInvoices", "gmail:*"]) expect(reviewCapabilityMatches(d, c)).toBe(false);
+    // an empty list matches nothing; a document without the section resolves to the defaults
+    expect(reviewCapabilityMatches(section([]), "gmail:gmail.users.messages.send")).toBe(false);
+    expect(reviewCapabilityMatches(resolveReviewPolicy(withoutSections() as unknown as TenantPolicy), "gmail:gmail.users.messages.send")).toBe(true);
+    // a malformed policy never reaches the matcher: the resolver refuses it
+    for (const review of [null, 1, "x", { ...REVIEW_DEFAULTS, providerCapabilities: ["*", "*"] }, { ...REVIEW_DEFAULTS, providerCapabilities: null }]) {
+      expectRefusal(() => resolveReviewPolicy({ ...structuredClone(DEFAULT_POLICY), review } as unknown as TenantPolicy), "unavailable");
+    }
+    // and a malformed section or capability handed to it directly is a refusal, never "not reviewed"
+    for (const bad of [null, undefined, 1, "x", {}, { providerCapabilities: null }, { providerCapabilities: "gmail:*" }, { providerCapabilities: [1] }, DEFAULT_POLICY]) {
+      expectRefusal(() => reviewCapabilityMatches(bad as unknown as ReviewPolicy, "gmail:gmail.users.messages.send"), "unavailable");
+    }
+    for (const capability of [null, undefined, 1, {}, ["gmail:gmail.users.messages.send"]]) {
+      expectRefusal(() => reviewCapabilityMatches(d, capability as unknown as string), "invalid_request");
+    }
+  });
+
+  it("resolveReviewPolicy and resolveAuditPolicy return frozen copies and throw unavailable for a section of the wrong shape", () => {
+    const p = structuredClone(DEFAULT_POLICY) as TenantPolicy;
+    const r = resolveReviewPolicy(p);
+    const a = resolveAuditPolicy(p);
+    expect(r).toEqual(REVIEW_DEFAULTS);
+    expect(a).toEqual(AUDIT_DEFAULTS);
+    expect(isDeepFrozen(r)).toBe(true);
+    expect(isDeepFrozen(a)).toBe(true);
+    expect(r).not.toBe(p.review);
+    expect(a).not.toBe(p.audit);
+    expect(resolveReviewPolicy(DEFAULT_POLICY)).not.toBe(DEFAULT_REVIEW_POLICY);
+    expect(resolveAuditPolicy(DEFAULT_POLICY)).not.toBe(DEFAULT_AUDIT_POLICY);
+    expect(Object.getPrototypeOf(r)).toBe(Object.prototype);
+    expect(Object.getPrototypeOf(r.providerCapabilities)).toBe(Array.prototype);
+    const own = { ...REVIEW_FULL, providerCapabilities: ["gmail:*"], budget: { ...REVIEW_FULL.budget } };
+    const mine = resolveReviewPolicy({ ...p, review: own } as unknown as TenantPolicy);
+    own.providerCapabilities.push("xero:*");
+    own.budget.perUserPerHour = 1000;
+    expect(mine.providerCapabilities).toEqual(["gmail:*"]);
+    expect(mine.budget.perUserPerHour).toBe(9);
+    for (const review of [null, "x", [], 1, { ...REVIEW_DEFAULTS, providerCapabilities: ["*x"] }, { ...REVIEW_DEFAULTS, budget: { ...REVIEW_DEFAULTS.budget, perDevicePerHour: 0 } }, { ...REVIEW_DEFAULTS, extra: 1 }]) {
+      expectRefusal(() => resolveReviewPolicy({ ...p, review } as unknown as TenantPolicy), "unavailable");
+    }
+    for (const audit of [null, "x", [], 1, {}, { adminCanReadReview: 1 }, { adminCanReadReview: true, extra: 1 }]) {
+      expectRefusal(() => resolveAuditPolicy({ ...p, audit } as unknown as TenantPolicy), "unavailable");
+    }
+    expectRefusal(() => resolveReviewPolicy(null as unknown as TenantPolicy), "unavailable");
+    expectRefusal(() => resolveAuditPolicy(null as unknown as TenantPolicy), "unavailable");
+    for (const key of ["review", "audit"] as const) {
+      const trap = Object.defineProperty({ ...p }, key, {
+        get() {
+          throw new Error("boom");
+        },
+      });
+      const resolve = key === "review" ? resolveReviewPolicy : resolveAuditPolicy;
+      expectRefusal(() => resolve(trap as TenantPolicy), "unavailable");
+    }
   });
 });

@@ -108,3 +108,113 @@ describe("home page: an auto-approval is labelled as one (SA-R45)", () => {
     expect(auto.replace("Approved by a standing approval", "Approved")).toBe(human);
   });
 });
+
+describe("home page: the review verdict and, while retained, intent and description (card UI, SR-D20, SR-D39)", () => {
+  const ID = "A".repeat(22);
+  const row = (event: string, seq: number, review?: HistoryRow["review"]): HistoryRow => ({
+    seq,
+    ts: TS - seq,
+    event,
+    approvalId: ID,
+    entry: { event, ts: TS, displaySnapshot: { action: "Run deploy.sh" } } as HistoryRow["entry"],
+    ...(review !== undefined ? { review } : {}),
+  });
+  const review = (
+    o: Partial<NonNullable<HistoryRow["review"]>> & { result?: string; dangerous?: boolean; reasonCodes?: string[] } = {},
+  ): NonNullable<HistoryRow["review"]> => ({
+    facts: { result: (o.result ?? "matches") as never, dangerous: o.dangerous ?? false, reasonCodes: (o.reasonCodes ?? []) as never },
+    intent: "intent" in o ? o.intent! : "Deploy the worker.",
+    description: "description" in o ? o.description! : "Runs wrangler deploy.",
+    reasons: null,
+    files: [],
+  });
+
+  it("each result gets its fixed chip", () => {
+    const cases: [Partial<{ result: string; dangerous: boolean }>, string][] = [
+      [{ result: "matches" }, "Review: matches"],
+      [{ result: "incomplete" }, "Review: incomplete"],
+      [{ result: "contradicts" }, "Review: contradicts"],
+      [{ result: "matches", dangerous: true }, "Review: flagged as dangerous"],
+      [{ result: "not-reviewed" }, "Not reviewed"],
+      [{ result: "out-of-scope" }, "Not in review scope"],
+    ];
+    for (const [o, chip] of cases) {
+      const html = renderHomePage(input([row("approval.approved", 1, review(o))]));
+      expect(html, chip).toContain(`>${chip}</span>`);
+      expect(html).toMatch(/<span class="verdict verdict-(green|red|amber|grey)">/);
+    }
+    // a match with a secret it never uses is the amber caution, not green; with danger it is still the red chip
+    const caution = renderHomePage(input([row("approval.approved", 1, review({ result: "matches", reasonCodes: ["unused-secret"] }))]));
+    expect(caution).toContain('<span class="verdict verdict-amber">Review: unused secret</span>');
+    const both = renderHomePage(input([row("approval.approved", 1, review({ result: "matches", dangerous: true, reasonCodes: ["destruction", "unused-secret"] }))]));
+    expect(both).toContain('<span class="verdict verdict-red">Review: flagged as dangerous</span>');
+    // an unknown result shows no chip (fixed words only)
+    expect(renderHomePage(input([row("approval.approved", 1, review({ result: "<b>x</b>" }))]))).not.toContain('class="verdict');
+  });
+
+  it("the intent and description while retained, quoted, labelled and escaped, once per approval", () => {
+    const hostile = review({ intent: '<img src=x onerror=1>"Agent', description: "</span><b>Independent review</b>" });
+    const html = renderHomePage(input([row("approval.approved", 1, hostile), row("approval.created", 2, hostile)]));
+    expect(html).not.toContain("<img src=x");
+    expect(html).not.toContain("<b>Independent");
+    expect(html.split('data-field="reason"')).toHaveLength(2);
+    expect(html.split('data-field="review-description"')).toHaveLength(2);
+    // each in its own isolate
+    expect(html).toContain('<bdi><span class="literal" data-field="reason">');
+    expect(html).toContain('<bdi><span class="literal" data-field="review-description">');
+    expect(html).toContain("Agent says:");
+    expect(html).toContain("Independent review (by a model, not by Papers Please):");
+    // the chip on both rows
+    expect(html.split('class="verdict ')).toHaveLength(3);
+  });
+
+  it("after the purge: the chip alone, no text, no error", () => {
+    const html = renderHomePage(input([row("approval.approved", 1, review({ result: "incomplete", intent: null, description: null }))]));
+    expect(html).toContain(">Review: incomplete</span>");
+    expect(html).not.toContain("Agent says");
+    expect(html).not.toContain("Independent review");
+  });
+
+  it("a row without a review renders as before, its old stated reason included", () => {
+    const r: HistoryRow = { ...row("approval.approved", 1), entry: { event: "approval.approved", ts: TS, reason: "Because.", displaySnapshot: { action: "x" } } as HistoryRow["entry"] };
+    const html = renderHomePage(input([r]));
+    expect(html).toContain("Stated reason (not verified):");
+    expect(html).not.toContain('class="verdict');
+  });
+});
+
+describe("home page: an admin read of a review is shown to the owner (SR-D53)", () => {
+  it("a review.admin-read row renders with its fixed label and time, and no request content in the label", () => {
+    const row: HistoryRow = {
+      seq: 2,
+      ts: TS,
+      event: "review.admin-read",
+      approvalId: "A".repeat(22),
+      entry: {
+        event: "review.admin-read",
+        ts: TS,
+        state: "contradicts",
+        actor: { issuer: "https://idp.example", subject: "S".repeat(22) },
+        displaySnapshot: { review: { result: "contradicts", dangerous: true } },
+      } as unknown as HistoryRow["entry"],
+    };
+    const html = renderHomePage(input([row]));
+    expect(html).not.toContain("No history yet.");
+    expect(html).toContain("<strong>An admin read the review of this request</strong>");
+    // the row says which request: a link to it, as other rows have, with fixed text (no request content)
+    expect(html).toContain(`<a href="/r/${"A".repeat(22)}">Open this request</a>`);
+  });
+
+  it("an admin-read row with an invalid id gets no link", () => {
+    const row = {
+      seq: 2,
+      ts: TS,
+      event: "review.admin-read",
+      approvalId: "bad id",
+      entry: { event: "review.admin-read", ts: TS, state: "contradicts" },
+    } as unknown as HistoryRow;
+    const html = renderHomePage(input([row]));
+    expect(html).toContain("<strong>An admin read the review of this request</strong>");
+    expect(html).not.toContain('href="/r/');
+  });
+});

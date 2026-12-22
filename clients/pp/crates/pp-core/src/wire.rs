@@ -3,7 +3,10 @@
 //! structs. Member order and spelling match `testdata/wire/approvals.json` byte for byte.
 //!
 //! Parsing is strict: unknown and duplicate members are refused, `passEnv` must be present, a
-//! present `version` must be a string, and base64url must be canonical (PROTOCOL.md §1).
+//! present `version` must be a string, a present `masking` must be exactly `"off"` (`null`
+//! included, anything else is refused on read), a present `intent` must be a string that passes
+//! the binding's intent check (revision 3; `null` is refused as "not a string"), and base64url
+//! must be canonical (PROTOCOL.md §1). Member order: `intent` after `context`, `masking` last.
 
 pub use crate::b64::{decode_b64url, encode_b64url};
 use crate::binding::{
@@ -25,6 +28,49 @@ pub struct WireBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass_env: Option<Vec<String>>,
     pub context: Vec<WireContext>,
+    /// Revision 3: the stated intent, after `context` and before `masking`. `None` when absent;
+    /// a present non-string (`null` included) is kept to be refused by [`WireBinding::into_core`]
+    /// after every other part, in the reference order.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub intent: Option<serde_json::Value>,
+    /// `Some` only for an unmasked run (`--no-masking`, PROTOCOL.md §6.1 revision 2): serialised
+    /// last, and only then. Absent means masked; a present value other than `"off"`, `null`
+    /// included, is refused while parsing.
+    #[serde(
+        default,
+        deserialize_with = "masking_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub masking: Option<WireMasking>,
+}
+
+/// The one spelling of the `masking` member: `"off"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum WireMasking {
+    #[serde(rename = "off")]
+    Off,
+}
+
+/// The refusal text of a present `masking` that is not `"off"` (the vectors' `reasonForHumans`).
+const MASKING_REFUSED: &str = "masking: present but not \"off\"";
+
+impl<'de> Deserialize<'de> for WireMasking {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match serde_json::Value::deserialize(d) {
+            Ok(serde_json::Value::String(s)) if s == "off" => Ok(WireMasking::Off),
+            _ => Err(serde::de::Error::custom(MASKING_REFUSED)),
+        }
+    }
+}
+
+/// Called only when the member is present, so `null` reaches [`WireMasking`] and is refused
+/// rather than read as absent.
+fn masking_present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<WireMasking>, D::Error> {
+    WireMasking::deserialize(d).map(Some)
 }
 
 /// `{ name, ref, field, version? }`.
@@ -105,6 +151,8 @@ impl WireBinding {
                     },
                 })
                 .collect(),
+            intent: b.intent().map(|i| serde_json::Value::String(i.to_owned())),
+            masking: b.no_masking().then_some(WireMasking::Off),
         }
     }
 
@@ -145,7 +193,7 @@ impl WireBinding {
                 outcome,
             });
         }
-        CoreBinding::new(BindingInput {
+        let core = CoreBinding::new(BindingInput {
             device_id: self.device_id,
             recipient_key,
             cwd: self.cwd,
@@ -154,6 +202,12 @@ impl WireBinding {
             env,
             pass_env,
             context,
-        })
+            no_masking: self.masking == Some(WireMasking::Off),
+        })?;
+        match self.intent {
+            None => Ok(core),
+            Some(serde_json::Value::String(intent)) => core.with_intent(intent),
+            Some(_) => Err(BindingError::new("intent", "not a string")),
+        }
     }
 }

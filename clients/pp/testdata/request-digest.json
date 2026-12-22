@@ -376,6 +376,83 @@
       "requestDigest": "2a1d92a92175791edcc53221bb9976fc61c11e48919b7699e7a4aa0891fab9b7"
     },
     {
+      "name": "core binding, masking off",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [],
+        "masking": "off"
+      },
+      "wire": "{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/Users/victor/code/papers-please\",\"program\":\"/Users/victor/code/papers-please/node_modules/.bin/wrangler\",\"argv\":[\"wrangler\",\"deploy\"],\"env\":[{\"name\":\"CLOUDFLARE_API_TOKEN\",\"ref\":\"cf-prod\",\"field\":\"credential\"}],\"passEnv\":[],\"context\":[],\"masking\":\"off\"}",
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f790000000100000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c00000000000000000000000b6d61736b696e672d6f6666",
+      "requestDigest": "2e2666972f82ad76cd02a127248a7bd2f2edff9a5de0101ffa460fc64f784e6d"
+    },
+    {
+      "name": "one provider, collected (main scenario), masking off",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ],
+        "masking": "off"
+      },
+      "wire": "{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/Users/victor/code/papers-please\",\"program\":\"/Users/victor/code/papers-please/node_modules/.bin/wrangler\",\"argv\":[\"wrangler\",\"deploy\"],\"env\":[{\"name\":\"CLOUDFLARE_API_TOKEN\",\"ref\":\"cf-prod\",\"field\":\"credential\"},{\"name\":\"CLOUDFLARE_ACCOUNT_ID\",\"ref\":\"cf-prod\",\"field\":\"account id\"}],\"passEnv\":[],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]}],\"masking\":\"off\"}",
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f790000000200000015434c4f5544464c4152455f4143434f554e545f49440000000763662d70726f64000000000a6163636f756e7420696400000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c000000000000000100000003676974010000002038c4bee86ea84dfc1ab5456280b2272ad065b8825977f34ec4e0968aa65790db000000030000000a67697420636f6d6d697400000028386431663363326237613665356434633362326131393038376636653564346333623261313930380000000867697420747265650000000564697274790000000d67697420756e747261636b656400000006312066696c650000000b6d61736b696e672d6f6666",
+      "requestDigest": "799787d19d2f6caddd59220e65d8e1538633350809fb73997850a3f0019dbfb9"
+    },
+    {
       "name": "NUL in argv",
       "binding": {
         "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
@@ -1383,6 +1460,692 @@
       },
       "refused": true,
       "reasonForHumans": "deviceId: malformed"
+    },
+    {
+      "name": "masking \"on\" (absent is the only spelling of on)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [],
+        "masking": "on"
+      },
+      "refused": true,
+      "reasonForHumans": "masking: present but not \"off\""
+    },
+    {
+      "name": "masking null",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [],
+        "masking": null
+      },
+      "refused": true,
+      "reasonForHumans": "masking: present but not \"off\""
+    },
+    {
+      "name": "masking true",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [],
+        "masking": true
+      },
+      "refused": true,
+      "reasonForHumans": "masking: present but not \"off\""
+    },
+    {
+      "name": "masking \"OFF\"",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [],
+        "masking": "OFF"
+      },
+      "refused": true,
+      "reasonForHumans": "masking: present but not \"off\""
+    },
+    {
+      "name": "masking empty string",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [],
+        "masking": ""
+      },
+      "refused": true,
+      "reasonForHumans": "masking: present but not \"off\""
+    },
+    {
+      "name": "one provider, collected (main scenario), with intent",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ],
+        "intent": "Deploys the site build to staging"
+      },
+      "wire": "{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/Users/victor/code/papers-please\",\"program\":\"/Users/victor/code/papers-please/node_modules/.bin/wrangler\",\"argv\":[\"wrangler\",\"deploy\"],\"env\":[{\"name\":\"CLOUDFLARE_API_TOKEN\",\"ref\":\"cf-prod\",\"field\":\"credential\"},{\"name\":\"CLOUDFLARE_ACCOUNT_ID\",\"ref\":\"cf-prod\",\"field\":\"account id\"}],\"passEnv\":[],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]}],\"intent\":\"Deploys the site build to staging\"}",
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f790000000200000015434c4f5544464c4152455f4143434f554e545f49440000000763662d70726f64000000000a6163636f756e7420696400000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c000000000000000100000003676974010000002038c4bee86ea84dfc1ab5456280b2272ad065b8825977f34ec4e0968aa65790db000000030000000a67697420636f6d6d697400000028386431663363326237613665356434633362326131393038376636653564346333623261313930380000000867697420747265650000000564697274790000000d67697420756e747261636b656400000006312066696c6500000006696e74656e74000000214465706c6f7973207468652073697465206275696c6420746f2073746167696e67",
+      "requestDigest": "ca62b83c251ae0e10ad83929f61c74739497ca6440ebe89da4a69d492dba8304"
+    },
+    {
+      "name": "git and script providers, with intent (wire/approvals-v3.json)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/home/dev/site",
+        "program": "/usr/bin/bash",
+        "argv": [
+          "bash",
+          "deploy.sh",
+          "staging"
+        ],
+        "env": [
+          {
+            "name": "DEPLOY_TOKEN",
+            "ref": "site-deploy",
+            "field": "credential"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          },
+          {
+            "name": "script",
+            "status": "collected",
+            "digestInput": "TRA833AWd68mZ8_XNKKGjTH5y-xkAmj4DEGxcltzoVE",
+            "facts": [
+              [
+                "script files",
+                "3 files, program b7d6c938d28f"
+              ]
+            ]
+          }
+        ],
+        "intent": "Deploys the site build to staging"
+      },
+      "wire": "{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/home/dev/site\",\"program\":\"/usr/bin/bash\",\"argv\":[\"bash\",\"deploy.sh\",\"staging\"],\"env\":[{\"name\":\"DEPLOY_TOKEN\",\"ref\":\"site-deploy\",\"field\":\"credential\"}],\"passEnv\":[],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]},{\"name\":\"script\",\"status\":\"collected\",\"digestInput\":\"TRA833AWd68mZ8_XNKKGjTH5y-xkAmj4DEGxcltzoVE\",\"facts\":[[\"script files\",\"3 files, program b7d6c938d28f\"]]}],\"intent\":\"Deploys the site build to staging\"}",
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee0000000e2f686f6d652f6465762f736974650000000d2f7573722f62696e2f62617368000000030000000462617368000000096465706c6f792e73680000000773746167696e67000000010000000c4445504c4f595f544f4b454e0000000b736974652d6465706c6f79000000000a63726564656e7469616c000000000000000200000003676974010000002038c4bee86ea84dfc1ab5456280b2272ad065b8825977f34ec4e0968aa65790db000000030000000a67697420636f6d6d697400000028386431663363326237613665356434633362326131393038376636653564346333623261313930380000000867697420747265650000000564697274790000000d67697420756e747261636b656400000006312066696c650000000673637269707401000000204d103cdf701677af2667cfd734a2868d31f9cbec640268f80c41b1725b73a151000000010000000c7363726970742066696c65730000001d332066696c65732c2070726f6772616d2062376436633933386432386600000006696e74656e74000000214465706c6f7973207468652073697465206275696c6420746f2073746167696e67",
+      "requestDigest": "dc75334af8238065128e86f39b0e8f7b591b644c25741c6ad5136a0811700853"
+    },
+    {
+      "name": "one provider, collected (main scenario), with intent, masking off (intent before the trailer)",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ],
+        "intent": "Deploys the site build to staging",
+        "masking": "off"
+      },
+      "wire": "{\"deviceId\":\"ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w\",\"recipientKey\":\"BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4\",\"cwd\":\"/Users/victor/code/papers-please\",\"program\":\"/Users/victor/code/papers-please/node_modules/.bin/wrangler\",\"argv\":[\"wrangler\",\"deploy\"],\"env\":[{\"name\":\"CLOUDFLARE_API_TOKEN\",\"ref\":\"cf-prod\",\"field\":\"credential\"},{\"name\":\"CLOUDFLARE_ACCOUNT_ID\",\"ref\":\"cf-prod\",\"field\":\"account id\"}],\"passEnv\":[],\"context\":[{\"name\":\"git\",\"status\":\"collected\",\"digestInput\":\"OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs\",\"facts\":[[\"git commit\",\"8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908\"],[\"git tree\",\"dirty\"],[\"git untracked\",\"1 file\"]]}],\"intent\":\"Deploys the site build to staging\",\"masking\":\"off\"}",
+      "canonicalHex": "0000001b7061706572732d706c656173652d70702d726571756573742d76310000002f7070645f373671425132586c6553513668536f46704d38534a6a544655675774345f7a654f30424574615431723077000000410448efc694237f5cb277c1a1f8190f6addf33da88e6c3280e6273cbd6d0639136fd9b3bb106ee4206fd3489a452ac7c8dfe85acd9529648975e5ec878e9f0a22ee000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c657200000002000000087772616e676c6572000000066465706c6f790000000200000015434c4f5544464c4152455f4143434f554e545f49440000000763662d70726f64000000000a6163636f756e7420696400000014434c4f5544464c4152455f4150495f544f4b454e0000000763662d70726f64000000000a63726564656e7469616c000000000000000100000003676974010000002038c4bee86ea84dfc1ab5456280b2272ad065b8825977f34ec4e0968aa65790db000000030000000a67697420636f6d6d697400000028386431663363326237613665356434633362326131393038376636653564346333623261313930380000000867697420747265650000000564697274790000000d67697420756e747261636b656400000006312066696c6500000006696e74656e74000000214465706c6f7973207468652073697465206275696c6420746f2073746167696e670000000b6d61736b696e672d6f6666",
+      "requestDigest": "52222100b07e902ac884e5d54360f005a3718acf1dd00269b875f6c298082c0a"
+    },
+    {
+      "name": "intent empty",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ],
+        "intent": ""
+      },
+      "refused": true,
+      "reasonForHumans": "intent: empty"
+    },
+    {
+      "name": "intent with a leading space",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ],
+        "intent": " x"
+      },
+      "refused": true,
+      "reasonForHumans": "intent: leading or trailing space"
+    },
+    {
+      "name": "intent with a trailing space",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ],
+        "intent": "x "
+      },
+      "refused": true,
+      "reasonForHumans": "intent: leading or trailing space"
+    },
+    {
+      "name": "intent of 501 UTF-16 units",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ],
+        "intent": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "refused": true,
+      "reasonForHumans": "intent: over 500 UTF-16 units"
+    },
+    {
+      "name": "intent with a line feed",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ],
+        "intent": "a\nb"
+      },
+      "refused": true,
+      "reasonForHumans": "intent: not clean text"
+    },
+    {
+      "name": "intent with a right-to-left override",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ],
+        "intent": "a‮b"
+      },
+      "refused": true,
+      "reasonForHumans": "intent: not clean text"
+    },
+    {
+      "name": "intent with two consecutive spaces",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ],
+        "intent": "a  b"
+      },
+      "refused": true,
+      "reasonForHumans": "intent: not clean text"
+    },
+    {
+      "name": "intent null",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ],
+        "intent": null
+      },
+      "refused": true,
+      "reasonForHumans": "intent: not a string"
     }
   ]
 }

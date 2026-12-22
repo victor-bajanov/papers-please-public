@@ -9,6 +9,10 @@ import { TEST_SECRETS } from "./test/harness/test-secrets";
 // so the pool's per-test storage snapshots (isolatedStorage) add nothing, and
 // with files in parallel their pop check raced SQLite files still closing
 // ("Isolated storage failed: Expected .sqlite, got …-shm").
+// `pnpm test` runs this config in four `--shard` runs, each its own workerd
+// process: as one process the whole run made workerd fail to allocate (a V8
+// heap abort, or SQLITE_NOMEM), locally and in CI's stand-alone gate
+// (2026-12-16), while every part passed alone. Shards keep files parallel.
 export default defineWorkersConfig({
   test: {
     include: ["test/**/*.test.ts"],

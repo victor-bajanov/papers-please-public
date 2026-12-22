@@ -388,7 +388,7 @@ function beforeDeadline<T>(work: Promise<T>, deadline: AbortSignal, onAbort: () 
 // ---------------- Notifier (design §5.6) ----------------
 
 /** The payloads a notifier sends; a closed list, each with fixed text (G8). */
-export const PUSH_PAYLOAD_KINDS = ["approval", "recovery", "suspended-owner", "suspended-admin", "standing-use", "standing-digest"] as const;
+export const PUSH_PAYLOAD_KINDS = ["approval", "recovery", "suspended-owner", "suspended-admin", "standing-use", "standing-digest", "review-fallback", "review-read"] as const;
 export type PushPayloadKind = (typeof PUSH_PAYLOAD_KINDS)[number];
 
 /** Fixed titles of the suspension notices (§5.8, decision 37); the body is the fixed "Open to review." and only the host varies (G8). */
@@ -408,11 +408,23 @@ export const STANDING_PAYLOAD_TITLE: Readonly<Record<"use" | "digest", string>> 
   digest: "Standing approvals were used",
 });
 
+/**
+ * Fixed titles of the script review notices (script-review plan SR-D19): an
+ * approval a standing approval would have decided but the review did not
+ * pass (link `/r/<approvalId>`, where the page names the reason), and an
+ * admin having read a review of the user's request (link `/`). The reason,
+ * the intent and the review text are never in a payload (G8).
+ */
+export const REVIEW_PAYLOAD_TITLE: Readonly<Record<"fallback" | "read", string>> = Object.freeze({
+  fallback: "Approval needed: the review did not pass",
+  read: "An admin read a review of your request",
+});
+
 export interface Notifier {
   readonly id: string;
   /** True only when nobody but this deployment can deliver through it. */
   readonly senderAuthenticated: true;
-  /** Never throws. `approvalId` is required for the approval and standing-use payloads and ignored for every other kind. */
+  /** Never throws. `approvalId` is required for the approval, standing-use and review-fallback payloads and ignored for every other kind. */
   notify(sub: PushSubscriptionJSON, n: { approvalId?: string; ttlSeconds: number }): Promise<NotifyResult>;
 }
 
@@ -442,6 +454,11 @@ export function pushPayload(kind: PushPayloadKind, host: string, approvalId?: st
       return declarative(STANDING_PAYLOAD_TITLE.use, `https://${host}/r/${approvalId}`);
     case "standing-digest":
       return declarative(STANDING_PAYLOAD_TITLE.digest, `https://${host}/grants`);
+    case "review-fallback":
+      if (!isId(approvalId)) return null;
+      return declarative(REVIEW_PAYLOAD_TITLE.fallback, `https://${host}/r/${approvalId}`);
+    case "review-read":
+      return declarative(REVIEW_PAYLOAD_TITLE.read, `https://${host}/`);
     default:
       return null;
   }

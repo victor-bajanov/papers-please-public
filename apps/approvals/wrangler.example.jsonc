@@ -25,15 +25,21 @@
   // APPROVAL_STATE_KEY, APPROVALS_BOOTSTRAP_KEY (temporary, first admin only).
   //
   // VERIFIERS (phase 3, Q28): the vault Workers that may call
-  // GrantVerifierApi, each with the tenants it serves. Names only: this
-  // Worker binds no other Worker (no "services") and holds no vault
-  // credential (V3). A vault Worker binds this one, never the reverse.
+  // GrantVerifierApi, each with the tenants it serves. Names only: no
+  // verifier is a binding, and this Worker holds no vault credential (V3).
+  // A vault Worker binds this one, never the reverse.
   // Production lists exactly the deployment vault for tenant your-tenant (plan
   // VB-16, C20). "{}" would be the explicit "no vault" setting, which
   // disables vault release (hello() leaves "release" out of features and a
   // request carrying release is refused). Anything malformed (missing, not
   // a string, bad JSON, a duplicate key, a tenant not in TENANTS) stops this
   // Worker: every route 404s and every RPC throws (plan item 103).
+  //
+  // REVIEW (script review, SR-D25; threat 28): each env
+  // binds only the review Worker, which holds no vault credential, entrypoint
+  // ReviewApi. Production binds service review; env.dev binds review-dev.
+  // These are the only "services" entries in this file. Deploy review before
+  // approvals (review runbook §6): the platform refuses an unresolved binding.
   //
   // APPROVAL_RETENTION_DAYS: days an approval record is kept; a decimal
   // integer in 2..3650 (1-day max grant + 1-day margin), enforced by the
@@ -45,6 +51,7 @@
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "approve-your-tenant.example.com", "custom_domain": true }],
+  "services": [{ "binding": "REVIEW", "service": "review", "entrypoint": "ReviewApi" }],
   "durable_objects": {
     "bindings": [
       { "name": "USER_DO", "class_name": "ApprovalUser" },
@@ -80,6 +87,7 @@
       },
       "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApprovalUser", "ApprovalTenant"] }],
       "ratelimits": [{ "name": "SITE_RATE_LIMIT", "namespace_id": "2002", "simple": { "limit": 60, "period": 60 } }],
+      "services": [{ "binding": "REVIEW", "service": "review-dev", "entrypoint": "ReviewApi" }],
       "vars": {
         "DEPLOYMENT_NAME": "approvals-dev",
         "ALLOW_PII_IN_LOGS": "false",

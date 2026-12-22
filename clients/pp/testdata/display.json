@@ -1825,6 +1825,324 @@
       }
     },
     {
+      "name": "git provider, two variables (main scenario), masking off",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/Users/victor/code/papers-please",
+        "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+        "argv": [
+          "wrangler",
+          "deploy"
+        ],
+        "env": [
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "ref": "cf-prod",
+            "field": "credential"
+          },
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "ref": "cf-prod",
+            "field": "account id"
+          }
+        ],
+        "passEnv": [],
+        "context": [
+          {
+            "name": "git",
+            "status": "collected",
+            "digestInput": "OMS-6G6oTfwatUVigLInKtBluIJZd_NOxOCWiqZXkNs",
+            "facts": [
+              [
+                "git commit",
+                "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+              ],
+              [
+                "git tree",
+                "dirty"
+              ],
+              [
+                "git untracked",
+                "1 file"
+              ]
+            ]
+          }
+        ],
+        "masking": "off"
+      },
+      "device": {
+        "name": "build-box",
+        "assurance": "software"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `wrangler deploy` in `papers-please` on build-box with CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN",
+        "display": {
+          "headline": "Run a command with 2 vault secrets on build-box, software key, output not masked",
+          "items": [
+            "CLOUDFLARE_ACCOUNT_ID ← vault://cf-prod/account%20id",
+            "CLOUDFLARE_API_TOKEN ← vault://cf-prod/credential"
+          ],
+          "requestLine": "wrangler deploy",
+          "facts": {
+            "directory": "/Users/victor/code/papers-please",
+            "program": "/Users/victor/code/papers-please/node_modules/.bin/wrangler",
+            "device": "build-box (software)",
+            "passed variables": "(none)",
+            "git commit": "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908",
+            "git tree": "dirty",
+            "git untracked": "1 file"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/Users/victor/code/papers-please"
+          ],
+          [
+            "program",
+            "/Users/victor/code/papers-please/node_modules/.bin/wrangler"
+          ],
+          [
+            "device",
+            "build-box (software)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "git commit",
+            "8d1f3c2b7a6e5d4c3b2a19087f6e5d4c3b2a1908"
+          ],
+          [
+            "git tree",
+            "dirty"
+          ],
+          [
+            "git untracked",
+            "1 file"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d76310000006652756e20607772616e676c6572206465706c6f796020696e20607061706572732d706c6561736560206f6e206275696c642d626f78207769746820434c4f5544464c4152455f4143434f554e545f49442c20434c4f5544464c4152455f4150495f544f4b454e0000005052756e206120636f6d6d616e6420776974682032207661756c742073656372657473206f6e206275696c642d626f782c20736f667477617265206b65792c206f7574707574206e6f74206d61736b65640000000200000036434c4f5544464c4152455f4143434f554e545f494420e28690207661756c743a2f2f63662d70726f642f6163636f756e74253230696400000033434c4f5544464c4152455f4150495f544f4b454e20e28690207661756c743a2f2f63662d70726f642f63726564656e7469616c010000000f7772616e676c6572206465706c6f790000000007000000096469726563746f727973000000202f55736572732f766963746f722f636f64652f7061706572732d706c656173650000000770726f6772616d730000003b2f55736572732f766963746f722f636f64652f7061706572732d706c656173652f6e6f64655f6d6f64756c65732f2e62696e2f7772616e676c65720000000664657669636573000000146275696c642d626f782028736f6674776172652900000010706173736564207661726961626c65737300000006286e6f6e65290000000a67697420636f6d6d6974730000002838643166336332623761366535643463336232613139303837663665356434633362326131393038000000086769742074726565730000000564697274790000000d67697420756e747261636b65647300000006312066696c650000",
+        "displayDigest": "d86247711e0757e3b3e0b7a2669ee6b4dda6fd20762250f5c7811bae7c0d126b"
+      }
+    },
+    {
+      "name": "worst case headline: 64-character device name, 25 variables, enclave-app-bound, masking off",
+      "binding": {
+        "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",
+        "recipientKey": "BEjvxpQjf1yyd8Gh-BkPat3zPaiObDKA5ic8vW0GORNv2bO7EG7kIG_TSJpFKsfI3-hazZUpZIl15eyHjp8KIu4",
+        "cwd": "/srv/cccccccccccccccccccccccc",
+        "program": "/usr/bin/aaaaaaaaaaaaaaaaaaaaaaaa",
+        "argv": [
+          "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "bbbbbbbbbbbbbbb"
+        ],
+        "env": [
+          {
+            "name": "V01",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V02",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V03",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V04",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V05",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V06",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V07",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V08",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V09",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V10",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V11",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V12",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V13",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V14",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V15",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V16",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V17",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V18",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V19",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V20",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V21",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V22",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V23",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V24",
+            "ref": "r",
+            "field": "f"
+          },
+          {
+            "name": "V25",
+            "ref": "r",
+            "field": "f"
+          }
+        ],
+        "passEnv": [],
+        "context": [],
+        "masking": "off"
+      },
+      "device": {
+        "name": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "assurance": "enclave-app-bound"
+      },
+      "expect": {
+        "ok": true,
+        "action": "Run `aaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbb` in `cccccccccccccccccccccccc` on DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD with 25 secrets",
+        "display": {
+          "headline": "Run a command with 25 vault secrets on DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD, enclave-app-bound key, output not masked",
+          "items": [
+            "V01 ← vault://r/f",
+            "V02 ← vault://r/f",
+            "V03 ← vault://r/f",
+            "V04 ← vault://r/f",
+            "V05 ← vault://r/f",
+            "V06 ← vault://r/f",
+            "V07 ← vault://r/f",
+            "V08 ← vault://r/f",
+            "V09 ← vault://r/f",
+            "V10 ← vault://r/f",
+            "V11 ← vault://r/f",
+            "V12 ← vault://r/f",
+            "V13 ← vault://r/f",
+            "V14 ← vault://r/f",
+            "V15 ← vault://r/f",
+            "V16 ← vault://r/f",
+            "V17 ← vault://r/f",
+            "V18 ← vault://r/f",
+            "V19 ← vault://r/f",
+            "V20 ← vault://r/f",
+            "V21 ← vault://r/f",
+            "V22 ← vault://r/f",
+            "V23 ← vault://r/f",
+            "V24 ← vault://r/f",
+            "V25 ← vault://r/f"
+          ],
+          "requestLine": "aaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbb",
+          "facts": {
+            "directory": "/srv/cccccccccccccccccccccccc",
+            "program": "/usr/bin/aaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD (enclave-app-bound)",
+            "passed variables": "(none)",
+            "context": "No repository context"
+          }
+        },
+        "factList": [
+          [
+            "directory",
+            "/srv/cccccccccccccccccccccccc"
+          ],
+          [
+            "program",
+            "/usr/bin/aaaaaaaaaaaaaaaaaaaaaaaa"
+          ],
+          [
+            "device",
+            "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD (enclave-app-bound)"
+          ],
+          [
+            "passed variables",
+            "(none)"
+          ],
+          [
+            "context",
+            "No repository context"
+          ]
+        ],
+        "canonicalHex": "000000187061706572732d706c656173652d646973706c61792d7631000000a052756e2060616161616161616161616161616161616161616161616161206262626262626262626262626262626020696e206063636363636363636363636363636363636363636363636360206f6e2044444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444207769746820323520736563726574730000009152756e206120636f6d6d616e642077697468203235207661756c742073656372657473206f6e20444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444442c20656e636c6176652d6170702d626f756e64206b65792c206f7574707574206e6f74206d61736b6564000000190000001356303120e28690207661756c743a2f2f722f660000001356303220e28690207661756c743a2f2f722f660000001356303320e28690207661756c743a2f2f722f660000001356303420e28690207661756c743a2f2f722f660000001356303520e28690207661756c743a2f2f722f660000001356303620e28690207661756c743a2f2f722f660000001356303720e28690207661756c743a2f2f722f660000001356303820e28690207661756c743a2f2f722f660000001356303920e28690207661756c743a2f2f722f660000001356313020e28690207661756c743a2f2f722f660000001356313120e28690207661756c743a2f2f722f660000001356313220e28690207661756c743a2f2f722f660000001356313320e28690207661756c743a2f2f722f660000001356313420e28690207661756c743a2f2f722f660000001356313520e28690207661756c743a2f2f722f660000001356313620e28690207661756c743a2f2f722f660000001356313720e28690207661756c743a2f2f722f660000001356313820e28690207661756c743a2f2f722f660000001356313920e28690207661756c743a2f2f722f660000001356323020e28690207661756c743a2f2f722f660000001356323120e28690207661756c743a2f2f722f660000001356323220e28690207661756c743a2f2f722f660000001356323320e28690207661756c743a2f2f722f660000001356323420e28690207661756c743a2f2f722f660000001356323520e28690207661756c743a2f2f722f660100000028616161616161616161616161616161616161616161616161206262626262626262626262626262620000000005000000096469726563746f7279730000001d2f7372762f6363636363636363636363636363636363636363636363630000000770726f6772616d73000000212f7573722f62696e2f616161616161616161616161616161616161616161616161000000066465766963657300000054444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444442028656e636c6176652d6170702d626f756e642900000010706173736564207661726961626c65737300000006286e6f6e652900000007636f6e7465787473000000154e6f207265706f7369746f727920636f6e746578740000",
+        "displayDigest": "173713d35d054caad83d9f52fe7fdfb2d6e13084112e18d7f8be5993b05a7903"
+      }
+    },
+    {
       "name": "requestLine over 340 characters",
       "binding": {
         "deviceId": "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w",

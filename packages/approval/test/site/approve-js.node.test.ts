@@ -28,8 +28,8 @@ describe("approve.js page script", () => {
   it("asks for user verification and sends each step's own CSRF token", () => {
     expect(APPROVE_JS).toContain('userVerification: "required"');
     expect(APPROVE_JS).toContain("navigator.credentials.get(");
-    expect(APPROVE_JS).toContain('post("begin", { csrf: csrf.begin })');
-    expect(APPROVE_JS).toContain('post("approve", { csrf: csrf.approve, nonce: begun.nonce, response: assertionJson(cred) })');
+    expect(APPROVE_JS).toContain('post("begin", withAck({ csrf: csrf.begin }))');
+    expect(APPROVE_JS).toContain('post("approve", withAck({ csrf: csrf.approve, nonce: begun.nonce, response: assertionJson(cred) }))');
     expect(APPROVE_JS).toContain('post("decline", { csrf: csrf.decline })');
   });
 
@@ -671,5 +671,86 @@ describe("approve.js: no stored subscription (S16)", () => {
     expect(p.posts).toHaveLength(1);
     // the words come from the one constant, never a second wording in the script
     expect(APPROVE_JS).toContain(JSON.stringify(NO_SUBSCRIPTION_LINE));
+  });
+});
+
+describe("approve.js: the review tick (card UI, SR-D23)", () => {
+  /** A fake pending page; `ack`: the `#review-ack` box (absent when undefined); answers: one per POST, in order. */
+  async function run(o: { tier: "1" | "2"; ack?: boolean; answers: { status: number; body?: unknown }[] }) {
+    const els: Record<string, { textContent: string; className: string; disabled: boolean; checked?: boolean | undefined; click?: (() => void) | undefined; addEventListener(t: string, f: () => void): void }> = {};
+    for (const id of ["status", "approve", "decline", ...(o.ack === undefined ? [] : ["review-ack"])]) {
+      const el = {
+        textContent: "",
+        className: "",
+        disabled: false,
+        ...(id === "review-ack" ? { checked: o.ack } : {}),
+        click: undefined as undefined | (() => void),
+        addEventListener(_t: string, f: () => void) {
+          el.click = f;
+        },
+      };
+      els[id] = el;
+    }
+    const attrs: Record<string, string> = { "data-approval-id": "A".repeat(22), "data-tier": o.tier, "data-csrf-begin": "b", "data-csrf-approve": "a", "data-csrf-decline": "d" };
+    let reloads = 0;
+    const posts: { url: string; body: Record<string, unknown> }[] = [];
+    const answers = [...o.answers];
+    const buf = new Uint8Array([1, 2, 3]).buffer;
+    const ctx = createContext({
+      document: { querySelector: () => ({ getAttribute: (n: string) => attrs[n] ?? null }), getElementById: (id: string) => els[id] ?? null },
+      location: { reload: () => void reloads++ },
+      navigator: { credentials: { get: async () => ({ id: "c", rawId: buf, type: "public-key", response: { clientDataJSON: buf, authenticatorData: buf, signature: buf } }) } },
+      fetch: async (url: string, init: { body: string }) => {
+        posts.push({ url, body: JSON.parse(init.body) as Record<string, unknown> });
+        const a = answers.shift() ?? { status: 500 };
+        return { status: a.status, json: async () => a.body };
+      },
+      atob,
+      btoa,
+      Uint8Array,
+      JSON,
+      String,
+      Error,
+    });
+    runInContext(APPROVE_JS, ctx);
+    els.approve!.click!();
+    await new Promise((r) => setTimeout(r, 20));
+    return { posts, reloads, status: els.status! };
+  }
+
+  const BEGUN = { status: 200, body: { nonce: "n".repeat(43), options: { challenge: "AAAA", rpId: "x.example", allowCredentials: [] } } };
+
+  it("unticked: nothing is posted and a plain message asks for the tick", async () => {
+    for (const tier of ["1", "2"] as const) {
+      const r = await run({ tier, ack: false, answers: [] });
+      expect(r.posts).toEqual([]);
+      expect(r.status.textContent).toBe("Tick \u201cI have read the warning\u201d first. Nothing was approved.");
+      expect(r.status.className).toBe("status error");
+    }
+  });
+
+  it("ticked, tier 2: begin and approve both carry reviewAck: true", async () => {
+    const r = await run({ tier: "2", ack: true, answers: [BEGUN, { status: 200 }] });
+    expect(r.posts.map((p) => [p.url.slice(-6), p.body.reviewAck])).toEqual([["/begin", true], ["pprove", true]]);
+    expect(r.reloads).toBe(1);
+  });
+
+  it("ticked, tier 1: approve carries reviewAck: true", async () => {
+    const r = await run({ tier: "1", ack: true, answers: [{ status: 200 }] });
+    expect(r.posts.map((p) => p.body)).toEqual([{ csrf: "a", reviewAck: true }]);
+  });
+
+  it("no box on the page: no reviewAck key is sent", async () => {
+    const r = await run({ tier: "2", answers: [BEGUN, { status: 200 }] });
+    for (const p of r.posts) expect(Object.hasOwn(p.body, "reviewAck")).toBe(false);
+    expect(r.posts[0]!.body).toEqual({ csrf: "b" });
+  });
+
+  it("a 400 review_ack (the review turned red meanwhile) says to reload and read it; no reload loop", async () => {
+    for (const tier of ["1", "2"] as const) {
+      const r = await run({ tier, answers: [{ status: 400, body: { error: "review_ack" } }] });
+      expect(r.reloads).toBe(0);
+      expect(r.status.textContent).toBe("The review of this request needs your attention. Reload the page and read it. Nothing was approved.");
+    }
   });
 });

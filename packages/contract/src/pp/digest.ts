@@ -9,7 +9,7 @@
  * `recipientKey` enters as its 65 raw bytes. Refusals throw
  * `papers-please: invalid_request`.
  */
-import { isValidatedBinding, ownVersion, type Binding } from "./binding.js";
+import { intentOf, isUnmasked, isValidatedBinding, ownVersion, type Binding } from "./binding.js";
 import { b64urlDecode, compareUtf8, concat, hex, invalid, isWellFormed, lp, opt, sha256, u32 } from "./bytes.js";
 import { isDeviceId } from "./device-id.js";
 import { isP256Point } from "./point.js";
@@ -17,6 +17,10 @@ import { isP256Point } from "./point.js";
 export const REQUEST_DOMAIN = "papers-please-pp-request-v1";
 export const SESSION_DOMAIN = "papers-please-pp-session-v1";
 export const RELEASE_SET_DOMAIN = "papers-please-pp-release-set-v1";
+/** Revision 2 (plan NM2): the trailer an unmasked request's canonical bytes end with, after the providers. */
+const MASKING_OFF_TRAILER = "masking-off";
+/** Revision 3 (script-review plan SR-D2): the label of the intent trailer, after the providers and before the masking trailer. */
+const INTENT_TRAILER = "intent";
 
 /** One released entry of a device approval: the variable and the vault entry it maps to (decoded field). */
 export interface ReleaseSetEntry {
@@ -38,9 +42,13 @@ export function recipientKeyBytes(recipientKey: string): Uint8Array {
  *
  *   LP(domain) ‖ LP(deviceId) ‖ LP(recipientKey bytes) ‖ LP(cwd) ‖ LP(program)
  *   ‖ U32(argc) ‖ LP(argv[i])… ‖ U32(n) ‖ (LP(name) ‖ LP(ref) ‖ OPT(version) ‖ LP(field))…   by name
- *   ‖ U32(k) ‖ LP(passEnv[i])… ‖ U32(p) ‖ provider…
+ *   ‖ U32(k) ‖ LP(passEnv[i])… ‖ U32(p) ‖ provider… [ ‖ LP("intent") ‖ LP(intent) ] [ ‖ LP("masking-off") ]
  *   provider = LP(name) ‖ 0x01 ‖ LP(digestInput bytes) ‖ U32(f) ‖ (LP(label) ‖ LP(value))…   collected
  *            | LP(name) ‖ 0x00 ‖ LP(reason)                                                    unavailable
+ *
+ * The intent trailer is present only for a binding with an intent (revision
+ * 3), the masking trailer only for an unmasked binding (revision 2); a binding
+ * with neither has exactly the bytes of revision 1.
  *
  * Only for a binding `validateBinding` returned; anything else throws.
  */
@@ -65,6 +73,9 @@ export function canonicalRequestBytes(binding: Binding): Uint8Array {
       parts.push(lp(c.name), Uint8Array.of(0), lp(c.reason));
     }
   }
+  const intent = intentOf(b);
+  if (intent !== undefined) parts.push(lp(INTENT_TRAILER), lp(intent));
+  if (isUnmasked(b)) parts.push(lp(MASKING_OFF_TRAILER));
   return concat(...parts);
 }
 

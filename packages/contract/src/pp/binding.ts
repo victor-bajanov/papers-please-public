@@ -16,6 +16,20 @@
  *   caller passes `allowCodeLoadingPassEnv: true`. Every `invalid_request`
  *   check runs first.
  *
+ * Revision 2 (plan NM1): one optional member, `masking`. Present, it must be
+ * exactly the string `"off"`; absent means the output is masked, and any
+ * other value (`null` included) is `invalid_request`. A validated binding
+ * carries `masking` as an own member only when off, as its last member, so
+ * `JSON.stringify` of it re-validates unchanged.
+ *
+ * Revision 3 (script-review plan SR-D1, SR-D2): one optional member, `intent`,
+ * the stated intent of the run. Present, it must pass `checkIntent` (else
+ * `invalid_request`); absent, the binding is a revision 1/2 binding and keeps
+ * its bytes. A validated binding carries it as an own member after `context`
+ * and before `masking` (the wire order), so `JSON.stringify` of it is the
+ * wire text. Whether a body with an intent must also carry `review` is the
+ * handler's rule, not the binding's.
+ *
  * Stricter than serde on purpose: a provider entry with an optional member
  * present as `null` (`"reason": null` on a collected entry, `"facts": null`
  * on an unavailable one) is refused, where serde's `Option` would read it as
@@ -28,6 +42,7 @@
 import { b64urlDecode, compareUtf8, isWellFormed } from "./bytes.js";
 import { isDeviceId } from "./device-id.js";
 import { isAllowListedEnvName, isEnvName, isRefusedEnvName } from "./names.js";
+import { checkIntent } from "./intent.js";
 import { isP256Point } from "./point.js";
 
 /** Self-reported key assurance, lowest last (PROTOCOL.md §5). */
@@ -87,6 +102,10 @@ export interface Binding {
   /** Sorted by byte order, unique. */
   readonly passEnv: readonly string[];
   readonly context: readonly BindingContext[];
+  /** Revision 3: the stated intent (`checkIntent`), present only when pp sent one. Read it with `intentOf`. */
+  readonly intent?: string;
+  /** Revision 2: present only for `pp run --no-masking`; absent means masked. Read it with `isUnmasked`. */
+  readonly masking?: "off";
 }
 
 export type BindingRefusal = "invalid_request" | "policy";
@@ -100,6 +119,25 @@ export interface ValidateBindingOptions {
 /** An entry's own `version`, never an inherited one (a polluted `Object.prototype.version` must not count). */
 export function ownVersion(e: { readonly version?: string }): string | undefined {
   return Object.hasOwn(e, "version") ? e.version : undefined;
+}
+
+/**
+ * Whether the binding's output is unmasked: its own `masking` member is
+ * `"off"`. An inherited `masking` (a polluted `Object.prototype`) never
+ * counts; anything else, a non-object included, is masked.
+ */
+export function isUnmasked(b: Binding): boolean {
+  return typeof b === "object" && b !== null && Object.hasOwn(b, "masking") && b.masking === "off";
+}
+
+/**
+ * The binding's own `intent`, or `undefined`. An inherited `intent` (a
+ * polluted `Object.prototype`) never counts; nor does anything on a non-object.
+ */
+export function intentOf(b: Binding): string | undefined {
+  if (typeof b !== "object" || b === null || !Object.hasOwn(b, "intent")) return undefined;
+  const intent: unknown = b.intent;
+  return typeof intent === "string" ? intent : undefined;
 }
 
 const VALIDATED = new WeakSet<object>();
@@ -174,7 +212,8 @@ function isDecodedField(s: unknown): s is string {
   return n >= 1 && n <= BINDING_LIMITS.fieldBytes;
 }
 
-const BINDING_KEYS = ["deviceId", "recipientKey", "cwd", "program", "argv", "env", "passEnv", "context"] as const;
+const REQUIRED_BINDING_KEYS = ["deviceId", "recipientKey", "cwd", "program", "argv", "env", "passEnv", "context"] as const;
+const BINDING_KEYS = [...REQUIRED_BINDING_KEYS, "intent", "masking"] as const;
 const ENTRY_KEYS = ["name", "ref", "field", "version"] as const;
 const COLLECTED_KEYS = ["name", "status", "digestInput", "facts"] as const;
 const UNAVAILABLE_KEYS = ["name", "status", "reason"] as const;
@@ -186,8 +225,16 @@ const UNAVAILABLE_KEYS = ["name", "status", "reason"] as const;
  * change a value after its check.
  */
 function check(raw: unknown): Binding | null {
-  if (!isPlainObject(raw) || !hasMembers(raw, BINDING_KEYS, BINDING_KEYS)) return null;
+  if (!isPlainObject(raw) || !hasMembers(raw, BINDING_KEYS, REQUIRED_BINDING_KEYS)) return null;
   const { deviceId, recipientKey, cwd, program } = raw;
+  // own member only, read once: an inherited (polluted) `masking` must never unmask a request
+  const hasMasking = Object.hasOwn(raw, "masking");
+  const masking: unknown = hasMasking ? raw.masking : undefined;
+  if (hasMasking && masking !== "off") return null;
+  // own member only, read once: an inherited (polluted) `intent` must never enter the binding
+  const hasIntent = Object.hasOwn(raw, "intent");
+  const intent: unknown = hasIntent ? raw.intent : undefined;
+  if (hasIntent && !checkIntent(intent)) return null;
   const argv = copyStrings(raw.argv);
   const env = copyArray(raw.env);
   const passEnv = copyStrings(raw.passEnv);
@@ -279,6 +326,8 @@ function check(raw: unknown): Binding | null {
     env: Object.freeze(entries),
     passEnv: Object.freeze([...passEnv]),
     context: Object.freeze(ctx),
+    ...(hasIntent ? { intent: intent as string } : {}),
+    ...(hasMasking ? { masking: "off" as const } : {}),
   });
 }
 

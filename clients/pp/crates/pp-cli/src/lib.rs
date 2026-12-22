@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: BUSL-1.1
-//! The `pp` library: `pp run`, `pp enrol` and child handling (card C9).
+//! The `pp` library: `pp run`, `pp enrol` and child handling (card C9), and `pp ssh-agent` and
+//! `pp ssh-sign` (the pp ssh-agent build, P8).
 //!
 //! [`main_entry`] is the whole program; `main.rs` only calls it. Modules:
 //! `args` (Q21), `config` (Q19), `out` (the only printer, H2), `sys` (the only `unsafe`, H6),
 //! `signals`, `wait` (Q15), `run` (the `pp run` flow), `child` (Q16 spawn, masking, signals),
-//! `enrol` (Q20), `exit` (Q22) and `agent` (the pp-agent XPC transport for the Secure Enclave key,
-//! plan 2026-11-27 §2.8). With the test-only `test-agent` feature, `probe` is the
+//! `enrol` (Q20), `exit` (Q22), `agent` (the pp-agent XPC transport for the Secure Enclave key,
+//! plan 2026-11-27 §2.8), `ssh_keys` (`ssh-keys.json`), `ssh_agent` (the agent and the signing
+//! flow) and `ssh_sign` (git's `gpg.ssh.program`). With the test-only `test-agent` feature, `probe` is the
 //! `pp-agent-probe` binary (D27).
 //!
 //! No `forbid(unsafe_code)` here: `sys.rs` is the one module allowed to opt out of the workspace
@@ -22,6 +24,9 @@ mod out;
 pub mod probe;
 mod run;
 mod signals;
+mod ssh_agent;
+mod ssh_keys;
+mod ssh_sign;
 mod sys;
 mod wait;
 
@@ -40,6 +45,10 @@ fn dispatch(args: &[OsString]) -> Result<Outcome, Failure> {
         }
         args::Cmd::Run(r) => run::run(r),
         args::Cmd::Enrol(e) => enrol::enrol(e),
+        args::Cmd::SshAgent(a) => ssh_agent::ssh_agent(a),
+        args::Cmd::SshAgentPending(a) => ssh_agent::ssh_agent_pending(a),
+        args::Cmd::SshAgentPendingHelp => ssh_agent::ssh_agent_pending_help(),
+        args::Cmd::SshSign(a) => ssh_sign::ssh_sign(a),
     }
 }
 

@@ -44,7 +44,7 @@
  */
 import { b64urlDecode, b64urlEncode, isDeviceId, isDeviceName, isP256Point, type Assurance, type Platform, PLATFORMS } from "@papers-please/contract";
 import { isCredentialId } from "../passkeys/webauthn";
-import { assuranceRank, isVaultRef } from "../tenant/policy";
+import { ALLOW_ALL, MAX_ALLOWED_REFS, assuranceRank, parseRefAllowList, refListAllows } from "../tenant/policy";
 import { refusal } from "../util/errors";
 import { sha256HexSync, sha256Sync } from "../util/lp";
 import { isRecord } from "../util/record";
@@ -52,10 +52,12 @@ import type { UserState } from "./state";
 
 /** Most non-revoked devices one user may hold (D18). */
 export const MAX_DEVICES_PER_USER = 20;
-/** Most refs in one device's allow-list (D23). */
-export const MAX_ALLOWED_REFS = 64;
-/** The allow-list that allows every ref, exactly `["*"]`. */
-export const ALLOW_ALL = "*";
+/**
+ * Most refs in one device's allow-list (D23), and the allow-list that allows
+ * every ref, exactly `["*"]`: defined in `tenant/policy.ts` with the one
+ * ref allow-list parser (#77 NM15), re-exported under the existing names.
+ */
+export { ALLOW_ALL, MAX_ALLOWED_REFS };
 /** The expiry choices at enrolment, in days (D19); `null` is "none". */
 export const DEVICE_EXPIRY_DAYS = Object.freeze([30, 90, 365] as const);
 export type DeviceExpiryDays = (typeof DEVICE_EXPIRY_DAYS)[number];
@@ -174,20 +176,9 @@ function fingerprintOfKey(publicKey: string): string {
 /**
  * A fresh copy of an allow-list: `[]`, exactly `["*"]`, or 1..64 distinct
  * refs of the `VAULT_LIMITS` grammar. `null` for anything else. Each element
- * is read once.
+ * is read once. `parseRefAllowList` of `tenant/policy.ts` (#77 NM15).
  */
-export function parseAllowedRefs(v: unknown): string[] | null {
-  if (!Array.isArray(v)) return null;
-  const list = Array.from(v as unknown[]);
-  if (list.length === 1 && list[0] === ALLOW_ALL) return [ALLOW_ALL];
-  if (list.length > MAX_ALLOWED_REFS) return null;
-  const seen = new Set<string>();
-  for (const r of list) {
-    if (!isVaultRef(r) || seen.has(r)) return null;
-    seen.add(r);
-  }
-  return list as string[];
-}
+export const parseAllowedRefs = parseRefAllowList;
 
 function storedAllowedRefs(raw: unknown): string[] {
   if (typeof raw !== "string") return [];
@@ -386,9 +377,7 @@ export function activeAt(revokedAt: unknown, expiresAt: unknown, now: unknown): 
 export function refAllowed(row: Pick<DeviceRow, "allowedRefs">, ref: string): boolean {
   if (row === null || typeof row !== "object") return false;
   const list = parseAllowedRefs(row.allowedRefs);
-  if (list === null) return false;
-  if (list.length === 1 && list[0] === ALLOW_ALL) return true;
-  return typeof ref === "string" && list.includes(ref);
+  return list !== null && refListAllows(list, ref);
 }
 
 /**

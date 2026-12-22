@@ -3,8 +3,10 @@
   // entry plus the test-only FakeConnect and FakeVerifier entrypoints
   // (integration-entry.ts, P3-08). Never deployed. Registries, slot tokens,
   // service bindings, stub consumers and spy stores come from
-  // test/harness/pool.ts. No compatibility_flags.
+  // test/harness/pool.ts. compatibility_flags is the vault's D20 list,
+  // exactly as apps/vault/wrangler.jsonc.
   "name": "vault-integration",
   "main": "./integration-entry.ts",
-  "compatibility_date": "2026-11-01"
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["webcrypto_modern_algorithms"]
 }

@@ -41,6 +41,7 @@ import { isRefusal, refusal } from "../util/errors";
 import { auditLine } from "../audit/log-line";
 import { ref12Sync } from "../util/lp";
 import { ensureUserSchema } from "../storage/migrate";
+import { readReview, reviewFactsOf, type ReviewFacts, type ReviewReason, type StoredReviewFile } from "./review-store";
 import { GRANT_REF, GRANT_USE_EVENTS, insertSummariesFromHistory, USE_LIST } from "./history-sql";
 import type { UserState } from "./state";
 
@@ -142,6 +143,35 @@ export interface HistoryRow {
   event: string;
   approvalId: string | null;
   entry: HistoryEvent;
+  /**
+   * Script review (SR-D20, spec §7 owner history): the approval's review,
+   * joined at read time on `approvalId` (the history row itself holds no
+   * review text, B7): the chain facts always; the intent (the approval's
+   * `reason`), the description, the reasons and the file list while
+   * retained (null, and paths null, once purged). Absent without a review.
+   */
+  review?: HistoryReview;
+}
+
+/** The owner's history view of one approval's review (see `HistoryRow.review`). */
+export interface HistoryReview {
+  facts: ReviewFacts["review"];
+  intent: string | null;
+  description: string | null;
+  reasons: ReviewReason[] | null;
+  files: StoredReviewFile[];
+}
+
+/** The review join of one approval, or null (none, or unreadable: a history read never fails for it). */
+function historyReviewOf(sql: SqlStorage, approvalId: string): HistoryReview | null {
+  try {
+    const row = readReview(sql, approvalId);
+    if (row === null) return null;
+    const a = sql.exec<{ reason: string | null }>("SELECT reason FROM approval WHERE approvalId = ?", approvalId).toArray()[0];
+    return { facts: reviewFactsOf(row).review, intent: a?.reason ?? null, description: row.description, reasons: row.reasons, files: row.files };
+  } catch {
+    return null;
+  }
 }
 
 /** Where outbox rows go: the tenant object's `appendAudit` (a fake in tests). */
@@ -202,22 +232,42 @@ export function recordEvent(sql: SqlStorage, event: HistoryEvent): number {
  * The user's own history, newest first. `{ grantUses: false }` leaves out
  * the grant-use events (shown grouped by `listGrantUses` instead);
  * `{ standing: false }` leaves out the `standing.*` lines (the home page
- * shows none of them, so they must not take its rows, CR-1).
+ * shows none of them, so they must not take its rows, CR-1);
+ * `{ reviewCompleted: false }` leaves out the `review.completed` lines for
+ * the same reason (SR-D53).
  */
-export function listHistory(state: UserState, limit = 50, opts: { grantUses?: boolean; standing?: boolean } = {}): HistoryRow[] {
+export function listHistory(
+  state: UserState,
+  limit = 50,
+  opts: { grantUses?: boolean; standing?: boolean; reviewCompleted?: boolean } = {},
+): HistoryRow[] {
   const sql = state.storage.sql;
   ensureSchema(sql);
   const n = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 500) : 50;
   // the same term as the partial index `history_non_use`, so the planner walks it (item 107)
-  const terms = [...(opts?.grantUses === false ? [`event NOT IN (${USE_LIST})`] : []), ...(opts?.standing === false ? ["event NOT LIKE 'standing.%'"] : [])];
+  const terms = [
+    ...(opts?.grantUses === false ? [`event NOT IN (${USE_LIST})`] : []),
+    ...(opts?.standing === false ? ["event NOT LIKE 'standing.%'"] : []),
+    ...(opts?.reviewCompleted === false ? ["event <> 'review.completed'"] : []),
+  ];
   const where = terms.length > 0 ? `WHERE ${terms.join(" AND ")}` : "";
+  // the review join (SR-D20), read once per approval
+  const joined = new Map<string, HistoryReview | null>();
   return sql
     .exec<{ seq: number; ts: number; event: string; approvalId: string | null; entry: string }>(
       `SELECT seq, ts, event, approvalId, entry FROM history ${where} ORDER BY seq DESC LIMIT ?`,
       n,
     )
     .toArray()
-    .map((r) => ({ seq: r.seq, ts: r.ts, event: r.event, approvalId: r.approvalId, entry: JSON.parse(r.entry) as HistoryEvent }));
+    .map((r) => {
+      const row: HistoryRow = { seq: r.seq, ts: r.ts, event: r.event, approvalId: r.approvalId, entry: JSON.parse(r.entry) as HistoryEvent };
+      if (r.approvalId !== null) {
+        if (!joined.has(r.approvalId)) joined.set(r.approvalId, historyReviewOf(sql, r.approvalId));
+        const review = joined.get(r.approvalId);
+        if (review !== null && review !== undefined) row.review = review;
+      }
+      return row;
+    });
 }
 
 /**
@@ -256,10 +306,11 @@ export interface HomeHistory {
 
 /**
  * The home page's one history read (one RPC, not two): `listHistory`
- * without grant uses, at most `limit` rows, and `listGrantUses`.
+ * without grant uses, `standing.*` or `review.completed` lines, at most
+ * `limit` rows, and `listGrantUses`.
  */
 export function listHomeHistory(state: UserState, limit = 50): HomeHistory {
-  return { history: listHistory(state, limit, { grantUses: false, standing: false }), grantUses: listGrantUses(state) };
+  return { history: listHistory(state, limit, { grantUses: false, standing: false, reviewCompleted: false }), grantUses: listGrantUses(state) };
 }
 
 /** Outbox rows not yet accepted by the tenant, oldest first. */

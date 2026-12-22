@@ -13,7 +13,8 @@
  *     constants; nothing of the request is read.
  *  4. `SITE_RATE_LIMIT` by client address → 429.
  *  5. The tenant's browser identity adapter (`identityFor`): no adapter →
- *     403; no identity → the adapter's challenge (never 2xx).
+ *     403; no identity → the adapter's challenge (never 2xx) and one
+ *     `identity.refused` AUDIT line with the tenant and a fixed reason code.
  *  6. Route match: unknown path → 404, known path with another method → 405.
  *  7. Any method but GET must come from this tenant's own origin (a belt to
  *     each POST handler's own `guardMutation`, G12).
@@ -33,6 +34,7 @@ import type { TenantConfig } from "@papers-please/contract";
 import { configGate } from "../config/gate";
 import { tenantByHost } from "../config/tenants";
 import type { Env } from "../env";
+import { identityRefusalOf } from "../identity/refusal";
 import { identityFor } from "../identity/registry";
 import { auditLine } from "../audit/log-line";
 import { tenantObject, type TenantApi } from "../tenant/tenant-do";
@@ -111,6 +113,8 @@ export const OTHER_USER_METHODS = [
   "revokeGrant",
   "deprovision",
   "sendRecoveryNotice",
+  // card ADM (SR-D22): the text of a flagged review, behind the admin route's role, policy and directory checks
+  "readReviewForAdmin",
   // an admin may revoke a user's standing approvals, never create one (S5)
   "revokeAllStanding",
 ] as const satisfies readonly (keyof UserApi)[];
@@ -257,7 +261,11 @@ export async function handleSite(req: Request, env: Env, now: () => number = () 
     const adapter = identityFor(tenant);
     if (adapter === null) return statusPage(403);
     const identity = await adapter.verify(req, tenant);
-    if (identity === null) return adapter.challenge(req, tenant);
+    if (identity === null) {
+      // Fixed fields only (G9): the tenant slug and the adapter's reason code; never the token, a claim or the path.
+      await auditLine(env, { event: "identity.refused", tenant: tenant.tenant, code: identityRefusalOf(req) ?? "unspecified" }, now()).catch(() => undefined);
+      return adapter.challenge(req, tenant);
+    }
 
     const m = matchRoute(ROUTES, req.method, path);
     if (m === null) return notFoundPage();

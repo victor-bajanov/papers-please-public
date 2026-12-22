@@ -7,6 +7,7 @@ import {
   canonicalJson,
   readAudit,
   CANONICAL_JSON_MAX_DEPTH,
+  AUDIT_UNMASKED_SQL,
   READ_AUDIT_REDACTED_SQL,
   READ_AUDIT_SQL,
   verifyChain,
@@ -253,18 +254,63 @@ describe("audit chain", () => {
     });
   });
 
-  it("the redacted read statement names every audit column but displaySnapshot and reason; the full one is unchanged (Q16, S4-c)", async () => {
+  it("the redacted read statement names every audit column but displaySnapshot and reason, plus only the derived unmasked flag; the full one is unchanged (Q16, S4-c, SEC L1)", async () => {
     expect(READ_AUDIT_SQL).toBe("SELECT * FROM audit WHERE seq > ? ORDER BY seq LIMIT ?");
-    expect(READ_AUDIT_REDACTED_SQL).not.toContain("displaySnapshot");
     expect(READ_AUDIT_REDACTED_SQL).not.toContain("reason");
     expect(READ_AUDIT_REDACTED_SQL).not.toContain("*");
+    // displaySnapshot is read only inside the fixed expression that derives one boolean from its top-level `masking`
+    expect(AUDIT_UNMASKED_SQL).toBe("CASE WHEN json_valid(displaySnapshot) THEN json_extract(displaySnapshot, '$.masking') IS 'off' ELSE 0 END AS unmasked");
     const m = /^SELECT (.+) FROM audit WHERE seq > \? ORDER BY seq LIMIT \?$/.exec(READ_AUDIT_REDACTED_SQL);
     expect(m).not.toBeNull();
-    const named = m![1]!.split(",").map((c) => c.trim());
+    const list = m![1]!;
+    expect(list.endsWith(`, ${AUDIT_UNMASKED_SQL}`)).toBe(true);
+    const plain = list.slice(0, list.length - AUDIT_UNMASKED_SQL.length - 2);
+    expect(plain).not.toContain("displaySnapshot");
+    const named = plain.split(",").map((c) => c.trim());
     await inTenantDo((s) => {
       appendAudit(s, ROW);
       const columns = s.storage.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('audit') ORDER BY cid").toArray().map((r) => r.name);
       expect(named).toEqual(columns.filter((c) => c !== "displaySnapshot" && c !== "reason"));
+      expect(columns).not.toContain("unmasked");
+    });
+  });
+
+  it("a redacted read derives unmasked from the snapshot's top-level masking off and shows nothing else of it (SEC L1)", async () => {
+    const { displaySnapshot: _d, reason: _r, ...bare } = ROW;
+    await inTenantDo(async (s, t) => {
+      // an unmasked device approval's decision row, and an unmasked standing use
+      appendAudit(s, { ...bare, displaySnapshot: { masking: "off" } });
+      appendAudit(s, { ...bare, displaySnapshot: { standingId: "ZZSTANDINGIDMARKER0001", useNumber: 3, usesInLastHour: 1, notify: true, masking: "off" } });
+      // masked: no masking member, a nested one, another value, a request-shaped snapshot, none at all
+      appendAudit(s, { ...bare, displaySnapshot: { standingId: "ZZSTANDINGIDMARKER0002", useNumber: 1, usesInLastHour: 1, notify: false } });
+      appendAudit(s, { ...bare, displaySnapshot: { facts: { masking: "off" } } });
+      appendAudit(s, { ...bare, displaySnapshot: { masking: "OFF" } });
+      appendAudit(s, ROW);
+      appendAudit(s, bare);
+      const rows = readAudit(s, { after: 0, limit: 10, redactForAdmin: true }).rows;
+      expect(rows.map((r) => r.unmasked)).toEqual([true, true, false, false, false, false, false]);
+      for (const r of rows) {
+        expect(typeof r.unmasked).toBe("boolean");
+        expect("displaySnapshot" in r).toBe(false);
+        expect("reason" in r).toBe(false);
+      }
+      const json = JSON.stringify(rows);
+      for (const leak of ["ZZSTANDINGIDMARKER0001", "ZZSTANDINGIDMARKER0002", "useNumber", "usesInLastHour", "notify", "masking", "facts", "Send mail", ROW.reason!]) {
+        expect(json).not.toContain(leak);
+      }
+      // the full read is unchanged: it carries the snapshot itself, not the derived flag
+      for (const r of readAudit(s, { after: 0, limit: 10, redactForAdmin: false }).rows) expect("unmasked" in r).toBe(false);
+      await t.settle();
+    });
+  });
+
+  it("a stored snapshot that is not JSON reads as masked, and does not fail the redacted read (SEC L1)", async () => {
+    await inTenantDo(async (s, t) => {
+      appendAudit(s, { ...ROW, displaySnapshot: { masking: "off" } });
+      s.storage.sql.exec("UPDATE audit SET displaySnapshot = 'not json {masking: off}' WHERE seq = 1");
+      const [r] = readAudit(s, { after: 0, limit: 10, redactForAdmin: true }).rows;
+      expect(r!.unmasked).toBe(false);
+      await t.settle();
     });
   });
 
@@ -296,8 +342,9 @@ describe("audit chain", () => {
           expect("displaySnapshot" in r, JSON.stringify(args)).toBe(false);
           expect("reason" in r, JSON.stringify(args)).toBe(false);
           const { displaySnapshot: _d, reason: _r, ...rest } = full[i]!;
-          expect(r).toEqual(rest);
-          expect(Object.keys(r)).toEqual(Object.keys(rest));
+          // the one addition is the derived masking flag (SEC L1)
+          expect(r).toEqual({ ...rest, unmasked: false });
+          expect(Object.keys(r).sort()).toEqual([...Object.keys(rest), "unmasked"].sort());
         }
       }
       expect(verifyChain(s)).toEqual({ ok: true, count: 2 });

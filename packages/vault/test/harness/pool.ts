@@ -7,7 +7,7 @@
  * - Integration and POC pools: test/harness/wrangler.integration.jsonc, whose
  *   main (integration-entry.ts, P3-08) is the real vault entry plus the
  *   test-only `FakeConnect` and `FakeVerifier` entrypoints in the same isolate
- *   (`singleWorker`, so tests control them through module state). The
+ *   (the runner, so tests control them through module state). The
  *   runner's CONNECT and VERIFIER are service bindings back to those named
  *   entrypoints; VERIFIER carries the props a real approvals Worker would get.
  *   Stub consumer Workers (stub-consumer.mjs, P3-08) are bound to the runner's
@@ -23,8 +23,8 @@
  * tokens are fake Connect tokens; only the fake Connect accepts them.
  */
 
-/** The pool's bundled workerd supports dates up to 2026-03-10 (P1 Q1); deployments keep 2026-11-01. */
-export const POOL_COMPATIBILITY_DATE = "2026-03-10";
+/** The deployments' date (plan SB3): the pool's workerd supports it. */
+export const POOL_COMPATIBILITY_DATE = "2026-11-01";
 
 const ENDPOINT = "https://connect.internal";
 
@@ -97,8 +97,8 @@ export const TEST_DEVICE_VARS = {
   PP_RELEASE_KEY_ACME: JSON.stringify(TEST_RELEASE_KEY.jwk),
 } as const;
 
-/** Props the runner's VERIFIER binding carries into the fake verifier (VerifierProps). */
-export const VERIFIER_PROPS = { contract: 2, deployment: "vault-test" } as const;
+/** Props the runner's VERIFIER binding carries into the fake verifier (VerifierProps): the vault's contract, 3 (ssh-agent plan SB21). */
+export const VERIFIER_PROPS = { contract: 3, deployment: "vault-test" } as const;
 
 /** Stub consumers, by binding name on the runner. */
 export const STUB_CONSUMERS = {
@@ -113,23 +113,21 @@ export const STUB_CONSUMERS = {
 
 const STUB_SCRIPT = "./test/harness/stub-consumer.mjs";
 
-/** The pool names its runner `vitest-pool-workers-runner-<project name>` (pool-workers 0.12.21). */
-export function runnerName(projectName: string): string {
-  return `vitest-pool-workers-runner-${projectName.replace(/[^a-z0-9-]/gi, "_")}`;
-}
-
 export function unitPoolOptions() {
   return {
-    singleWorker: true,
     wrangler: { configPath: "./test/harness/wrangler.unit.jsonc" },
     miniflare: { compatibilityDate: POOL_COMPATIBILITY_DATE, bindings: { ...TEST_VARS, ...TEST_SECRETS } },
   };
 }
 
-export function integrationPoolOptions(projectName: string) {
-  const main = runnerName(projectName);
+/**
+ * `main` is the runner Worker's name, which the config takes from the plugin's
+ * own `getRunnerName` (@cloudflare/vitest-plugin, which replaced
+ * @cloudflare/vitest-pool-workers). Tests in workerd import this module too,
+ * so it does not import the plugin itself.
+ */
+export function integrationPoolOptions(main: string) {
   return {
-    singleWorker: true,
     wrangler: { configPath: "./test/harness/wrangler.integration.jsonc" },
     miniflare: {
       compatibilityDate: POOL_COMPATIBILITY_DATE,

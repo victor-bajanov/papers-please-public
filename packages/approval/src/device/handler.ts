@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
 /**
  * The approvals Worker's DeviceApi (clients/pp/PROTOCOL.md §9, §13; phase 4b
- * plan D1, D13-D17, D21, D44, D46-D48): the six targets `hello`, `enrol`,
- * `enrol/status`, `approvals`, `approvals/get` and `approvals/cancel`.
- * `release` is the vault Worker's (D2) and is 404 here. `site/worker.ts`
+ * plan D1, D13-D17, D21, D44, D46-D48): the seven targets `hello`, `enrol`,
+ * `enrol/status`, `approvals`, `approvals/sign` (pp ssh-agent build SB7),
+ * `approvals/get` and `approvals/cancel`. `release` and `sign` are the vault
+ * Worker's (D2, SB22) and are 404 here. `site/worker.ts`
  * sends every raw path under `/device/v1/` here, ahead of the site pipeline
  * and its Access check; nothing here reaches an identity adapter or a site
  * route.
@@ -14,10 +15,12 @@
  *     never `Host`), and a configured host that is not canonical or carries a
  *     port refuses every device request on it (404, one `config.invalid` line);
  *  1. the raw target of `request.url` as delivered, byte for byte, one of the
- *     six, else 404 `not_found`;
+ *     seven, else 404 `not_found`;
  *  2. `POST`, else 405;
  *  3. no `?` anywhere after the origin, else 400;
- *  4. the body, reading at most 65 537 bytes, else 413;
+ *  4. the body, reading at most one byte past the target's cap (65 536, or
+ *     `SIGN_REQUEST_MAX` for `approvals/sign`, SB8, or `APPROVALS_REQUEST_MAX`
+ *     for `approvals`, script-review SR-D5), else 413;
  *  5. `SITE_RATE_LIMIT` on `device:<client address>`, else 429;
  *  6. `hello` answers (unsigned; signature headers ignored);
  *     then each of the three signature headers at most 4 096 characters (400);
@@ -27,10 +30,17 @@
  *     the key's device id) or the tenant's device directory;
  *  9. the nonce, recorded by the object that owns the key, in the
  *     transaction of the operation it authorises (D16);
- * 10. the strict JSON body for the other targets: exact members, no
- *     duplicates, grammars and integer ranges checked here (D44), else 400;
+ * 10. the strict JSON body for the other targets: exact members (plus the
+ *     revision 3 optional `review` of `approvals`, SR-D3), no duplicates,
+ *     grammars and integer ranges checked here (D44), else 400; for an
+ *     `approvals` body that carries `review` or `binding.intent`, the review
+ *     screen (`review/ingest.ts`: the two together, and SR-D8's recomputation
+ *     over a binding validated here), else 200 `refused` / `invalid_request`
+ *     with one `device.request-refused` line naming the check
+ *     (`reviewRefusal`, a fixed word; no path or content);
  * 11. dispatch to the TenantDO (`enrol`, `enrol/status`) or the owner's
- *     UserDO (`approvals`, `approvals/get`, `approvals/cancel`).
+ *     UserDO (`approvals`, `approvals/sign`, `approvals/get`,
+ *     `approvals/cancel`).
  *
  * Steps 9 and 11 are one call: each object method records the nonce first
  * (P4B-06, P4B-09), so the handler refuses a malformed body (step 10) before
@@ -46,23 +56,30 @@
  * built only by `http.ts`.
  */
 import {
+  APPROVALS_REQUEST_MAX,
   b64urlDecode,
   DEVICE_APPROVAL_STATES,
   DEVICE_CONTRACT,
+  DEVICE_OPTIONAL_MEMBERS,
+  DEVICE_REQUEST_MEMBERS,
   deviceIdOf,
   isApprovalId,
   isCanonicalAuthority,
   isP256Point,
   isUserCode,
+  MIN_DEVICE_CONTRACT,
   PP_FEATURE,
   REQUEST_MAX,
+  SIGN_APPROVALS_REFUSAL_CODES,
+  SIGN_REQUEST_MAX,
   verifyDeviceRequest,
   WAIT_MS_MAX,
   type DirectoryUser,
   type TenantConfig,
   type UnauthorizedReason,
 } from "@papers-please/contract";
-import { auditLine, type DeviceAuditCode, type DeviceAuditEntry } from "../audit/log-line";
+import { auditLine, type DeviceAuditCode, type DeviceAuditEntry, type ReviewIngestRefusal } from "../audit/log-line";
+import { screenApprovalsBody } from "../review/ingest";
 import { ppServerKey, serverKeyFor } from "../config/device-keys";
 import { tenantByHost } from "../config/tenants";
 import type { Env } from "../env";
@@ -74,7 +91,7 @@ import { userObject, type UserApi } from "../user/user-do";
 import { isId } from "../util/ids";
 import { isPlainRecord } from "../util/record";
 import { strictJsonObject } from "./strict-body";
-import { deviceJson, hintSeconds, httpError, rateLimited, rfc3339, SIGNATURE_HEADER_MAX, unauthorized, unavailable, type PlainDeviceError } from "./http";
+import { deviceJson, hintSeconds, httpError, waitSeconds, rateLimited, rfc3339, SIGNATURE_HEADER_MAX, unauthorized, unavailable, type PlainDeviceError } from "./http";
 
 // ---------------------------------------------------------------------------
 // What the handler may reach
@@ -84,7 +101,7 @@ export const DEVICE_HANDLER_TENANT_METHODS = ["lookupDevice", "startEnrolment", 
 export type DeviceTenantPort = Pick<TenantApi, (typeof DEVICE_HANDLER_TENANT_METHODS)[number]>;
 
 /** The owner's UserDO methods the device API calls (P4B-09); never a site or passkey method. */
-export const DEVICE_HANDLER_USER_METHODS = ["createDeviceApproval", "deviceGetApproval", "deviceCancelApproval"] as const satisfies readonly (keyof UserApi)[];
+export const DEVICE_HANDLER_USER_METHODS = ["createDeviceApproval", "createSignApproval", "deviceGetApproval", "deviceCancelApproval"] as const satisfies readonly (keyof UserApi)[];
 export type DeviceUserPort = Pick<UserApi, (typeof DEVICE_HANDLER_USER_METHODS)[number]>;
 
 /** Object handles (tests replace them; production builds them from the bindings). */
@@ -107,8 +124,16 @@ function defaultDeps(env: Env): DeviceHandlerDeps {
 
 const PREFIX = "/device/v1/";
 
-/** The six targets this Worker serves (PROTOCOL §13.1 minus `release`, D2). */
-const TARGETS = ["/device/v1/hello", "/device/v1/enrol", "/device/v1/enrol/status", "/device/v1/approvals", "/device/v1/approvals/get", "/device/v1/approvals/cancel"] as const;
+/** The seven targets this Worker serves (PROTOCOL §13.1 minus the vault's `release` and `sign`, D2, SB22). */
+const TARGETS = [
+  "/device/v1/hello",
+  "/device/v1/enrol",
+  "/device/v1/enrol/status",
+  "/device/v1/approvals",
+  "/device/v1/approvals/sign",
+  "/device/v1/approvals/get",
+  "/device/v1/approvals/cancel",
+] as const;
 type Target = (typeof TARGETS)[number];
 
 function isTarget(path: string): path is Target {
@@ -139,8 +164,15 @@ export function isDevicePath(url: string): boolean {
 
 const TOO_LARGE = Symbol("too large");
 
-/** The body's bytes, reading at most `REQUEST_MAX + 1`; `TOO_LARGE` past it; null when the stream fails. */
-async function readBody(request: Request): Promise<Uint8Array | typeof TOO_LARGE | null> {
+/** The body cap of `path`: `SIGN_REQUEST_MAX` for `approvals/sign` (SB8), `APPROVALS_REQUEST_MAX` for `approvals` (SR-D5), `REQUEST_MAX` for every other target. */
+function bodyMaxOf(path: Target): number {
+  if (path === "/device/v1/approvals/sign") return SIGN_REQUEST_MAX;
+  if (path === "/device/v1/approvals") return APPROVALS_REQUEST_MAX;
+  return REQUEST_MAX;
+}
+
+/** The body's bytes, reading at most `max + 1`; `TOO_LARGE` past it; null when the stream fails. */
+async function readBody(request: Request, max: number): Promise<Uint8Array | typeof TOO_LARGE | null> {
   const stream = request.body;
   if (stream === null) return new Uint8Array(0);
   const reader = stream.getReader();
@@ -152,7 +184,7 @@ async function readBody(request: Request): Promise<Uint8Array | typeof TOO_LARGE
       if (done) break;
       if (!(value instanceof Uint8Array)) return null;
       total += value.length;
-      if (total > REQUEST_MAX) {
+      if (total > max) {
         reader.cancel().catch(() => undefined);
         return TOO_LARGE;
       }
@@ -194,9 +226,9 @@ function withinDepth(v: unknown, max: number): boolean {
   return true;
 }
 
-/** The body as a JSON object with exactly `members` (UTF-8, no BOM, no duplicate member), or null. */
-function strictObject(body: Uint8Array, members: readonly string[]): Record<string, unknown> | null {
-  const o = strictJsonObject(body, members);
+/** The body as a JSON object with exactly `members`, plus any of `optional` (UTF-8, no BOM, no duplicate member), or null. */
+function strictObject(body: Uint8Array, members: readonly string[], optional: readonly string[] = []): Record<string, unknown> | null {
+  const o = strictJsonObject(body, members, optional);
   return o !== null && withinDepth(o, BODY_DEPTH_MAX) ? o : null;
 }
 
@@ -257,8 +289,11 @@ async function lookupOf(x: unknown, keyid: string): Promise<Lookup | null | type
 // ---------------------------------------------------------------------------
 // Answers and the refusal line
 
-/** An answer; `step` overrides the pipeline step for an object's nonce refusal (9). */
-type Answer = { response: Response; status: number; code?: DeviceAuditCode; step?: number };
+/**
+ * An answer; `step` overrides the pipeline step for an object's nonce refusal (9); `reviewRefusal`
+ * marks a 200 `refused` answer of the review screen (SR-D8), which writes its line too.
+ */
+type Answer = { response: Response; status: number; code?: DeviceAuditCode; step?: number; reviewRefusal?: ReviewIngestRefusal };
 
 function ok(payload: unknown): Answer {
   return { response: deviceJson(payload), status: 200 };
@@ -329,8 +364,14 @@ export async function handleDevice(req: Request, env: Env, now: () => number = (
   } catch {
     answer = down();
   }
-  if (answer.status !== 200) {
-    const entry: DeviceAuditEntry = { ...line, http: answer.status, ...(answer.code !== undefined ? { code: answer.code } : {}), ...(answer.step !== undefined ? { step: answer.step } : {}) };
+  if (answer.status !== 200 || answer.reviewRefusal !== undefined) {
+    const entry: DeviceAuditEntry = {
+      ...line,
+      http: answer.status,
+      ...(answer.code !== undefined ? { code: answer.code } : {}),
+      ...(answer.step !== undefined ? { step: answer.step } : {}),
+      ...(answer.reviewRefusal !== undefined ? { reviewRefusal: answer.reviewRefusal } : {}),
+    };
     await auditLine(env, entry, now()).catch(() => undefined);
   }
   return answer.response;
@@ -374,7 +415,7 @@ async function pipeline(req: Request, env: Env, now: () => number, d: DeviceHand
 
   // 4. body
   line.step = 4;
-  const body = await readBody(req);
+  const body = await readBody(req, bodyMaxOf(path));
   if (body === TOO_LARGE) return fail("too_large");
   if (body === null) return fail("invalid_request");
 
@@ -388,7 +429,8 @@ async function pipeline(req: Request, env: Env, now: () => number, d: DeviceHand
   // 6. hello
   line.step = 6;
   if (path === "/device/v1/hello") {
-    return ok({ contract: DEVICE_CONTRACT, minContract: DEVICE_CONTRACT, features: serves ? [PP_FEATURE] : [] });
+    // NM12, SR-D3: revision 3 (`intent`, `review`) still serves revision-1 and revision-2 clients
+    return ok({ contract: DEVICE_CONTRACT, minContract: MIN_DEVICE_CONTRACT, features: serves ? [PP_FEATURE] : [] });
   }
   for (const name of SIGNATURE_HEADERS) {
     const v = req.headers.get(name);
@@ -470,10 +512,20 @@ async function pipeline(req: Request, env: Env, now: () => number, d: DeviceHand
   // 10. the other bodies; 9 and 11 in the owner's object
   line.step = 10;
   if (path === "/device/v1/approvals") {
-    const o = strictObject(body, ["binding", "requestDigest"]);
+    const o = strictObject(body, DEVICE_REQUEST_MEMBERS["/device/v1/approvals"], DEVICE_OPTIONAL_MEMBERS["/device/v1/approvals"]);
     if (o === null || !isPlainRecord(o.binding) || typeof o.requestDigest !== "string") return fail("invalid_request");
+    // SR-D3, SR-D8: the review screen, before the owner's object (the UserDO checks again over its own binding)
+    const screened = await screenApprovalsBody(o);
+    if (screened !== null) return { response: deviceJson({ status: "refused", code: "invalid_request" }), status: 200, code: "invalid_request", reviewRefusal: screened };
     line.step = 11;
-    return approvalsDispatch(tenant, tenantDo, d.userDo(tenant.tenant, owner), owner, o, call, now());
+    return approvalsDispatch(tenant, tenantDo, d.userDo(tenant.tenant, owner), owner, o, call, now(), "createDeviceApproval");
+  }
+  if (path === "/device/v1/approvals/sign") {
+    // the sign request's own grammar is the UserDO's (`readSignRequest`, SB7); here only the outer shape
+    const o = strictObject(body, ["sign", "requestDigest"]);
+    if (o === null || !isPlainRecord(o.sign) || typeof o.requestDigest !== "string") return fail("invalid_request");
+    line.step = 11;
+    return approvalsDispatch(tenant, tenantDo, d.userDo(tenant.tenant, owner), owner, o, call, now(), "createSignApproval");
   }
   if (path === "/device/v1/approvals/get") {
     const o = strictObject(body, ["approvalId", "waitMs"]);
@@ -557,7 +609,13 @@ async function enrolStatusDispatch(env: Env, tenant: string, tenantDo: DeviceTen
   }
 }
 
+/** The `refused` codes each create method may answer (PROTOCOL §13.5, §13.10); any other is 503. */
+const REFUSAL_CODES: Record<"createDeviceApproval" | "createSignApproval", ReadonlySet<unknown>> = {
+  createDeviceApproval: new Set<unknown>(["invalid_request", "policy", "digest_mismatch"]),
+  createSignApproval: new Set<unknown>(SIGN_APPROVALS_REFUSAL_CODES),
+};
 
+/** `approvals` and `approvals/sign`: the same steps and answers, a different owner method (SB7). */
 async function approvalsDispatch(
   tenant: TenantConfig,
   tenantDo: DeviceTenantPort,
@@ -566,6 +624,7 @@ async function approvalsDispatch(
   body: Record<string, unknown>,
   call: Call,
   nowMs: number,
+  method: "createDeviceApproval" | "createSignApproval",
 ): Promise<Answer> {
   // as requestApproval does: the policy and the owner's directory row first
   const [row, policy] = await Promise.all([tenantDo.getUser(owner), tenantDo.currentPolicy()]);
@@ -575,7 +634,7 @@ async function approvalsDispatch(
   const approver: DirectoryUser = toDirectoryUser(row);
   const stale = isStale(row, policy, nowMs);
   // D44: the raw parsed body; the UserDO validates the binding itself
-  const r: unknown = await userDo.createDeviceApproval({
+  const r: unknown = await userDo[method]({
     verified: call,
     body,
     tenant: { slug: tenant.tenant, host: tenant.host },
@@ -605,11 +664,12 @@ async function approvalsDispatch(
     case "cooling_down":
     case "rate_limited":
     case "session_locked": {
-      const retry = hintSeconds(r.retryAfterSeconds);
+      // the real wait, not the 60 s poll cap: `pp` prints it and exits (PROTOCOL §14.1, #56)
+      const retry = waitSeconds(r.retryAfterSeconds);
       return retry === null ? down() : ok({ status: r.status, retryAfterSeconds: retry });
     }
     case "refused":
-      return r.code === "invalid_request" || r.code === "policy" || r.code === "digest_mismatch" ? ok({ status: "refused", code: r.code }) : down();
+      return REFUSAL_CODES[method].has(r.code) ? ok({ status: "refused", code: r.code }) : down();
     default:
       return down();
   }

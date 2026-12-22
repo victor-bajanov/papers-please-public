@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * The `pp` DeviceApi wire contract (clients/pp/PROTOCOL.md §3, §12, §13;
- * plan D9, D15): the seven exact targets, the members of each request body,
+ * plan D9, D15; ssh-agent plan SB7, SB8): the nine exact targets, the members of each request body,
  * the response shapes, the refusal and HTTP error codes, the id grammars, and
  * how a device request maps onto an approval. Vectors: wire/*.json.
  *
@@ -10,13 +10,20 @@
  */
 import type { ApprovalState } from "../provider.js";
 import type { Assurance, Platform } from "./binding.js";
+import type { SignRequest } from "../ssh/sign-request.js";
 
-/** The DeviceApi contract version `hello` announces (`contract` and `minContract`). */
-export const DEVICE_CONTRACT = 1;
+/**
+ * The DeviceApi contract version `hello` announces as `contract` (revision 2: the binding's
+ * `masking` member, plan NM12; revision 3: the binding's `intent` and the `approvals` body's
+ * `review` member, script-review plan SR-D3).
+ */
+export const DEVICE_CONTRACT = 3;
+/** The oldest contract this server still serves, `hello`'s `minContract`: a revision 1 client keeps working. */
+export const MIN_DEVICE_CONTRACT = 1;
 /** The `hello` feature `pp` requires. */
 export const PP_FEATURE = "pp-v1";
 
-/** The seven raw request targets, compared byte for byte (no normalisation, no percent-decoding). */
+/** The nine raw request targets, compared byte for byte (no normalisation, no percent-decoding). The last two sign (SB7). */
 export const DEVICE_TARGETS = Object.freeze([
   "/device/v1/hello",
   "/device/v1/enrol",
@@ -25,6 +32,8 @@ export const DEVICE_TARGETS = Object.freeze([
   "/device/v1/approvals/get",
   "/device/v1/approvals/cancel",
   "/device/v1/release",
+  "/device/v1/approvals/sign",
+  "/device/v1/sign",
 ] as const);
 export type DeviceTarget = (typeof DEVICE_TARGETS)[number];
 
@@ -33,7 +42,7 @@ export function isDeviceTarget(path: string): path is DeviceTarget {
   return typeof path === "string" && (DEVICE_TARGETS as readonly string[]).includes(path);
 }
 
-/** The members of each request body: exactly these, all required; any other member is `invalid_request`. */
+/** The required members of each request body, all of them; with `DEVICE_OPTIONAL_MEMBERS`, any other member is `invalid_request`. */
 export const DEVICE_REQUEST_MEMBERS = Object.freeze({
   "/device/v1/hello": Object.freeze([] as const),
   "/device/v1/enrol": Object.freeze(["publicKey", "name", "assurance", "platform"] as const),
@@ -42,10 +51,39 @@ export const DEVICE_REQUEST_MEMBERS = Object.freeze({
   "/device/v1/approvals/get": Object.freeze(["approvalId", "waitMs"] as const),
   "/device/v1/approvals/cancel": Object.freeze(["approvalId"] as const),
   "/device/v1/release": Object.freeze(["approvalId", "requestDigest", "recipientKey"] as const),
+  "/device/v1/approvals/sign": Object.freeze(["sign", "requestDigest"] as const),
+  "/device/v1/sign": Object.freeze(["approvalId", "requestDigest", "sign"] as const),
+} satisfies Record<DeviceTarget, readonly string[]>);
+
+/**
+ * Revision 3 (SR-D3): members a body may also carry. `approvals`' `review` is present exactly when
+ * `binding.intent` is (both absent: a revision 1/2 body, served as before); that pairing is the
+ * handler's rule. Any member in neither list is `invalid_request`.
+ */
+export const DEVICE_OPTIONAL_MEMBERS = Object.freeze({
+  "/device/v1/hello": Object.freeze([] as const),
+  "/device/v1/enrol": Object.freeze([] as const),
+  "/device/v1/enrol/status": Object.freeze([] as const),
+  "/device/v1/approvals": Object.freeze(["review"] as const),
+  "/device/v1/approvals/get": Object.freeze([] as const),
+  "/device/v1/approvals/cancel": Object.freeze([] as const),
+  "/device/v1/release": Object.freeze([] as const),
+  "/device/v1/approvals/sign": Object.freeze([] as const),
+  "/device/v1/sign": Object.freeze([] as const),
 } satisfies Record<DeviceTarget, readonly string[]>);
 
 /** Request bodies at most this many bytes; the server stops reading at one more. */
 export const REQUEST_MAX = 65536;
+/**
+ * The two sign targets' bodies at most this many bytes (1.75 MiB, plan SB8):
+ * a 1 MiB message, 64 KiB of data and 8 binds at their caps fit with margin.
+ */
+export const SIGN_REQUEST_MAX = 1_835_008;
+/**
+ * `/device/v1/approvals` bodies at most this many bytes (SR-D5, the sign cap): 1 MiB of script text
+ * as base64url, the review records and the binding fit. Every other target keeps its cap.
+ */
+export const APPROVALS_REQUEST_MAX = 1_835_008;
 /** `approvals/get`'s `waitMs` is 0 to this. */
 export const WAIT_MS_MAX = 25000;
 
@@ -54,6 +92,9 @@ export const PP_DEPLOYMENT = "pp-device";
 export const PP_PROVIDER = "pp";
 export const PP_CAPABILITY = "pp:run";
 export const PP_TARGET_KIND = "device";
+/** Signing approvals (D14, SB16): their own capability and target kind, so a sign grant is never a release grant. */
+export const PP_SIGN_CAPABILITY = "pp:ssh-sign";
+export const SSH_SIGN_TARGET_KIND = "ssh-sign";
 
 /** 16 random bytes as unpadded base64url, as the approvals service issues them. */
 export const APPROVAL_ID_PATTERN = "^[A-Za-z0-9_-]{21}[AQgw]$";
@@ -82,9 +123,17 @@ export type EnrolRefusalCode = (typeof ENROL_REFUSAL_CODES)[number];
 export const APPROVALS_REFUSAL_CODES = Object.freeze(["invalid_request", "policy", "digest_mismatch"] as const);
 export type ApprovalsRefusalCode = (typeof APPROVALS_REFUSAL_CODES)[number];
 
+/** `approvals/sign`'s refusals (PROTOCOL.md §13.10). */
+export const SIGN_APPROVALS_REFUSAL_CODES = Object.freeze(["invalid_request", "policy", "digest_mismatch", "bad_data", "algorithm_not_allowed"] as const);
+export type SignApprovalsRefusalCode = (typeof SIGN_APPROVALS_REFUSAL_CODES)[number];
+
 /** `release`'s `{ ok: false, code }` (PROTOCOL.md §13.8). */
 export const DEVICE_RELEASE_CODES = Object.freeze(["no_grant", "not_found", "entry_inactive", "too_short", "unavailable", "policy"] as const);
 export type DeviceReleaseCode = (typeof DEVICE_RELEASE_CODES)[number];
+
+/** `sign`'s `{ ok: false, code }` (PROTOCOL.md §13.11): the release codes and the four of signing. */
+export const DEVICE_SIGN_CODES = Object.freeze([...DEVICE_RELEASE_CODES, "algorithm_not_allowed", "key_mismatch", "bad_data", "not_signing_key"] as const);
+export type DeviceSignCode = (typeof DEVICE_SIGN_CODES)[number];
 
 /** HTTP-level errors (PROTOCOL.md §13.9): the body's `error` and its status (`unavailable`: any 5xx, 503 when sent). */
 export const DEVICE_HTTP_ERRORS = Object.freeze({
@@ -139,6 +188,8 @@ export interface ApprovalsRequest {
   /** Checked with `validateBinding`. */
   binding: unknown;
   requestDigest: string;
+  /** Revision 3: present exactly when `binding.intent` is; read with `validateReviewMember`, then `checkReviewAgainstBinding`. */
+  review?: unknown;
 }
 export type ApprovalsResponse =
   | { status: "pending"; approvalId: string; action: string; expiresAt: string; tier: number; url: string; notified: number }
@@ -180,3 +231,22 @@ export interface ReleasedValue {
 export type ReleaseResponse =
   | { ok: true; leaseSeconds: number; values: ReleasedValue[]; serverSignature: string }
   | { ok: false; code: DeviceReleaseCode; retryAfterSeconds?: number };
+
+/** `approvals/sign` (PROTOCOL.md §13.10): `sign` is read with `readSignRequest`. */
+export interface SignApprovalsRequest {
+  sign: unknown;
+  requestDigest: string;
+}
+/** As `approvals`' answer, with the sign refusal codes. */
+export type SignApprovalsResponse = Exclude<ApprovalsResponse, { status: "refused" }> | { status: "refused"; code: SignApprovalsRefusalCode };
+
+/** `sign` (PROTOCOL.md §13.11). */
+export interface SignRequestBody {
+  approvalId: string;
+  requestDigest: string;
+  sign: SignRequest | unknown;
+}
+export type SignResponse =
+  /** `signature`: base64url of the SSH signature blob (string algorithm ‖ string signature). */
+  | { ok: true; signature: string }
+  | { ok: false; code: DeviceSignCode; retryAfterSeconds?: number };

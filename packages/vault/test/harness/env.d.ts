@@ -4,8 +4,9 @@
 // Workers and the SPY_KV/SPY_R2 stores; their types are declared with the
 // integration tests (P3-08). The phase 4b device vars, which only those two
 // pools carry, are declared here as optional.
-declare module "cloudflare:test" {
-  interface ProvidedEnv {
+// The plugin types `env` (cloudflare:test, cloudflare:workers) as `Cloudflare.Env`.
+declare namespace Cloudflare {
+  interface Env {
     DEPLOYMENT_NAME: string;
     CONSUMERS: string;
     SCOPES: string;

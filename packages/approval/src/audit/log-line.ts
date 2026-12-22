@@ -18,6 +18,8 @@ import {
   APPROVALS_REFUSAL_CODES,
   DEVICE_HTTP_ERRORS,
   DEVICE_RELEASE_CODES,
+  DEVICE_SIGN_CODES,
+  SIGN_APPROVALS_REFUSAL_CODES,
   ENROL_REFUSAL_CODES,
   UNAUTHORIZED_REASONS,
   type ApprovalRequest,
@@ -26,11 +28,14 @@ import {
   type Decision,
   type DeviceHttpError,
   type DeviceReleaseCode,
+  type DeviceSignCode,
   type EnrolRefusalCode,
   type ReportOutcomeArgs,
+  type SignApprovalsRefusalCode,
   type UnauthorizedReason,
 } from "@papers-please/contract";
 import type { Env } from "../env";
+import { IDENTITY_REFUSALS, type IdentityRefusal } from "../identity/refusal";
 import { isTenantSlug } from "../naming";
 import type { ErrorCode } from "../util/errors";
 import { ref12 } from "../util/lp";
@@ -62,11 +67,59 @@ export const STANDING_AUDIT_EVENTS = [
 ] as const;
 
 /**
+ * The script review events (SR-D21): a review finished (`review.completed`)
+ * and an admin read a review's text (`review.admin-read`, SR-D22). A line for
+ * one of them carries only the fields of `ReviewAuditEntry` (refs and fixed
+ * values); the intent, description, reasons, paths and model output never
+ * reach a line.
+ */
+export const REVIEW_AUDIT_EVENTS = ["review.completed", "review.admin-read"] as const;
+
+export type ReviewAuditEvent = (typeof REVIEW_AUDIT_EVENTS)[number];
+
+/**
+ * The browser identity adapter refused a request and the site answered with
+ * the adapter's challenge (router step 5). A line for it carries only the
+ * fields of `IdentityAuditEntry`: the tenant slug and one fixed reason code.
+ * There is no field for the token, a claim, a key id, the path or an error's
+ * text.
+ */
+export const IDENTITY_AUDIT_EVENT = "identity.refused";
+
+/** The codes an `identity.refused` line may carry: the adapter's fixed reasons, or `unspecified` when it gave none. */
+export const IDENTITY_LINE_CODES = [...IDENTITY_REFUSALS, "unspecified"] as const;
+
+export type IdentityLineCode = IdentityRefusal | "unspecified";
+
+const IDENTITY_CODES: ReadonlySet<string> = new Set(IDENTITY_LINE_CODES);
+
+const REVIEW_EVENTS: ReadonlySet<string> = new Set(REVIEW_AUDIT_EVENTS);
+
+/** A review's result on a line (SR-D21, spec §7): the accuracy when reviewed, else `not-reviewed` or `out-of-scope`. */
+export const REVIEW_LINE_RESULTS = ["matches", "incomplete", "contradicts", "not-reviewed", "out-of-scope"] as const;
+
+export type ReviewLineResult = (typeof REVIEW_LINE_RESULTS)[number];
+
+const REVIEW_RESULTS: ReadonlySet<string> = new Set(REVIEW_LINE_RESULTS);
+
+/**
+ * Why a request was `not-reviewed` (spec §5.1, plus `unverified`, SR-D9, and
+ * `no-intent`, SR-D12): on a review line, and on a `standing.excluded` line
+ * whose state is `reviewUnavailable` (SR-D14). Any other value is dropped.
+ */
+export const REVIEW_WHY = ["unavailable", "timeout", "refused", "malformed", "too-large", "budget", "disabled", "unverified", "no-intent"] as const;
+
+export type ReviewWhy = (typeof REVIEW_WHY)[number];
+
+const REVIEW_WHYS: ReadonlySet<string> = new Set(REVIEW_WHY);
+
+/**
  * The fixed values a standing line's `state` may take: the kind (created),
  * a limit (`standing.limited`), a policy reason (`standing.excluded`, SA-R2:
- * no tier 3, SA-R12: `unavailable` for a damaged row), `maxUses`
- * (exhausted), `expired`, who revoked (`standing.revoked`), and the kind
- * of an undelivered notice (`standing.notice-undelivered`, SA-R41).
+ * no tier 3, SA-R12: `unavailable` for a damaged row), a review gate state
+ * (`standing.excluded`, SR-D14), `maxUses` (exhausted), `expired`, who
+ * revoked (`standing.revoked`), and the kind of an undelivered notice
+ * (`standing.notice-undelivered`, SA-R41).
  */
 export const STANDING_LINE_STATES = [
   "timed",
@@ -84,6 +137,8 @@ export const STANDING_LINE_STATES = [
   "unavailable",
   "approverStale",
   "credentialChange",
+  // historical: written before #72 (a site release set was excluded, RS12); no longer written, still read
+  "releaseSet",
   "expired",
   "user",
   "admin",
@@ -94,6 +149,11 @@ export const STANDING_LINE_STATES = [
   // the kind of an undelivered standing notice (SA-R41)
   "use",
   "digest",
+  // SR-D14: the review gate held a matching row back (incomplete or contradicts; dangerous; not reviewed, with its why; no review)
+  "reviewMismatch",
+  "reviewDangerous",
+  "reviewUnavailable",
+  "reviewMissing",
 ] as const;
 
 export type StandingLineState = (typeof STANDING_LINE_STATES)[number];
@@ -139,9 +199,12 @@ export const AUDIT_EVENTS = [
   "config.invalid",
   "site.error",
   "rpc.refused",
+  // a browser request without a valid sign-in (router step 5): tenant slug and a fixed reason code only
+  IDENTITY_AUDIT_EVENT,
   ...STANDING_AUDIT_EVENTS,
   // Card G1 (SA-R37): an admin revoked every standing approval of a user; admin actor, target user and count only (SA8)
   "standing.revoked-all",
+  ...REVIEW_AUDIT_EVENTS,
   ...DEVICE_AUDIT_EVENTS,
 ] as const;
 
@@ -204,21 +267,25 @@ const NUMBER_FIELDS = ["tier", "policyVersion", "count"] as const;
  * tenant is not served by the verifier, the arguments are invalid, the
  * consumer is not that tenant's registered caller, the principal is not
  * linked, the principal is linked to another user than the one the vault's
- * scope entry pins (`approver`, P3-14), or the user object refused the
- * grant. Only in the log line; the vault Worker always gets exactly
- * `{ ok: false }` (G6).
+ * scope entry pins (`approver`, P3-14), the user object refused the
+ * grant, or the release would take the session over its live-hosts cap
+ * (`live_hosts`, release sets RS28). Only in the log line; the vault Worker
+ * gets exactly `{ ok: false }` (G6), except for `live_hosts`, which it gets
+ * as `too_many_live_hosts` with a retry-after (RS26).
  */
-export const VERIFIER_REFUSAL_CODES = ["tenant", "invalid", "consumer", "principal", "approver", "grant"] as const;
+export const VERIFIER_REFUSAL_CODES = ["tenant", "invalid", "consumer", "principal", "approver", "grant", "live_hosts"] as const;
 
 export type VerifierRefusalCode = (typeof VERIFIER_REFUSAL_CODES)[number];
 
 /**
  * Why a release request was refused before anything was created (P3-16,
  * Mythos P316 L1 and VG I2): its resolved tier is below the passkey floor,
- * or no `VERIFIERS` entry serves the caller's tenant. Written under
- * `refusal` only when it is one of these constants.
+ * no `VERIFIERS` entry serves the caller's tenant, or a site release set has
+ * more entries than the tenant's live-hosts cap, so it could never be
+ * released (release sets RS21, CR-PP finding 1). Written under `refusal`
+ * only when it is one of these constants.
  */
-export const RELEASE_REFUSALS = ["release_tier_floor", "release_not_served"] as const;
+export const RELEASE_REFUSALS = ["release_tier_floor", "release_not_served", "release_set_over_cap"] as const;
 
 export type ReleaseRefusal = (typeof RELEASE_REFUSALS)[number];
 
@@ -228,17 +295,43 @@ const REFUSALS: ReadonlySet<string> = new Set(RELEASE_REFUSALS);
  * Why a device request was refused by policy (phase 4b D23, D25, D31, D32,
  * D19): an inline interpreter, an entry outside the device's allow-list,
  * too low an assurance, a code-loading `passEnv` name, an unbound context,
- * or a revoked or expired device. Written under `refusal` on a device event
- * only when it is one of these constants.
+ * or a revoked or expired device; for signing (plan P6, D8, D18), signing
+ * turned off, an algorithm outside the tenant's list, or a forwarded login
+ * the tenant does not allow (too low an assurance is `assurance`); output
+ * unmasked where policy does not allow it (`masking`, #77 NM6). Written
+ * under `refusal` on a device event only when it is one of these constants.
  */
-export const DEVICE_REFUSALS = ["interpreter", "allow_list", "assurance", "pass_env", "context_unbound", "device_inactive"] as const;
+export const DEVICE_REFUSALS = ["interpreter", "allow_list", "assurance", "pass_env", "context_unbound", "device_inactive", "sign_disabled", "sign_algorithm", "sign_forwarded", "masking"] as const;
 
 export type DeviceRefusal = (typeof DEVICE_REFUSALS)[number];
 
 const DEVICE_REFUSAL_SET: ReadonlySet<string> = new Set(DEVICE_REFUSALS);
 
+/**
+ * Why the device handler refused a revision 3 `approvals` body's review
+ * material (script-review plan SR-D3, SR-D8; card S1): fixed words only, one
+ * per check, written as `reviewRefusal` on a `device.request-refused` line.
+ * The wire answer stays `invalid_request`; no path, intent or script text
+ * ever goes with it (SR-D34).
+ */
+export const REVIEW_INGEST_REFUSALS = [
+  "review-pairing",
+  "review-member",
+  "review-not-validated",
+  "review-content-hash",
+  "review-inline-index",
+  "review-program-record",
+  "review-argument-record",
+  "review-no-script-entry",
+  "review-digest-mismatch",
+  "review-internal",
+] as const;
+export type ReviewIngestRefusal = (typeof REVIEW_INGEST_REFUSALS)[number];
+
+const REVIEW_INGEST_REFUSAL_SET: ReadonlySet<string> = new Set(REVIEW_INGEST_REFUSALS);
+
 /** The codes a device line may carry: the contract's wire codes (PROTOCOL §13), nothing else. */
-export type DeviceAuditCode = DeviceHttpError | UnauthorizedReason | EnrolRefusalCode | ApprovalsRefusalCode | DeviceReleaseCode;
+export type DeviceAuditCode = DeviceHttpError | UnauthorizedReason | EnrolRefusalCode | ApprovalsRefusalCode | DeviceReleaseCode | SignApprovalsRefusalCode | DeviceSignCode;
 
 const DEVICE_CODES: ReadonlySet<string> = new Set<string>([
   ...Object.keys(DEVICE_HTTP_ERRORS),
@@ -246,6 +339,8 @@ const DEVICE_CODES: ReadonlySet<string> = new Set<string>([
   ...ENROL_REFUSAL_CODES,
   ...APPROVALS_REFUSAL_CODES,
   ...DEVICE_RELEASE_CODES,
+  ...SIGN_APPROVALS_REFUSAL_CODES,
+  ...DEVICE_SIGN_CODES,
 ]);
 
 /**
@@ -268,6 +363,8 @@ export interface DeviceAuditEntry {
   http?: number;
   /** The device API pipeline step that refused (phase 4b D15: 0..11; a §9.3 failure carries the verifier's step). */
   step?: number;
+  /** S1, SR-D8: which review-material check refused; written only on `device.request-refused`. */
+  reviewRefusal?: ReviewIngestRefusal;
 }
 
 /**
@@ -289,6 +386,38 @@ export interface StandingAuditEntry {
   /** The row's total uses. */
   count?: number;
   policyVersion?: number;
+  /** SR-D14: why the review was unavailable; written only on `standing.excluded` with state `reviewUnavailable`. */
+  why?: ReviewWhy;
+}
+
+/**
+ * A script review event's entry (SR-D21, SR-D22). Refs and fixed values
+ * only: the owner as `userRef`, the approval as `approvalRef`, the tenant
+ * slug, the result, `dangerous`, `why`, the policy version and the chain
+ * anchor. There is no field for the intent, its digest, the description, a
+ * reason, a path, a file, the model or the prompt version, and the
+ * formatter reads no other field of a review entry.
+ */
+export interface ReviewAuditEntry {
+  event: ReviewAuditEvent;
+  tenant?: string;
+  /** Written only as `userRef` (12 hex). */
+  userId?: string;
+  /** Written only as `approvalRef` (12 hex). */
+  approvalId?: string;
+  result?: ReviewLineResult;
+  dangerous?: boolean;
+  why?: ReviewWhy;
+  policyVersion?: number;
+  /** The tenant audit chain's `prevHash` after this row; written only as `chainRef`. */
+  chainHash?: string;
+}
+
+/** An `identity.refused` entry: the tenant slug and a fixed reason code. The formatter reads no other field of it. */
+export interface IdentityAuditEntry {
+  event: typeof IDENTITY_AUDIT_EVENT;
+  tenant?: string;
+  code?: IdentityLineCode;
 }
 
 /**
@@ -379,6 +508,7 @@ async function formatDeviceLine(out: Record<string, unknown>, e: Record<string, 
   if (typeof e.code === "string" && DEVICE_CODES.has(e.code)) out.code = e.code;
   if (Number.isInteger(e.http) && (e.http as number) >= 100 && (e.http as number) <= 599) out.http = e.http;
   if (Number.isInteger(e.step) && (e.step as number) >= 0 && (e.step as number) <= 11) out.step = e.step;
+  if (out.event === "device.request-refused" && typeof e.reviewRefusal === "string" && REVIEW_INGEST_REFUSAL_SET.has(e.reviewRefusal)) out.reviewRefusal = e.reviewRefusal;
   out.ts = isoTs(now);
   return `AUDIT ${escapeUnsafe(JSON.stringify(out))}`;
 }
@@ -391,12 +521,39 @@ async function formatStandingLine(out: Record<string, unknown>, e: Record<string
   if (typeof e.state === "string" && STANDING_STATES.has(e.state)) out.state = e.state;
   if (Number.isSafeInteger(e.count) && (e.count as number) >= 0) out.count = e.count;
   if (Number.isSafeInteger(e.policyVersion) && (e.policyVersion as number) >= 0) out.policyVersion = e.policyVersion;
+  // SR-D14: the why of an unavailable review, on that exclusion only
+  if (out.event === "standing.excluded" && out.state === "reviewUnavailable" && typeof e.why === "string" && REVIEW_WHYS.has(e.why)) out.why = e.why;
   out.ts = isoTs(now);
   return `AUDIT ${escapeUnsafe(JSON.stringify(out))}`;
 }
 
+/** A review line: only the `ReviewAuditEntry` fields, each checked (SR-D21). */
+async function formatReviewLine(out: Record<string, unknown>, e: Record<string, unknown>, now: number): Promise<string> {
+  if (isTenantSlug(e.tenant)) out.tenant = e.tenant;
+  if (typeof e.userId === "string") out.userRef = await ref12(e.userId);
+  if (typeof e.approvalId === "string") out.approvalRef = await ref12(e.approvalId);
+  if (typeof e.result === "string" && REVIEW_RESULTS.has(e.result)) out.result = e.result;
+  if (typeof e.dangerous === "boolean") out.dangerous = e.dangerous;
+  // why only beside a not-reviewed result (ST1 J1): a line never reads `matches` with a why
+  if (out.result === "not-reviewed" && typeof e.why === "string" && REVIEW_WHYS.has(e.why)) out.why = e.why;
+  if (Number.isSafeInteger(e.policyVersion) && (e.policyVersion as number) >= 0) out.policyVersion = e.policyVersion;
+  if (typeof e.chainHash === "string") out.chainRef = await ref12(e.chainHash);
+  out.ts = isoTs(now);
+  return `AUDIT ${escapeUnsafe(JSON.stringify(out))}`;
+}
+
+/** An identity line: only the `IdentityAuditEntry` fields, each checked. */
+function formatIdentityLine(out: Record<string, unknown>, e: Record<string, unknown>, now: number): string {
+  if (isTenantSlug(e.tenant)) out.tenant = e.tenant;
+  if (typeof e.code === "string" && IDENTITY_CODES.has(e.code)) out.code = e.code;
+  out.ts = isoTs(now);
+  return `AUDIT ${escapeUnsafe(JSON.stringify(out))}`;
+}
+
+type AnyAuditEntry = AuditEntry | DeviceAuditEntry | StandingAuditEntry | ReviewAuditEntry | IdentityAuditEntry;
+
 /** The line `auditLine` writes, for tests and for callers that batch. */
-export async function formatAuditLine(env: LogEnv, entry: AuditEntry | DeviceAuditEntry | StandingAuditEntry, now: number): Promise<string> {
+export async function formatAuditLine(env: LogEnv, entry: AnyAuditEntry, now: number): Promise<string> {
   const e = (entry ?? {}) as unknown as Record<string, unknown>;
   const out: Record<string, unknown> = {
     deployment: str(env.DEPLOYMENT_NAME) ?? "unknown",
@@ -404,6 +561,8 @@ export async function formatAuditLine(env: LogEnv, entry: AuditEntry | DeviceAud
   };
   if (typeof e.event === "string" && DEVICE_EVENTS.has(e.event)) return formatDeviceLine(out, e, now);
   if (typeof e.event === "string" && STANDING_EVENTS.has(e.event)) return formatStandingLine(out, e, now);
+  if (typeof e.event === "string" && REVIEW_EVENTS.has(e.event)) return formatReviewLine(out, e, now);
+  if (e.event === IDENTITY_AUDIT_EVENT) return formatIdentityLine(out, e, now);
   for (const k of STRING_FIELDS) {
     const v = str(e[k]);
     if (v !== undefined) out[k] = v;
@@ -426,7 +585,7 @@ export async function formatAuditLine(env: LogEnv, entry: AuditEntry | DeviceAud
 }
 
 /** Writes one `AUDIT` line for `entry` at time `now` (ms since the epoch). */
-export async function auditLine(env: LogEnv, entry: AuditEntry | DeviceAuditEntry | StandingAuditEntry, now: number): Promise<void> {
+export async function auditLine(env: LogEnv, entry: AnyAuditEntry, now: number): Promise<void> {
   console.log(await formatAuditLine(env, entry, now));
 }
 

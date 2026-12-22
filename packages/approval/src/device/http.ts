@@ -4,7 +4,9 @@
  * D15, D48). Every answer is JSON that no cache stores; every HTTP-level
  * error body is one of §13.9's fixed bodies, built from constants here and
  * never from request text (B7). Hints (`retryAfterSeconds`,
- * `pollAfterSeconds`) are integers from 1 to 60 (PROTOCOL §16).
+ * `pollAfterSeconds`) are integers from 1 to 60 (PROTOCOL §16), except the
+ * wait on an `approvals` create refusal (`cooling_down`, `rate_limited`,
+ * `session_locked`), which is the real wait, from 1 to 86400 (PROTOCOL §14.1).
  */
 import type { UnauthorizedReason } from "@papers-please/contract";
 
@@ -75,6 +77,15 @@ export function unavailable(retryAfterSeconds: number = UNAVAILABLE_RETRY_SECOND
 export function hintSeconds(n: unknown): number | null {
   if (typeof n !== "number" || !Number.isFinite(n)) return null;
   return Math.min(60, Math.max(1, Math.ceil(n)));
+}
+
+/** The longest wait a create refusal reports: a day, the longest limit window. */
+export const CREATE_WAIT_MAX_SECONDS = 86_400;
+
+/** A create refusal's wait as an integer from 1 to 86400 (rounded up), or null for anything but a finite number. */
+export function waitSeconds(n: unknown): number | null {
+  if (typeof n !== "number" || !Number.isFinite(n)) return null;
+  return Math.min(CREATE_WAIT_MAX_SECONDS, Math.max(1, Math.ceil(n)));
 }
 
 /** Milliseconds since the epoch as RFC 3339 UTC (`Date#toISOString`), or null for a value that is not a time. */

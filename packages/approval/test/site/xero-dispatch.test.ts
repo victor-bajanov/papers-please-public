@@ -102,7 +102,7 @@ describe("kindOf and main[data-kind] (plan 2.5)", () => {
   });
 
   it("a device approval stays pp whatever its provider says", () => {
-    const v = { ...view(EMAIL, EMAIL_READY), device: { contextState: "none" as const, scriptState: "none" as const, entries: [] } };
+    const v = { ...view(EMAIL, EMAIL_READY), device: { contextState: "none" as const, scriptState: "none" as const, masking: "on" as const, entries: [] } };
     expect(kindOf(v)).toBe("pp");
   });
 

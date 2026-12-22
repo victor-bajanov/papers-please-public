@@ -1,0 +1,167 @@
+{
+  "spdx": "Apache-2.0",
+  "provisional": true,
+  "version": 1,
+  "spec": "draft-miller-ssh-agent; OpenSSH PROTOCOL.agent, PROTOCOL.sshsig",
+  "description": "Agent messages (each framed: uint32 length ‖ byte type ‖ contents) and the data a sign request carries, built from the keys and sessions of sign-request.json. The sign response is the Ed25519 signature of the direct login's data by the user test key (deterministic).",
+  "keys": [
+    {
+      "name": "user test key (Ed25519, from a fixed seed, never use)",
+      "seed": "SHA-256(\"papers-please pp TEST SSH USER KEY 1 - never use\")",
+      "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_",
+      "pubLine": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK+8buUerzeepu6LuL/ ssh-key",
+      "fingerprint": "SHA256:0TP2/QsQzEva/tSUSIz/taPt9WxbuYovIXiS3Zg75e0"
+    },
+    {
+      "name": "OpenSSH's composite test key (public half only)",
+      "publicKey": "AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVADV__cttV0qMAA4ZoVrwmYolFA6HI8JjhSUxuUX4AULZ9-PDBx4ZOyJ9saPOxtUjDYu1c4rUuI01BideFv_i2LKNz8eG2m6CZPrsEQUIfOgSk9JGfDdbGEeWo5OGc9zyRed1D2E57ImMGAB6e-4uK8KjruZz28SVNnBqVyGqi1k3bn86McvdYzd1H6MqRCO2jiDbqN83rwXQvstRtBDlRgr46laiSbtUKcU6CFvO8p_oK1AikgmY6UkdXWk-wYr0q3kSTVffLU4f-w8jZ_W7AkQZlShPEjFeMfRRBOZ1WYg_ccAlpZPLdCeNYPxJ1CMQMZgpFiAVOpHnMFPSqd49mBDS7qUBLJTOMWyLU4BMOdYJ78EZi_3_gJAoI33JG77bwn_muFMx4ePmRHNwdSSdL3jfNFGKw3e3jTS0__3fx53KOOrctEzNzuOS0hoqQrealNqDjjHbh-ZOJmr_MzhoPgDUwAbO1Fbagw0KTIvX8pf8V91ZdchIBBYqeosXt60znecw8kspZdl4z7R9tXKSEArqkSdQ_hTXqgHpK42fgvBg8SlUMbvFuJ4tIH4B_ZIRzOM0ZMy9FVkB2cwMThZmplGFQNGpkXw63Zs05N-Dek9XVqWx-mP7pJpxJs500uHGsC-mpkvGuUMhwNNTuGj77_vrLsnnITrO39eHqur_j98yvLdk810By_bFBoxUzajOFXBSP4vFB4jrZZHRNstivDVBO9xbeVtEsLDI-xvQoFzxec6kQrbg_42ZlP4Vjc_Cs9cdKjcI-BcPOEHk7j1FWj-jU9L1KncuvwkiqKWfJE3KOEHaOMNq02FcpDbkytcnbdhuw3_WFjk6F0WXNsAU5Z5D2zRxBZ8jRkKYMujtcGijuwVwapaQwsJJ_etasE8fWTf-0ylWGkgZQGkXwKVTrZkbEVE-Z5kNwqHimtLk5_2VBmReSdkZMKlQJ72qgzmiSwPKHZ1S2crbBVQCO2GeLM7vcRauoY0oGHu16ECHf94YaYf48Kvm9Oi3dkg1FsWVyaaTJTQJHlrsIuuI5nNWhLbbpVW52iwgpLpoyMZZ_blzbXkyYRavrhcw6IQVApRQvxBGQZ0JoI9gIlHEyPKPp2utC9K-nkddgT2lL4Zjg-p9BVAPFnxraWnEJuP-yS6yorxCOUmU8zNkz5ag9_V2xgcvYMJe-w3pqiw4Z9wmmbCl2vUfYCQaEbJrHThmOdwFv-SQj0AG99u6Jjq7aUkS1hTh1dXykZF2cGwJcTyVcEUrqbZTxnJKeNdUEm7RNUAp0RGiwUakNmqdg-Z3G9VL7oD5-lqxKaTrdJ6Py20Z-EvM9xt63-IjvwcIu0PakdAHm3Iqs0QJTHy6i2eSdPlQ4g4hyp1K_vOtUCg95MK-QZ2KkTMYJ3l9EDokIWxhuwFj9gHj49ix6ucp8kUVxUtFgWB4voVHZ7XnxBnltGkxRAvwSMFXNt_rk45iBzXOsRtOgCVw-oxhtc7l1xhn_9vsE5RYUnVXDxFDb8msk1gqZ6mOOApeT7Awe-aiIvGUfsVmvdzxz5VDhyT4WWNkTxLb5n-IXlpodj1InBhopzJ-uLGljdbTYDu3451mUMpuWpx2oV7vzzhMTpx6NaXRJw6_Ya9NrpSKOvTw3E91JS1K5E2OlCd6hSuwxk1DtAVIODUyRaBXUGq3nSwO3C1HUUoVRE21pW-NDNgahA5dGHisY0sVaRRKg093pTocPhf5Pna7tvKe53RNr0SfegfebNDmo85zIPkV-lil_e6rWRN3sNWGP92mOz6OR70R2keBOjFs_",
+      "pubLine": "ssh-mldsa44-ed25519 AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVADV//cttV0qMAA4ZoVrwmYolFA6HI8JjhSUxuUX4AULZ9+PDBx4ZOyJ9saPOxtUjDYu1c4rUuI01BideFv/i2LKNz8eG2m6CZPrsEQUIfOgSk9JGfDdbGEeWo5OGc9zyRed1D2E57ImMGAB6e+4uK8KjruZz28SVNnBqVyGqi1k3bn86McvdYzd1H6MqRCO2jiDbqN83rwXQvstRtBDlRgr46laiSbtUKcU6CFvO8p/oK1AikgmY6UkdXWk+wYr0q3kSTVffLU4f+w8jZ/W7AkQZlShPEjFeMfRRBOZ1WYg/ccAlpZPLdCeNYPxJ1CMQMZgpFiAVOpHnMFPSqd49mBDS7qUBLJTOMWyLU4BMOdYJ78EZi/3/gJAoI33JG77bwn/muFMx4ePmRHNwdSSdL3jfNFGKw3e3jTS0//3fx53KOOrctEzNzuOS0hoqQrealNqDjjHbh+ZOJmr/MzhoPgDUwAbO1Fbagw0KTIvX8pf8V91ZdchIBBYqeosXt60znecw8kspZdl4z7R9tXKSEArqkSdQ/hTXqgHpK42fgvBg8SlUMbvFuJ4tIH4B/ZIRzOM0ZMy9FVkB2cwMThZmplGFQNGpkXw63Zs05N+Dek9XVqWx+mP7pJpxJs500uHGsC+mpkvGuUMhwNNTuGj77/vrLsnnITrO39eHqur/j98yvLdk810By/bFBoxUzajOFXBSP4vFB4jrZZHRNstivDVBO9xbeVtEsLDI+xvQoFzxec6kQrbg/42ZlP4Vjc/Cs9cdKjcI+BcPOEHk7j1FWj+jU9L1KncuvwkiqKWfJE3KOEHaOMNq02FcpDbkytcnbdhuw3/WFjk6F0WXNsAU5Z5D2zRxBZ8jRkKYMujtcGijuwVwapaQwsJJ/etasE8fWTf+0ylWGkgZQGkXwKVTrZkbEVE+Z5kNwqHimtLk5/2VBmReSdkZMKlQJ72qgzmiSwPKHZ1S2crbBVQCO2GeLM7vcRauoY0oGHu16ECHf94YaYf48Kvm9Oi3dkg1FsWVyaaTJTQJHlrsIuuI5nNWhLbbpVW52iwgpLpoyMZZ/blzbXkyYRavrhcw6IQVApRQvxBGQZ0JoI9gIlHEyPKPp2utC9K+nkddgT2lL4Zjg+p9BVAPFnxraWnEJuP+yS6yorxCOUmU8zNkz5ag9/V2xgcvYMJe+w3pqiw4Z9wmmbCl2vUfYCQaEbJrHThmOdwFv+SQj0AG99u6Jjq7aUkS1hTh1dXykZF2cGwJcTyVcEUrqbZTxnJKeNdUEm7RNUAp0RGiwUakNmqdg+Z3G9VL7oD5+lqxKaTrdJ6Py20Z+EvM9xt63+IjvwcIu0PakdAHm3Iqs0QJTHy6i2eSdPlQ4g4hyp1K/vOtUCg95MK+QZ2KkTMYJ3l9EDokIWxhuwFj9gHj49ix6ucp8kUVxUtFgWB4voVHZ7XnxBnltGkxRAvwSMFXNt/rk45iBzXOsRtOgCVw+oxhtc7l1xhn/9vsE5RYUnVXDxFDb8msk1gqZ6mOOApeT7Awe+aiIvGUfsVmvdzxz5VDhyT4WWNkTxLb5n+IXlpodj1InBhopzJ+uLGljdbTYDu3451mUMpuWpx2oV7vzzhMTpx6NaXRJw6/Ya9NrpSKOvTw3E91JS1K5E2OlCd6hSuwxk1DtAVIODUyRaBXUGq3nSwO3C1HUUoVRE21pW+NDNgahA5dGHisY0sVaRRKg093pTocPhf5Pna7tvKe53RNr0SfegfebNDmo85zIPkV+lil/e6rWRN3sNWGP92mOz6OR70R2keBOjFs/ MLDSA44-ED25519 test key",
+      "fingerprint": "SHA256:D1KmvmjD+up3lg6OFZEnWrmD1UvG8wW+A6i0W1vaSzg"
+    },
+    {
+      "name": "host test key 1 (Ed25519, from a fixed seed, never use)",
+      "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS",
+      "fingerprint": "SHA256:seNqvwws93SKSwooKglhN6y+ftqxnsAhffyl5KQcu48"
+    },
+    {
+      "name": "host test key 2 (Ed25519, from a fixed seed, never use)",
+      "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIGpTJ8Cn7wY0_ZVg1r5-hHOM5chbVbdfFnZHRLRj7KkI",
+      "fingerprint": "SHA256:mmYxAbOhNrvDlLK6wGCbe8eQU5ongIz5MqAz5V6u7+U"
+    },
+    {
+      "name": "host test key 3 (Ed25519, from a fixed seed, never use)",
+      "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIJvHEdlEAksNATUp-1GUD_zLQusllDmn9AUnW63k4y4U",
+      "fingerprint": "SHA256:T7W8I8wFeiaNU07Ad87EQRUuweyA9VwnSdcx+K8QWMw"
+    }
+  ],
+  "sessionIds": [
+    "wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q",
+    "LmcSCRvXf5VYlE0J9FH9_UlSsaN5Xs1fNnZuJwyRtIU",
+    "SdzKcQIeRCSl_kMaqQBmdkLp-zl-3eusWimopPaV7eY"
+  ],
+  "messages": [
+    {
+      "name": "request identities",
+      "direction": "client to agent",
+      "hex": "000000010b",
+      "fields": {}
+    },
+    {
+      "name": "identities answer: the Ed25519 key and the hybrid key",
+      "direction": "agent to client",
+      "hex": "000005b40c00000002000000330000000b7373682d65643235353139000000201c9c7634851238b0864c51e85462f3d4b1ac92bef1bb947abcde7a9bba2ee2ff000000077373682d6b65790000055b000000137373682d6d6c64736134342d65643235353139000005400d5fff72db55d2a30003866856bc2662894503a1c8f098e1494c6e517e0050b67df8f0c1c7864ec89f6c68f3b1b548c362ed5ce2b52e234d4189d785bff8b62ca373f1e1b69ba0993ebb0441421f3a04a4f4919f0dd6c611e5a8e4e19cf73c9179dd43d84e7b226306001e9efb8b8af0a8ebb99cf6f1254d9c1a95c86aa2d64ddb9fce8c72f758cddd47e8ca9108eda38836ea37cdebc1742fb2d46d04395182be3a95a8926ed50a714e8216f3bca7fa0ad408a482663a5247575a4fb062bd2ade449355f7cb5387fec3c8d9fd6ec09106654a13c48c578c7d1441399d56620fdc70096964f2dd09e3583f127508c40c660a4588054ea479cc14f4aa778f660434bba9404b25338c5b22d4e0130e75827bf04662ff7fe0240a08df7246efb6f09ff9ae14cc7878f9911cdc1d49274bde37cd1462b0ddede34d2d3fff77f1e7728e3ab72d133373b8e4b4868a90ade6a536a0e38c76e1f993899abfccce1a0f80353001b3b515b6a0c3429322f5fca5ff15f7565d721201058a9ea2c5edeb4ce779cc3c92ca59765e33ed1f6d5ca48402baa449d43f8535ea807a4ae367e0bc183c4a550c6ef16e278b481f807f64847338cd19332f455640767303138599a9946150346a645f0eb766cd3937e0de93d5d5a96c7e98fee9269c49b39d34b871ac0be9a992f1ae50c87034d4ee1a3efbfefacbb279c84eb3b7f5e1eababfe3f7ccaf2dd93cd74072fdb141a315336a33855c148fe2f141e23ad964744db2d8af0d504ef716de56d12c2c323ec6f428173c5e73a910adb83fe366653f856373f0acf5c74a8dc23e05c3ce10793b8f51568fe8d4f4bd4a9dcbafc248aa2967c913728e10768e30dab4d857290db932b5c9db761bb0dff5858e4e85d165cdb005396790f6cd1c4167c8d190a60cba3b5c1a28eec15c1aa5a430b0927f7ad6ac13c7d64dffb4ca55869206501a45f02954eb6646c4544f99e64370a878a6b4b939ff654199179276464c2a5409ef6aa0ce6892c0f2876754b672b6c155008ed8678b33bbdc45aba8634a061eed7a1021dff7861a61fe3c2af9bd3a2ddd920d45b1657269a4c94d024796bb08bae2399cd5a12db6e9556e768b08292e9a3231967f6e5cdb5e4c9845abeb85cc3a210540a5142fc4119067426823d8089471323ca3e9daeb42f4afa791d7604f694be198e0fa9f415403c59f1ada5a7109b8ffb24baca8af108e52653cccd933e5a83dfd5db181cbd83097bec37a6a8b0e19f709a66c2976bd47d80906846c9ac74e198e77016ff92423d001bdf6ee898eaeda5244b5853875757ca4645d9c1b025c4f255c114aea6d94f19c929e35d5049bb44d500a744468b051a90d9aa760f99dc6f552fba03e7e96ac4a693add27a3f2db467e12f33dc6deb7f888efc1c22ed0f6a47401e6dc8aacd102531f2ea2d9e49d3e5438838872a752bfbceb540a0f7930af906762a44cc609de5f440e89085b186ec058fd8078f8f62c7ab9ca7c91457152d160581e2fa151d9ed79f106796d1a4c5102fc123055cdb7fae4e39881cd73ac46d3a0095c3ea3186d73b975c619fff6fb04e516149d55c3c450dbf26b24d60a99ea638e029793ec0c1ef9a888bc651fb159af773c73e550e1c93e1658d913c4b6f99fe217969a1d8f5227061a29cc9fae2c696375b4d80eedf8e75994329b96a71da857bbf3ce1313a71e8d697449c3afd86bd36ba5228ebd3c3713dd494b52b91363a509dea14aec319350ed01520e0d4c916815d41aade74b03b70b51d4528551136d695be3433606a10397461e2b18d2c55a4512a0d3dde94e870f85fe4f9daeedbca7b9dd136bd127de81f79b3439a8f39cc83e457e96297f7baad644ddec35618ff7698ecfa391ef447691e04e8c5b3f0000000a6879627269642d6b6579",
+      "fields": {
+        "keys": [
+          {
+            "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_",
+            "comment": "ssh-key"
+          },
+          {
+            "publicKey": "AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVADV__cttV0qMAA4ZoVrwmYolFA6HI8JjhSUxuUX4AULZ9-PDBx4ZOyJ9saPOxtUjDYu1c4rUuI01BideFv_i2LKNz8eG2m6CZPrsEQUIfOgSk9JGfDdbGEeWo5OGc9zyRed1D2E57ImMGAB6e-4uK8KjruZz28SVNnBqVyGqi1k3bn86McvdYzd1H6MqRCO2jiDbqN83rwXQvstRtBDlRgr46laiSbtUKcU6CFvO8p_oK1AikgmY6UkdXWk-wYr0q3kSTVffLU4f-w8jZ_W7AkQZlShPEjFeMfRRBOZ1WYg_ccAlpZPLdCeNYPxJ1CMQMZgpFiAVOpHnMFPSqd49mBDS7qUBLJTOMWyLU4BMOdYJ78EZi_3_gJAoI33JG77bwn_muFMx4ePmRHNwdSSdL3jfNFGKw3e3jTS0__3fx53KOOrctEzNzuOS0hoqQrealNqDjjHbh-ZOJmr_MzhoPgDUwAbO1Fbagw0KTIvX8pf8V91ZdchIBBYqeosXt60znecw8kspZdl4z7R9tXKSEArqkSdQ_hTXqgHpK42fgvBg8SlUMbvFuJ4tIH4B_ZIRzOM0ZMy9FVkB2cwMThZmplGFQNGpkXw63Zs05N-Dek9XVqWx-mP7pJpxJs500uHGsC-mpkvGuUMhwNNTuGj77_vrLsnnITrO39eHqur_j98yvLdk810By_bFBoxUzajOFXBSP4vFB4jrZZHRNstivDVBO9xbeVtEsLDI-xvQoFzxec6kQrbg_42ZlP4Vjc_Cs9cdKjcI-BcPOEHk7j1FWj-jU9L1KncuvwkiqKWfJE3KOEHaOMNq02FcpDbkytcnbdhuw3_WFjk6F0WXNsAU5Z5D2zRxBZ8jRkKYMujtcGijuwVwapaQwsJJ_etasE8fWTf-0ylWGkgZQGkXwKVTrZkbEVE-Z5kNwqHimtLk5_2VBmReSdkZMKlQJ72qgzmiSwPKHZ1S2crbBVQCO2GeLM7vcRauoY0oGHu16ECHf94YaYf48Kvm9Oi3dkg1FsWVyaaTJTQJHlrsIuuI5nNWhLbbpVW52iwgpLpoyMZZ_blzbXkyYRavrhcw6IQVApRQvxBGQZ0JoI9gIlHEyPKPp2utC9K-nkddgT2lL4Zjg-p9BVAPFnxraWnEJuP-yS6yorxCOUmU8zNkz5ag9_V2xgcvYMJe-w3pqiw4Z9wmmbCl2vUfYCQaEbJrHThmOdwFv-SQj0AG99u6Jjq7aUkS1hTh1dXykZF2cGwJcTyVcEUrqbZTxnJKeNdUEm7RNUAp0RGiwUakNmqdg-Z3G9VL7oD5-lqxKaTrdJ6Py20Z-EvM9xt63-IjvwcIu0PakdAHm3Iqs0QJTHy6i2eSdPlQ4g4hyp1K_vOtUCg95MK-QZ2KkTMYJ3l9EDokIWxhuwFj9gHj49ix6ucp8kUVxUtFgWB4voVHZ7XnxBnltGkxRAvwSMFXNt_rk45iBzXOsRtOgCVw-oxhtc7l1xhn_9vsE5RYUnVXDxFDb8msk1gqZ6mOOApeT7Awe-aiIvGUfsVmvdzxz5VDhyT4WWNkTxLb5n-IXlpodj1InBhopzJ-uLGljdbTYDu3451mUMpuWpx2oV7vzzhMTpx6NaXRJw6_Ya9NrpSKOvTw3E91JS1K5E2OlCd6hSuwxk1DtAVIODUyRaBXUGq3nSwO3C1HUUoVRE21pW-NDNgahA5dGHisY0sVaRRKg093pTocPhf5Pna7tvKe53RNr0SfegfebNDmo85zIPkV-lil_e6rWRN3sNWGP92mOz6OR70R2keBOjFs_",
+            "comment": "hybrid-key"
+          }
+        ]
+      }
+    },
+    {
+      "name": "session-bind, direct (not forwarding)",
+      "direction": "client to agent",
+      "hex": "000000d01b0000001873657373696f6e2d62696e64406f70656e7373682e636f6d000000330000000b7373682d6564323535313900000020eb5cd8e87b6a95d45a4e2c3baeba549cd42763d822a388cae7101a3f90e5831200000020c0e178ebf8367b37a3700cd96bdc3c523d1755a840991ef0afda2a5c071db3d4000000530000000b7373682d6564323535313900000040f7ec8f7c66c741edac4ff51969e149508d6bc4adabfd92e447a8e613635cf07133aa237f3fca48d65f267eed9ac8e5f7230c08deeb6c19025b97e9eb79c0b50800",
+      "fields": {
+        "hostKey": "AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS",
+        "sessionId": "wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q",
+        "signature": "AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg",
+        "forwarding": false
+      }
+    },
+    {
+      "name": "session-bind, a forwarding hop",
+      "direction": "client to agent",
+      "hex": "000000d01b0000001873657373696f6e2d62696e64406f70656e7373682e636f6d000000330000000b7373682d6564323535313900000020eb5cd8e87b6a95d45a4e2c3baeba549cd42763d822a388cae7101a3f90e5831200000020c0e178ebf8367b37a3700cd96bdc3c523d1755a840991ef0afda2a5c071db3d4000000530000000b7373682d6564323535313900000040f7ec8f7c66c741edac4ff51969e149508d6bc4adabfd92e447a8e613635cf07133aa237f3fca48d65f267eed9ac8e5f7230c08deeb6c19025b97e9eb79c0b50801",
+      "fields": {
+        "hostKey": "AAAAC3NzaC1lZDI1NTE5AAAAIOtc2Oh7apXUWk4sO666VJzUJ2PYIqOIyucQGj-Q5YMS",
+        "sessionId": "wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q",
+        "signature": "AAAAC3NzaC1lZDI1NTE5AAAAQPfsj3xmx0HtrE_1GWnhSVCNa8Stq_2S5Eeo5hNjXPBxM6ojfz_KSNZfJn7tmsjl9yMMCN7rbBkCW5fp63nAtQg",
+        "forwarding": true
+      }
+    },
+    {
+      "name": "sign request, login (data is the userauth request)",
+      "direction": "client to agent",
+      "hex": "000000d20d000000330000000b7373682d65643235353139000000201c9c7634851238b0864c51e85462f3d4b1ac92bef1bb947abcde7a9bba2ee2ff0000009200000020c0e178ebf8367b37a3700cd96bdc3c523d1755a840991ef0afda2a5c071db3d432000000036769740000000e7373682d636f6e6e656374696f6e000000097075626c69636b6579010000000b7373682d65643235353139000000330000000b7373682d65643235353139000000201c9c7634851238b0864c51e85462f3d4b1ac92bef1bb947abcde7a9bba2ee2ff00000000",
+      "fields": {
+        "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_",
+        "data": "AAAAIMDheOv4Nns3o3AM2WvcPFI9F1WoQJke8K_aKlwHHbPUMgAAAANnaXQAAAAOc3NoLWNvbm5lY3Rpb24AAAAJcHVibGlja2V5AQAAAAtzc2gtZWQyNTUxOQAAADMAAAALc3NoLWVkMjU1MTkAAAAgHJx2NIUSOLCGTFHoVGLz1LGskr7xu5R6vN56m7ou4v8",
+        "flags": 0
+      }
+    },
+    {
+      "name": "sign response",
+      "direction": "agent to client",
+      "hex": "000000580e000000530000000b7373682d65643235353139000000400c34b8944bc5c3ebeb57e4eaec36661976a88068a07873277db981b1d386a425fdd05c34a89c460cc040e781eff0d7771a4f141f9c63545bc8835833b0db930a",
+      "fields": {
+        "signature": "AAAAC3NzaC1lZDI1NTE5AAAAQAw0uJRLxcPr61fk6uw2Zhl2qIBooHhzJ325gbHThqQl_dBcNKicRgzAQOeB7_DXdxpPFB-cY1RbyINYM7Dbkwo"
+      }
+    },
+    {
+      "name": "sign request, SSHSIG (data is the signed-data blob)",
+      "direction": "client to agent",
+      "hex": "000000800d000000330000000b7373682d65643235353139000000201c9c7634851238b0864c51e85462f3d4b1ac92bef1bb947abcde7a9bba2ee2ff000000405353485349470000000466696c65000000000000000673686132353600000020fdaafb6756b9f73e6426edf8ed605f4313be341f6564f6ca0da9570920f853b000000000",
+      "fields": {
+        "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_",
+        "data": "U1NIU0lHAAAABGZpbGUAAAAAAAAABnNoYTI1NgAAACD9qvtnVrn3PmQm7fjtYF9DE740H2Vk9soNqVcJIPhTsA",
+        "flags": 0
+      }
+    },
+    {
+      "name": "success",
+      "direction": "agent to client",
+      "hex": "0000000106",
+      "fields": {}
+    },
+    {
+      "name": "failure",
+      "direction": "agent to client",
+      "hex": "0000000105",
+      "fields": {}
+    }
+  ],
+  "data": [
+    {
+      "name": "userauth, publickey (direct login)",
+      "hex": "00000020c0e178ebf8367b37a3700cd96bdc3c523d1755a840991ef0afda2a5c071db3d432000000036769740000000e7373682d636f6e6e656374696f6e000000097075626c69636b6579010000000b7373682d65643235353139000000330000000b7373682d65643235353139000000201c9c7634851238b0864c51e85462f3d4b1ac92bef1bb947abcde7a9bba2ee2ff",
+      "fields": {
+        "sessionId": "wOF46_g2ezejcAzZa9w8Uj0XVahAmR7wr9oqXAcds9Q",
+        "user": "git",
+        "method": "publickey",
+        "algorithm": "ssh-ed25519",
+        "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_"
+      }
+    },
+    {
+      "name": "userauth, publickey-hostbound (forwarded login)",
+      "hex": "0000002049dcca71021e4424a5fe431aa900667642e9fb397eddebac5a29a8a4f695ede632000000066465706c6f790000000e7373682d636f6e6e656374696f6e000000237075626c69636b65792d686f7374626f756e642d763030406f70656e7373682e636f6d010000000b7373682d65643235353139000000330000000b7373682d65643235353139000000201c9c7634851238b0864c51e85462f3d4b1ac92bef1bb947abcde7a9bba2ee2ff000000330000000b7373682d65643235353139000000209bc711d944024b0d013529fb51940ffccb42eb259439a7f405275bade4e32e14",
+      "fields": {
+        "sessionId": "SdzKcQIeRCSl_kMaqQBmdkLp-zl-3eusWimopPaV7eY",
+        "user": "deploy",
+        "method": "publickey-hostbound-v00@openssh.com",
+        "algorithm": "ssh-ed25519",
+        "publicKey": "AAAAC3NzaC1lZDI1NTE5AAAAIBycdjSFEjiwhkxR6FRi89SxrJK-8buUerzeepu6LuL_",
+        "hostKey": "AAAAC3NzaC1lZDI1NTE5AAAAIJvHEdlEAksNATUp-1GUD_zLQusllDmn9AUnW63k4y4U"
+      }
+    },
+    {
+      "name": "SSHSIG signed data",
+      "hex": "5353485349470000000466696c65000000000000000673686132353600000020fdaafb6756b9f73e6426edf8ed605f4313be341f6564f6ca0da9570920f853b0",
+      "fields": {
+        "namespace": "file",
+        "hashAlgorithm": "sha256",
+        "hash": "fdaafb6756b9f73e6426edf8ed605f4313be341f6564f6ca0da9570920f853b0"
+      }
+    }
+  ],
+  "signatureLengths": {
+    "ssh-ed25519": 64,
+    "ssh-mldsa44-ed25519": 2484
+  }
+}

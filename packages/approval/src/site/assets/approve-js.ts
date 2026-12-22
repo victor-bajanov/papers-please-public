@@ -19,6 +19,12 @@ import { NO_SUBSCRIPTION_LINE } from "../pages/approval-blocks";
  * details keep the server's UTC text), and while pending writes how long is
  * left before the approval expires into `#expires-in`, once a second.
  *
+ * The review tick (SR-D23): on a page with `#review-ack` (a red or
+ * dangerous review), Approve does nothing but ask for the tick until it is
+ * ticked; then begin and approve carry `reviewAck: true`. A 400
+ * `review_ack` (the review ended red after the page loaded) says to reload
+ * and read it. Without the box no `reviewAck` key is ever sent.
+ *
  * Every POST is JSON, same origin, with credentials. After a 200 or 409 the
  * page reloads itself (a GET of the same URL) to show what was decided,
  * except a begin refused with 409 `no_passkey` (every passkey suspended, or
@@ -97,6 +103,14 @@ export const APPROVE_JS = `${STANDING_FORM_JS}
   var base = "/r/" + id;
   var statusEl = document.getElementById("status");
   var buttons = [document.getElementById("approve"), document.getElementById("decline")];
+  // the review tick (SR-D23): on a red or dangerous review page only; the server refuses an approve without it
+  var ackEl = document.getElementById("review-ack");
+
+  /** \`b\` with \`reviewAck: true\` when the page's tick is there and ticked. */
+  function withAck(b) {
+    if (ackEl && ackEl.checked === true) b.reviewAck = true;
+    return b;
+  }
 
   function say(text, isError) {
     if (!statusEl) return;
@@ -139,6 +153,17 @@ export const APPROVE_JS = `${STANDING_FORM_JS}
       return;
     }
     busy(false);
+    if (res.status === 400 && res.json) {
+      return res.json().then(
+        function (body) {
+          if (body && body.error === "review_ack") say("The review of this request needs your attention. Reload the page and read it. Nothing was approved.", true);
+          else say("Something went wrong (400). Nothing was changed.", true);
+        },
+        function () {
+          say("Something went wrong (400). Nothing was changed.", true);
+        }
+      );
+    }
     if (res.status === 403) say("That was not accepted. Nothing was approved.", true);
     else if (res.status === 404) say("This approval is not available.", true);
     else say("Something went wrong (" + res.status + "). Nothing was changed.", true);
@@ -199,13 +224,13 @@ export const APPROVE_JS = `${STANDING_FORM_JS}
   }
 
   function approvePasskey() {
-    return post("begin", { csrf: csrf.begin }).then(function (res) {
+    return post("begin", withAck({ csrf: csrf.begin })).then(function (res) {
       if (res.status !== 200) return beginRefused(res);
       return res.json().then(function (begun) {
         say("Confirm with your passkey.", false);
         return navigator.credentials.get(requestOptions(begun.options)).then(function (cred) {
           if (!cred) throw new Error("no credential");
-          return post("approve", { csrf: csrf.approve, nonce: begun.nonce, response: assertionJson(cred) }).then(settle);
+          return post("approve", withAck({ csrf: csrf.approve, nonce: begun.nonce, response: assertionJson(cred) })).then(settle);
         });
       });
     });
@@ -415,7 +440,7 @@ export const APPROVE_JS = `${STANDING_FORM_JS}
   }
 
   function approveStanding(body, mark) {
-    return post("begin", body).then(function (res) {
+    return post("begin", withAck(body)).then(function (res) {
       if (res.status !== 200) return standingBeginRefused(res);
       return res.json().then(function (begun) {
         say("Confirm with your passkey.", false);
@@ -424,7 +449,7 @@ export const APPROVE_JS = `${STANDING_FORM_JS}
           // the block was edited while the prompt was open: what was signed is no longer what the page shows
           if (standing && standing.edits !== mark) return standingStop("The choices changed while the passkey prompt was open. Nothing was approved: check them and confirm again.");
           // the choices are bound by the challenge at begin; /approve carries none
-          return post("approve", { csrf: csrf.approve, nonce: begun.nonce, response: assertionJson(cred) }).then(standingSettle);
+          return post("approve", withAck({ csrf: csrf.approve, nonce: begun.nonce, response: assertionJson(cred) })).then(standingSettle);
         });
       });
     });
@@ -438,10 +463,14 @@ export const APPROVE_JS = `${STANDING_FORM_JS}
   var approveBtn = document.getElementById("approve");
   if (approveBtn) {
     approveBtn.addEventListener("click", function () {
+      if (ackEl && ackEl.checked !== true) {
+        say("Tick \u201cI have read the warning\u201d first. Nothing was approved.", true);
+        return;
+      }
       if (standing && standing.life() !== "no") return standingReview();
       busy(true);
       say("", false);
-      var p = tier === "2" ? approvePasskey() : post("approve", { csrf: csrf.approve }).then(settle);
+      var p = tier === "2" ? approvePasskey() : post("approve", withAck({ csrf: csrf.approve })).then(settle);
       p.catch(failed);
     });
   }

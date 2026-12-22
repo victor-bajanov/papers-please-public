@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 /** Arrival checks of ProviderApi arguments (§4.2, §4.8, G5, G7; I6, C6, Q9, Q10, Q11). */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   validateCancelArgs,
   validateCheckArgs,
@@ -8,6 +8,7 @@ import {
   validateOutcomeArgs,
   validateRedeemArgs,
   validateReleaseArgs,
+  validateReleases,
   validateRequest,
 } from "../../src/rpc/validate-request";
 import { targetKey } from "../../src/display/target";
@@ -224,6 +225,240 @@ describe("validateRequest", () => {
     expect(called).toBe(false);
   });
 });
+
+/** A site release set request (RS8–RS10): target `site`, one Display item per entry, no `release`. */
+async function setRequest(
+  entries: unknown[],
+  o: { site?: string; items?: string[]; extra?: Record<string, unknown> } = {},
+): Promise<Record<string, unknown>> {
+  const items = o.items ?? entries.map((e) => `${(e as { host: string }).host} sign-in`);
+  const base = await request({ target: { kind: "site", value: o.site ?? "example.com" }, display: { headline: "Sign in", items, facts: {} } });
+  return { ...base, releases: entries, ...o.extra };
+}
+
+const E = (host: string, ref = `entry-${host}`, version?: string) => (version === undefined ? { host, ref } : { host, ref, version });
+const PAIR = [E("example.com", "entry-1", "3"), E("www.example.com", "entry-2")];
+
+describe("validateRequest: site release sets (RS5, RS6, RS8–RS10)", () => {
+  it("a valid two-host set on example.com is accepted and copied", async () => {
+    const raw = await setRequest(PAIR);
+    const v = await validateRequest(raw);
+    expect(v.releases).toEqual(PAIR);
+    expect(v.releases).not.toBe(raw.releases);
+    v.releases!.forEach((e, i) => expect(e).not.toBe(PAIR[i]));
+    expect(Object.keys(v.releases![1]!)).toEqual(["host", "ref"]);
+    expect(v.target).toEqual({ kind: "site", value: "example.com" });
+    expect("release" in v).toBe(false);
+    // a request without releases gives no releases key; an explicit undefined is absent
+    expect("releases" in (await validateRequest(await request()))).toBe(false);
+    expect("releases" in (await validateRequest({ ...(await request()), releases: undefined }))).toBe(false);
+  });
+
+  it("example.com + example.org is refused", async () => {
+    for (const site of ["example.com", "example.org"]) {
+      await expect(validateRequest(await setRequest([E("example.com"), E("example.org")], { site }))).rejects.toThrow(INVALID);
+    }
+  });
+
+  it("a.github.io + b.github.io is refused", async () => {
+    for (const site of ["github.io", "a.github.io", "b.github.io"]) {
+      await expect(validateRequest(await setRequest([E("a.github.io"), E("b.github.io")], { site }))).rejects.toThrow(INVALID);
+    }
+    // two hosts under one private-suffix registrable domain are a valid set
+    expect((await validateRequest(await setRequest([E("a.github.io"), E("www.a.github.io")], { site: "a.github.io" }))).releases).toHaveLength(2);
+  });
+
+  it("a set containing github.io itself is refused", async () => {
+    await expect(validateRequest(await setRequest([E("a.github.io"), E("github.io")], { site: "github.io" }))).rejects.toThrow(INVALID);
+    // the suffix rule alone would pass a site that is not a registrable domain: the PSL rule refuses it (RS5)
+    await expect(validateRequest(await setRequest([E("a.co.uk"), E("b.co.uk")], { site: "co.uk" }))).rejects.toThrow(INVALID);
+    await expect(validateRequest(await setRequest([E("a.www.example.com"), E("b.www.example.com")], { site: "www.example.com" }))).rejects.toThrow(INVALID);
+  });
+
+  it("release and releases together are refused", async () => {
+    // RPC callers are untyped: the exclusive union is enforced at run time, from either side
+    // a valid set that also carries a release
+    const onSet = await setRequest(PAIR, { extra: { release: { ref: "entry-1" } } });
+    await expect(validateRequest(onSet)).rejects.toThrow(INVALID);
+    // a valid single release that also carries releases
+    const onSingle = { ...(await request({ target: { kind: "host", value: "example.com" }, release: { ref: "entry-1" } })), releases: PAIR };
+    await expect(validateRequest(onSingle)).rejects.toThrow(INVALID);
+    // the pair is refused as such, before either is parsed: neither the entries nor the release are read
+    for (const base of [onSet, onSingle]) {
+      const seen = new Set<string>();
+      const releaseSeen = new Set<string>();
+      const spiedEntries = (base.releases as object[]).map((e) => spied(e, seen));
+      await expect(validateRequest({ ...base, releases: spiedEntries, release: spied({ ref: "entry-1" }, releaseSeen) })).rejects.toThrow(INVALID);
+      expect([...seen]).toEqual([]);
+      expect([...releaseSeen]).toEqual([]);
+    }
+    // the key order does not matter
+    const { releases, ...rest } = onSet;
+    await expect(validateRequest({ releases, ...rest })).rejects.toThrow(INVALID);
+  });
+
+  it("target kind site without releases, and releases with target kind host, are refused", async () => {
+    const noReleases = await setRequest(PAIR);
+    delete noReleases.releases;
+    await expect(validateRequest(noReleases)).rejects.toThrow(INVALID);
+    await expect(validateRequest({ ...(await setRequest(PAIR)), releases: undefined })).rejects.toThrow(INVALID);
+    const onHost = await setRequest(PAIR);
+    onHost.target = { kind: "host", value: "example.com" };
+    await expect(validateRequest(onHost)).rejects.toThrow(INVALID);
+    // a site target with a single release is refused too
+    const single = { ...(await setRequest(PAIR)), release: { ref: "entry-1" } };
+    delete (single as Record<string, unknown>).releases;
+    await expect(validateRequest(single)).rejects.toThrow(INVALID);
+  });
+
+  it("an entry with an extra key is refused", async () => {
+    const bad: unknown[][] = [
+      [{ ...PAIR[0], tenant: "beta" }, PAIR[1]],
+      [PAIR[0], { ...PAIR[1], extra: 1 }],
+      [{ host: "example.com", ref: "entry-1", version: undefined }, PAIR[1]],
+      [{ host: "example.com", ref: "entry-1", version: "" }, PAIR[1]],
+      [{ host: "example.com" }, PAIR[1]],
+      [{ host: "example.com", ref: "a/b" }, PAIR[1]],
+      [null, PAIR[1]],
+      ["example.com", PAIR[1]],
+      [["example.com", "entry-1"], PAIR[1]],
+    ];
+    for (const entries of bad) await expect(validateRequest(await setRequest(entries, { items: ["example.com", "www.example.com"] })), JSON.stringify(entries)).rejects.toThrow(INVALID);
+    // an accessor is refused, never invoked
+    let called = false;
+    const getter = { ref: "entry-1" };
+    Object.defineProperty(getter, "host", { enumerable: true, get: () => ((called = true), "example.com") });
+    await expect(validateRequest(await setRequest([getter, PAIR[1]], { items: ["example.com", "www.example.com"] }))).rejects.toThrow(INVALID);
+    expect(called).toBe(false);
+    // releases that are not an array of 2..16 entries
+    for (const releases of [{}, "example.com", null, [], [PAIR[0]], { 0: PAIR[0], 1: PAIR[1], length: 2 }]) {
+      await expect(validateRequest({ ...(await setRequest(PAIR)), releases }), JSON.stringify(releases)).rejects.toThrow(INVALID);
+    }
+    const sparse: unknown[] = [PAIR[0]];
+    sparse.length = 2;
+    await expect(validateRequest({ ...(await setRequest(PAIR)), releases: sparse })).rejects.toThrow(INVALID);
+  });
+
+  it("an unsorted or duplicate set is refused", async () => {
+    await expect(validateRequest(await setRequest([PAIR[1], PAIR[0]]))).rejects.toThrow(INVALID);
+    await expect(validateRequest(await setRequest([E("www.example.com", "entry-1"), E("www.example.com", "entry-2")]))).rejects.toThrow(INVALID);
+    // a host that is not normaliseHost-stable is refused, never normalised
+    await expect(validateRequest(await setRequest([E("Example.com"), E("www.example.com")]))).rejects.toThrow(INVALID);
+    await expect(validateRequest(await setRequest([E("example.com"), E("www.example.com")], { site: "Example.com" }))).rejects.toThrow(INVALID);
+  });
+
+  it("a Display with fewer items than entries is refused", async () => {
+    await expect(validateRequest(await setRequest(PAIR, { items: ["example.com"] }))).rejects.toThrow(INVALID);
+    await expect(validateRequest(await setRequest(PAIR, { items: ["example.com", "www.example.com", "extra.example.com"] }))).rejects.toThrow(INVALID);
+    const noItems = await request({ target: { kind: "site", value: "example.com" }, display: { headline: "Sign in", facts: {} } });
+    await expect(validateRequest({ ...noItems, releases: PAIR })).rejects.toThrow(INVALID);
+  });
+
+  it("an item that does not start with its host is refused", async () => {
+    const bad: string[][] = [
+      ["www.example.com", "example.com"], // out of entry order
+      ["example.com sign-in", "example.com"],
+      ["example.comx", "www.example.com"], // a prefix, not the host followed by a space
+      ["example.com", " www.example.com"],
+      ["example.com", "Www.example.com"],
+      ["example.com", ""],
+    ];
+    for (const items of bad) await expect(validateRequest(await setRequest(PAIR, { items })), JSON.stringify(items)).rejects.toThrow(INVALID);
+    // exactly the host, or the host and a space, is accepted
+    expect((await validateRequest(await setRequest(PAIR, { items: ["example.com", "www.example.com — Work account"] }))).releases).toHaveLength(2);
+  });
+
+  it("a Display whose item would be cut is refused", async () => {
+    // a 201-character item exceeds LIMITS.display.item: the page would have to cut it
+    const long = `example.com ${"x".repeat(201 - "example.com ".length)}`;
+    expect(long).toHaveLength(201);
+    await expect(validateRequest(await setRequest(PAIR, { items: [long, "www.example.com"] }))).rejects.toThrow(INVALID);
+    // a host longer than the item bound can therefore never be in a set
+    const deep = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.example.com`;
+    expect(deep.length).toBeGreaterThan(200);
+    await expect(validateRequest(await setRequest([E("example.com"), E(deep)], { items: ["example.com", deep.slice(0, 200)] }))).rejects.toThrow(INVALID);
+  });
+
+  it("sixteen entries with sixteen items are accepted", async () => {
+    const hosts = Array.from({ length: 16 }, (_, i) => `h${String(i).padStart(2, "0")}.example.com`);
+    const sixteen = hosts.map((h, i) => E(h, `entry-${i}`, String(i)));
+    const v = await validateRequest(await setRequest(sixteen, { items: hosts }));
+    expect(v.releases).toEqual(sixteen);
+    // seventeen is refused, even with seventeen items, and on the count alone: no entry is read
+    const hosts17 = [...hosts, "h16.example.com"];
+    const seen = new Set<string>();
+    const seventeen = hosts17.map((h) => spied(E(h), seen));
+    await expect(validateRequest(await setRequest(seventeen, { items: hosts17 }))).rejects.toThrow(INVALID);
+    expect([...seen]).toEqual([]);
+  });
+
+  describe("caps before parsing (review F1)", () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    it("a host over 253 characters is refused before the host parser sees it", async () => {
+      const long = `${"a".repeat(60)}.`.repeat(4) + "www.example.com";
+      expect(long.length).toBeGreaterThan(253);
+      const parsed: string[] = [];
+      const RealURL = URL;
+      vi.stubGlobal(
+        "URL",
+        new Proxy(RealURL, {
+          construct(target, args) {
+            parsed.push(String(args[0]));
+            return Reflect.construct(target, args);
+          },
+        }),
+      );
+      // a short item, so the Display bound does not refuse first: only the host cap can keep it from the parser
+      await expect(validateRequest(await setRequest([E("example.com"), E(long)], { items: ["example.com", "www.example.com"] }))).rejects.toThrow(INVALID);
+      expect(parsed.filter((u) => u.includes(long))).toEqual([]);
+      // the spy does see hosts within the cap
+      await expect(validateRequest(await setRequest(PAIR, { items: ["example.com", "www.example.com"] }))).resolves.toBeDefined();
+      expect(parsed.some((u) => u.includes("www.example.com"))).toBe(true);
+    });
+
+    it("a ref or version over its VAULT_LIMITS length is refused before the grammar is tested", async () => {
+      const test = vi.spyOn(RegExp.prototype, "test");
+      const longRef = "r".repeat(129);
+      const longVersion = "v".repeat(65);
+      await expect(validateRequest(await setRequest([E("example.com", longRef), E("www.example.com")]))).rejects.toThrow(INVALID);
+      await expect(validateRequest(await setRequest([E("example.com", "entry-1", longVersion), E("www.example.com")]))).rejects.toThrow(INVALID);
+      const tested = test.mock.calls.map((c) => String(c[0]));
+      expect(tested.filter((x) => x === longRef || x === longVersion)).toEqual([]);
+      // the bounds themselves are accepted
+      expect((await validateRequest(await setRequest([E("example.com", "r".repeat(128), "v".repeat(64)), E("www.example.com")]))).releases).toHaveLength(2);
+    });
+  });
+
+  it("an item hole fails closed as invalid_request (review N2)", () => {
+    const items: string[] = ["example.com"];
+    items.length = 2;
+    expect(() => validateReleases(PAIR, { kind: "site", value: "example.com" }, { headline: "Sign in", items, facts: {} })).toThrow(INVALID);
+  });
+
+  it("a symbol-keyed or non-enumerable extra key on an entry is refused (review N3)", async () => {
+    const withSymbol = { ...PAIR[1], [Symbol("x")]: 1 };
+    await expect(validateRequest(await setRequest([PAIR[0], withSymbol]))).rejects.toThrow(INVALID);
+    const hidden = { ...PAIR[1] };
+    Object.defineProperty(hidden, "tenant", { value: "beta", enumerable: false });
+    await expect(validateRequest(await setRequest([PAIR[0], hidden]))).rejects.toThrow(INVALID);
+  });
+
+  it("a host with a port, userinfo, trailing dot, IP literal or Unicode label is refused, never normalised (review N3)", async () => {
+    const forms = ["www.example.com:443", "user@www.example.com", "www.example.com.", "wwü.example.com", "127.0.0.1", "[::1]"];
+    for (const host of forms) {
+      await expect(validateRequest(await setRequest([E("example.com"), E(host)], { items: ["example.com", host] })), host).rejects.toThrow(INVALID);
+    }
+    // the same forms as the site
+    for (const site of ["example.com:443", "example.com.", "127.0.0.1"]) {
+      await expect(validateRequest(await setRequest(PAIR, { site })), site).rejects.toThrow(INVALID);
+    }
+  });
+});
+
 
 describe("other method arguments", () => {
   const ID = "AAAAAAAAAAAAAAAAAAAAAA";

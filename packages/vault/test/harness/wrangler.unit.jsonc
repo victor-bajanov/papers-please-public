@@ -1,8 +1,10 @@
 {
   // Test-only Worker for the unit pool (vitest.config.ts). Never deployed.
   // Its registries and test-only slot tokens come from test/harness/pool.ts.
-  // No bindings of any kind, no compatibility_flags.
+  // No bindings of any kind. compatibility_flags is the vault's D20 list,
+  // exactly as apps/vault/wrangler.jsonc, so ML-DSA-44 runs in this pool.
   "name": "vault-unit",
   "main": "./unit-entry.ts",
-  "compatibility_date": "2026-11-01"
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["webcrypto_modern_algorithms"]
 }

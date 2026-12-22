@@ -2,6 +2,7 @@
 import type { TenantConfig } from "@papers-please/contract";
 import { describe, expect, it } from "vitest";
 import { AccessIdentity, validateAccessConfig } from "../../src/identity/access";
+import { identityRefusalOf } from "../../src/identity/refusal";
 import { hexOf, utf8 } from "../../src/util/bytes";
 import {
   ACCESS_HEADER,
@@ -250,12 +251,14 @@ describe("AccessIdentity.verify", () => {
     expect(certs.calls).toHaveLength(2);
   });
 
-  it("concurrent first requests share one certs fetch", async () => {
+  it("concurrent first requests each fetch for themselves (no fetch is shared between requests); later requests use the cache", async () => {
     const { adapter, certs } = await setup();
     const token = await mintAccessJwt();
     const out = await Promise.all([1, 2, 3, 4].map(() => adapter.verify(accessRequest(token), ACME)));
     expect(out.every((x) => x !== null)).toBe(true);
-    expect(certs.calls).toHaveLength(1);
+    expect(certs.calls).toHaveLength(4);
+    expect(await adapter.verify(accessRequest(token), ACME)).not.toBeNull();
+    expect(certs.calls).toHaveLength(4);
   });
 
   it("certs are refetched at most once a minute for unknown kids", async () => {
@@ -369,6 +372,226 @@ describe("AccessIdentity fix round 1", () => {
     const adapter = new AccessIdentity({ fetchCerts, now: clock().now });
     expect(await adapter.verify(accessRequest(await mintAccessJwt()), ACME)).toBeNull();
     expect(read).toBe(false);
+  });
+});
+
+/**
+ * Production fault, December 2026: the first browser request after an idle
+ * period was cancelled by the client while it owned the signing-key fetch,
+ * and every later request in that isolate got the 403 page in about 1 ms
+ * until the isolate was replaced. Before the fix, a request waited on the
+ * owner's promise (`inflight`) and a started fetch locked every other request
+ * out of fetching for a minute (`lastAttempt`). Each test here fails against
+ * that code.
+ */
+describe("AccessIdentity: a request never depends on another request's key fetch", () => {
+  /** A promise and its settle functions. */
+  function deferred<T>(): { promise: Promise<T>; resolve(v: T): void; reject(e: unknown): void } {
+    let resolve!: (v: T) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  const HUNG = Symbol("hung");
+  /** `p`, or `HUNG` when it has not settled within `ms`. */
+  function within<T>(p: Promise<T>, ms = 1000): Promise<T | typeof HUNG> {
+    return Promise.race([p, new Promise<typeof HUNG>((r) => setTimeout(() => r(HUNG), ms))]);
+  }
+
+  /** A `fetchCerts` whose first `hang` calls wait on `gate`; later calls are served by `certs`. */
+  function hangFirst(certs: Awaited<ReturnType<typeof certsResponder>>, gate: Promise<Response>, hang = 1) {
+    let n = 0;
+    return (u: string, i?: RequestInit): Promise<Response> => (n++ < hang ? gate : certs(u, i));
+  }
+
+  it("a key fetch that never settles (its request was cancelled) does not hold up or refuse the next request", async () => {
+    const certs = await certsResponder(TEST_TEAM_DOMAIN);
+    const gate = deferred<Response>();
+    const adapter = new AccessIdentity({ fetchCerts: hangFirst(certs, gate.promise), now: clock().now, fetchTimeoutMs: 60_000 });
+    const token = await mintAccessJwt();
+    const cancelled = adapter.verify(accessRequest(token), ACME);
+    try {
+      // the owner is still "in flight"; three more requests arrive, one after another
+      for (let i = 0; i < 3; i++) {
+        const out = await within(adapter.verify(accessRequest(token), ACME));
+        expect(out, `request ${i}`).not.toBe(HUNG);
+        expect(out, `request ${i}`).not.toBeNull();
+      }
+      // the second request fetched for itself; the third and fourth used the keys it cached
+      expect(certs.calls).toHaveLength(1);
+    } finally {
+      gate.reject(new Error("cancelled"));
+      await cancelled;
+    }
+  });
+
+  it("a key fetch that fails because its request was cancelled does not lock the next request out", async () => {
+    const { adapter, certs } = await setup();
+    const token = await mintAccessJwt();
+    certs.setFailure("throw");
+    expect(await adapter.verify(accessRequest(token), ACME)).toBeNull();
+    certs.setFailure(null);
+    // no time has passed: the old code refused this for a minute
+    expect(await adapter.verify(accessRequest(token), ACME)).not.toBeNull();
+    expect(certs.calls).toHaveLength(2);
+  });
+
+  it("a fetch cut off by the timeout does not lock the next request out", async () => {
+    const certs = await certsResponder(TEST_TEAM_DOMAIN);
+    const never = new Promise<Response>(() => undefined);
+    const adapter = new AccessIdentity({ fetchCerts: hangFirst(certs, never), now: clock().now, fetchTimeoutMs: 20 });
+    const token = await mintAccessJwt();
+    expect(await adapter.verify(accessRequest(token), ACME)).toBeNull();
+    expect(await adapter.verify(accessRequest(token), ACME)).not.toBeNull();
+  });
+
+  it("a request whose own fetch fails still verifies with keys another request cached meanwhile", async () => {
+    const certs = await certsResponder(TEST_TEAM_DOMAIN);
+    const gate = deferred<Response>();
+    const adapter = new AccessIdentity({ fetchCerts: hangFirst(certs, gate.promise), now: clock().now, fetchTimeoutMs: 60_000 });
+    const token = await mintAccessJwt();
+    const slow = adapter.verify(accessRequest(token), ACME);
+    expect(await adapter.verify(accessRequest(token), ACME)).not.toBeNull();
+    gate.reject(new Error("network down"));
+    expect(await slow).not.toBeNull();
+  });
+
+  it("an older fetch that finishes last does not replace newer keys", async () => {
+    const k1 = await testKey();
+    const k2 = await testKey("rotated-kid");
+    const certs = await certsResponder(TEST_TEAM_DOMAIN, [k1, k2]);
+    const gate = deferred<Response>();
+    const c = clock();
+    const adapter = new AccessIdentity({ fetchCerts: hangFirst(certs, gate.promise), now: c.now, fetchTimeoutMs: 60_000 });
+    const slow = adapter.verify(accessRequest(await mintAccessJwt()), ACME);
+    c.advance(1000);
+    const rotated = await mintAccessJwt({}, { key: k2 });
+    expect(await adapter.verify(accessRequest(rotated), ACME)).not.toBeNull();
+    // the first request's answer, from before the rotation, arrives now
+    gate.resolve(Response.json({ keys: [k1.publicJwk] }));
+    expect(await slow).not.toBeNull();
+    expect(await adapter.verify(accessRequest(rotated), ACME)).not.toBeNull();
+    expect(certs.calls).toHaveLength(1);
+  });
+
+  it("an unknown-kid refetch that fails does not lock out a rotated-in key", async () => {
+    const { adapter, certs, clock: c } = await setup();
+    expect(await adapter.verify(accessRequest(await mintAccessJwt({ exp: TEST_NOW_SECONDS + 7200 })), ACME)).not.toBeNull();
+    const k2 = await testKey("rotated-kid");
+    const rotated = await mintAccessJwt({ exp: TEST_NOW_SECONDS + 7200 }, { key: k2 });
+    c.advance(61_000);
+    certs.setFailure("throw");
+    expect(await adapter.verify(accessRequest(rotated), ACME)).toBeNull();
+    certs.setFailure(null);
+    certs.setKeys([await testKey(), k2]);
+    expect(await adapter.verify(accessRequest(rotated), ACME)).not.toBeNull();
+    expect(certs.calls).toHaveLength(3);
+  });
+
+  it.each([["500"], ["garbage"]] as const)("an unusable answer from the keys endpoint (%s) pauses fetching for 5 s, and only then", async (mode) => {
+    const { adapter, certs, clock: c } = await setup();
+    const token = await mintAccessJwt();
+    certs.setFailure(mode);
+    const first = accessRequest(token);
+    expect(await adapter.verify(first, ACME)).toBeNull();
+    expect(identityRefusalOf(first)).toBe("certs_unavailable");
+    expect(certs.calls).toHaveLength(1);
+    for (let i = 0; i < 5; i++) {
+      const req = accessRequest(token);
+      expect(await adapter.verify(req, ACME)).toBeNull();
+      expect(identityRefusalOf(req)).toBe("certs_unavailable");
+    }
+    expect(certs.calls).toHaveLength(1);
+    c.advance(5001);
+    certs.setFailure(null);
+    expect(await adapter.verify(accessRequest(token), ACME)).not.toBeNull();
+    expect(certs.calls).toHaveLength(2);
+  });
+
+  it("the pause after an unusable answer does not refuse a token whose key is still cached", async () => {
+    const { adapter, certs, clock: c } = await setup();
+    const token = await mintAccessJwt({ exp: TEST_NOW_SECONDS + 7200 });
+    expect(await adapter.verify(accessRequest(token), ACME)).not.toBeNull();
+    c.advance(61_000);
+    certs.setFailure("500");
+    const stranger = await mintAccessJwt({ exp: TEST_NOW_SECONDS + 7200 }, { key: await testKey("unknown-kid") });
+    expect(await adapter.verify(accessRequest(stranger), ACME)).toBeNull();
+    expect(await adapter.verify(accessRequest(token), ACME)).not.toBeNull();
+  });
+});
+
+describe("AccessIdentity: why a request was refused (fixed codes only)", () => {
+  async function reasonFor(token: string | null, opts: { failure?: "throw" | "500" | "garbage"; tenant?: TenantConfig } = {}) {
+    const { adapter, certs } = await setup();
+    if (opts.failure !== undefined) certs.setFailure(opts.failure);
+    const req = accessRequest(token);
+    expect(await adapter.verify(req, opts.tenant ?? ACME)).toBeNull();
+    return identityRefusalOf(req);
+  }
+
+  it("a verified request has no refusal reason", async () => {
+    const { adapter } = await setup();
+    const req = accessRequest(await mintAccessJwt());
+    expect(await adapter.verify(req, ACME)).not.toBeNull();
+    expect(identityRefusalOf(req)).toBeUndefined();
+  });
+
+  it("no header → no_token", async () => {
+    expect(await reasonFor(null)).toBe("no_token");
+  });
+
+  it("an invalid tenant identity config → config", async () => {
+    const bad: TenantConfig = { ...ACME, identity: { kind: "access", teamDomain: "PASTE_TEAM_DOMAIN", aud: TEST_AUD } };
+    expect(await reasonFor(await mintAccessJwt(), { tenant: bad })).toBe("config");
+  });
+
+  it("garbage, oversized, HS256 and unsecured tokens, and a token with no kid → malformed", async () => {
+    for (const t of ["x", "a.b.c", "a".repeat(9000), await mintAccessJwt({ pad: "x".repeat(9000) })]) expect(await reasonFor(t), t.slice(0, 12)).toBe("malformed");
+    expect(await reasonFor(await mintAccessJwt({}, { alg: "HS256" }))).toBe("malformed");
+    expect(await reasonFor(await mintAccessJwt({}, { alg: "none" }))).toBe("malformed");
+    expect(await reasonFor(await mintAccessJwt({}, { kid: "" }))).toBe("malformed");
+  });
+
+  it("a kid the endpoint does not serve → no_key", async () => {
+    expect(await reasonFor(await mintAccessJwt({}, { key: await testKey("unknown-kid") }))).toBe("no_key");
+  });
+
+  it.each([["throw"], ["500"], ["garbage"]] as const)("no keys because the fetch failed (%s) → certs_unavailable", async (failure) => {
+    expect(await reasonFor(await mintAccessJwt(), { failure })).toBe("certs_unavailable");
+  });
+
+  it("signed by another key under a served kid → bad_signature", async () => {
+    expect(await reasonFor(await mintAccessJwt({}, { key: await testKey("other-kid"), kid: "test-kid-1" }))).toBe("bad_signature");
+  });
+
+  it("expired beyond the leeway → expired", async () => {
+    expect(await reasonFor(await mintAccessJwt({ exp: TEST_NOW_SECONDS - 61 }))).toBe("expired");
+  });
+
+  it.each([
+    ["wrong aud", { aud: [BETA_AUD] }, []],
+    ["wrong iss", { iss: BETA_TEAM_DOMAIN }, []],
+    ["nbf in the future", { nbf: TEST_NOW_SECONDS + 61 }, []],
+    ["iat in the future", { iat: TEST_NOW_SECONDS + 61 }, []],
+    ["empty session claim", { identity_nonce: "" }, []],
+    ["empty sub", { sub: "" }, []],
+    ["missing exp", {}, ["exp"]],
+    ["missing session claim", {}, ["identity_nonce"]],
+  ])("%s → bad_claims", async (_name, claims, omit) => {
+    expect(await reasonFor(await mintAccessJwt(claims as Record<string, unknown>, { omit: omit as string[] }))).toBe("bad_claims");
+  });
+
+  it("the reason is one of the fixed codes and belongs to its own request", async () => {
+    const { adapter } = await setup();
+    const a = accessRequest(null);
+    const b = accessRequest("a.b.c");
+    await Promise.all([adapter.verify(a, ACME), adapter.verify(b, ACME)]);
+    expect(identityRefusalOf(a)).toBe("no_token");
+    expect(identityRefusalOf(b)).toBe("malformed");
   });
 });
 

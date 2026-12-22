@@ -48,6 +48,16 @@ export const DEFAULT_LIMITS: Readonly<LimitsPolicy> = Object.freeze({
   expiredPauseSeconds: 900,
 });
 
+/**
+ * The tenant policy's `limits.liveReleasedHostsPerSession` (#70 D3, plan RS19): how many distinct hosts a provider
+ * session may hold live at once. Its default and ceiling live here with the other limits, but it is not a creation
+ * limit, so it is not part of `LimitsPolicy` or `DEFAULT_LIMITS` and `checkLimits` never reads it; the release verify
+ * enforces it.
+ */
+export const LIVE_HOSTS_DEFAULT = 5;
+/** The highest `limits.liveReleasedHostsPerSession` a policy may set (the lowest is 1). */
+export const LIVE_HOSTS_MAX = 100;
+
 const TEN_MIN = 10 * 60_000;
 const DAY = 24 * 3_600_000;
 /** Denials count towards a session lock for this long. */

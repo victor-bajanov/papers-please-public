@@ -83,8 +83,18 @@ async function releaseVia(ready: FakeReady, opts: { failFirst?: boolean } = {}):
   let reads = 0;
   // VB-24: `failFirst` fails the first item read; the priming request (exactly /v1/vaults) is not a read
   const isPrime = (url: string) => new URL(url).pathname === "/v1/vaults";
+  // every Connect request through the stub, so the call can wait for one still in flight when it answers
+  const inFlight = new Set<Promise<Response>>();
   const transport = {
-    fetch: (r: Request) => (opts.failFirst === true && !isPrime(r.url) && reads++ === 0 ? Promise.resolve(new Response(null, { status: 503 })) : runner.CONNECT.fetch(r)),
+    fetch: (r: Request) => {
+      const p = opts.failFirst === true && !isPrime(r.url) && reads++ === 0 ? Promise.resolve(new Response(null, { status: 503 })) : runner.CONNECT.fetch(r);
+      inFlight.add(p);
+      void p.then(
+        () => inFlight.delete(p),
+        () => inFlight.delete(p),
+      );
+      return p;
+    },
   };
   const ns = createFakeNamespace(transport, {
     ready,
@@ -106,6 +116,9 @@ async function releaseVia(ready: FakeReady, opts: { failFirst?: boolean } = {}):
   const res = await deviceReleaseFetch(new Request(URL_OK, { method: "POST", headers: HEADERS, body: BODY }), e, { waitUntil: (p) => void waited.push(p) });
   await Promise.allSettled(waited);
   await ns.idle();
+  // a priming request the port started but does not await (R27: fire and forget) is settled here, so it
+  // cannot land in the next test's counts; pool-workers' per-test storage isolation used to give it that time
+  while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
   expect(ns.names).toEqual([CONNECT_INSTANCE]);
   // VB-24 (re-pointed): every request that reached ready primed at most once, before the verify
   const primes = log.filter((e) => e === "prime").length;

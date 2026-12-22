@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use common::*;
 use pp_api::fake::{ApprovalScript, CreateScript, Tamper};
-use pp_api::wire::{Endpoint, ReleaseRefusal};
+use pp_api::wire::{CreateRefusal, Endpoint, ReleaseRefusal};
 
 /// The child prints the first 12 hex digits of SHA-256(TOKEN), so the test can check the value
 /// without the value ever appearing in argv or output.
@@ -162,6 +162,23 @@ fn rate_limited_on_create_exits_69() {
         assert_eq!(code(&o), 69, "{s:?}: {}", stderr(&o));
         assert_eq!(failure_lines(&o).len(), 1);
         assert!(!w.marker().exists());
+    }
+}
+
+#[test]
+fn a_create_refusal_prints_the_real_wait() {
+    // #56: the wait is the server's, not 60 s; over a minute it is whole minutes, rounded up.
+    for (s, want) in [
+        (CreateScript::RateLimited(45), "try again in 45 s"),
+        (CreateScript::RateLimited(155), "try again in 3 min"),
+        (CreateScript::CoolingDown(600), "try again in 10 min"),
+        (CreateScript::SessionLocked(3600), "try again in 60 min"),
+    ] {
+        let w = World::new();
+        w.fake.push_script(ApprovalScript::refuse_create(s));
+        let o = w.run_sh(&[], "touch started");
+        assert_eq!(code(&o), 69, "{s:?}: {}", stderr(&o));
+        assert!(stderr(&o).contains(want), "{s:?}: {}", stderr(&o));
     }
 }
 
@@ -520,6 +537,7 @@ fn the_childs_environment_lacks_ld_preload_node_options_and_foo() {
         .pp(&[
             "run",
             "--env-file=.pp.env",
+            INTENT_ARG,
             "--",
             "/bin/sh",
             "-c",
@@ -563,6 +581,7 @@ fn pass_env_foo_passes_foo_and_dry_run_shows_it() {
         .pp(&[
             "run",
             "--env-file=.pp.env",
+            INTENT_ARG,
             "--pass-env=FOO",
             "--",
             "/bin/sh",
@@ -578,6 +597,7 @@ fn pass_env_foo_passes_foo_and_dry_run_shows_it() {
         .pp(&[
             "run",
             "--env-file=.pp.env",
+            INTENT_ARG,
             "--pass-env=FOO",
             "--dry-run",
             "--",
@@ -601,6 +621,7 @@ fn pass_env_of_a_code_loading_or_unset_name_exits_65_with_zero_calls() {
         .pp(&[
             "run",
             "--env-file=.pp.env",
+            INTENT_ARG,
             "--pass-env=NODE_OPTIONS",
             "--",
             TRUE,
@@ -613,6 +634,7 @@ fn pass_env_of_a_code_loading_or_unset_name_exits_65_with_zero_calls() {
     let u = w.run(&[
         "run",
         "--env-file=.pp.env",
+        INTENT_ARG,
         "--pass-env=UNSET_X",
         "--",
         TRUE,
@@ -626,21 +648,71 @@ fn pass_env_of_a_code_loading_or_unset_name_exits_65_with_zero_calls() {
 fn pass_env_usage_errors_and_timeout_bounds_exit_64() {
     let w = World::new();
     for args in [
-        vec!["run", "--env-file=.pp.env", "--pass-env=HOME", "--", TRUE],
-        vec!["run", "--env-file=.pp.env", "--pass-env=PATH", "--", TRUE],
-        vec!["run", "--env-file=.pp.env", "--pass-env=TOKEN", "--", TRUE],
         vec![
             "run",
             "--env-file=.pp.env",
+            INTENT_ARG,
+            "--pass-env=HOME",
+            "--",
+            TRUE,
+        ],
+        vec![
+            "run",
+            "--env-file=.pp.env",
+            INTENT_ARG,
+            "--pass-env=PATH",
+            "--",
+            TRUE,
+        ],
+        vec![
+            "run",
+            "--env-file=.pp.env",
+            INTENT_ARG,
+            "--pass-env=TOKEN",
+            "--",
+            TRUE,
+        ],
+        vec![
+            "run",
+            "--env-file=.pp.env",
+            INTENT_ARG,
             "--pass-env=FOO",
             "--pass-env=FOO",
             "--",
             TRUE,
         ],
-        vec!["run", "--env-file=.pp.env", "--pass-env=1BAD", "--", TRUE],
-        vec!["run", "--env-file=.pp.env", "--timeout=0", "--", TRUE],
-        vec!["run", "--env-file=.pp.env", "--timeout=3601", "--", TRUE],
-        vec!["run", "--env-file=.pp.env", "--timeout=x", "--", TRUE],
+        vec![
+            "run",
+            "--env-file=.pp.env",
+            INTENT_ARG,
+            "--pass-env=1BAD",
+            "--",
+            TRUE,
+        ],
+        vec![
+            "run",
+            "--env-file=.pp.env",
+            INTENT_ARG,
+            "--timeout=0",
+            "--",
+            TRUE,
+        ],
+        vec![
+            "run",
+            "--env-file=.pp.env",
+            INTENT_ARG,
+            "--timeout=3601",
+            "--",
+            TRUE,
+        ],
+        vec![
+            "run",
+            "--env-file=.pp.env",
+            INTENT_ARG,
+            "--timeout=x",
+            "--",
+            TRUE,
+        ],
     ] {
         let o = w.pp(&args).env("FOO", "bar").output().unwrap();
         assert_eq!(code(&o), 64, "{args:?}: {}", stderr(&o));
@@ -656,10 +728,17 @@ fn usage_errors_exit_64() {
         vec![],
         vec!["frobnicate"],
         vec!["run"],
-        vec!["run", "--env-file=.pp.env"],
-        vec!["run", "--env-file=.pp.env", "--"],
-        vec!["run", "--env-file=.pp.env", TRUE],
-        vec!["run", "--bogus", "--env-file=.pp.env", "--", TRUE],
+        vec!["run", "--env-file=.pp.env", INTENT_ARG],
+        vec!["run", "--env-file=.pp.env", INTENT_ARG, "--"],
+        vec!["run", "--env-file=.pp.env", INTENT_ARG, TRUE],
+        vec![
+            "run",
+            "--bogus",
+            "--env-file=.pp.env",
+            INTENT_ARG,
+            "--",
+            TRUE,
+        ],
         vec!["run", "--", TRUE],
         vec!["run", "--env-file=a", "--env-file=b", "--", TRUE],
         vec!["enrol"],
@@ -687,6 +766,7 @@ fn dry_run_prints_action_display_and_digests_and_makes_no_request() {
     let o = w.run(&[
         "run",
         "--env-file=.pp.env",
+        INTENT_ARG,
         "--dry-run",
         "--",
         "/bin/sh",
@@ -729,12 +809,18 @@ fn dry_run_prints_action_display_and_digests_and_makes_no_request() {
 #[test]
 fn a_program_not_found_exits_127_and_not_executable_126_before_any_request() {
     let w = World::new();
-    let o = w.run(&["run", "--env-file=.pp.env", "--", "no-such-program-xyz"]);
+    let o = w.run(&[
+        "run",
+        "--env-file=.pp.env",
+        INTENT_ARG,
+        "--",
+        "no-such-program-xyz",
+    ]);
     assert_eq!(code(&o), 127, "{}", stderr(&o));
     let f = w.work.join("noexec");
     fs::write(&f, "#!/bin/sh\n").unwrap();
     fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
-    let o = w.run(&["run", "--env-file=.pp.env", "--", "./noexec"]);
+    let o = w.run(&["run", "--env-file=.pp.env", INTENT_ARG, "--", "./noexec"]);
     assert_eq!(code(&o), 126, "{}", stderr(&o));
     assert_eq!(w.total_calls(), 0);
 }
@@ -743,11 +829,11 @@ fn a_program_not_found_exits_127_and_not_executable_126_before_any_request() {
 fn a_bad_env_file_exits_65_without_echoing_the_line() {
     let w = World::new();
     w.env_file("TOKEN=ghp_pastedRealToken123\n");
-    let o = w.run(&["run", "--env-file=.pp.env", "--", TRUE]);
+    let o = w.run(&["run", "--env-file=.pp.env", INTENT_ARG, "--", TRUE]);
     assert_eq!(code(&o), 65);
     assert!(!stderr(&o).contains("ghp_"), "{}", stderr(&o));
     assert_eq!(failure_lines(&o).len(), 1);
-    let m = w.run(&["run", "--env-file=missing.env", "--", TRUE]);
+    let m = w.run(&["run", "--env-file=missing.env", INTENT_ARG, "--", TRUE]);
     assert_eq!(code(&m), 65);
     assert_eq!(w.total_calls(), 0);
 }
@@ -1046,7 +1132,13 @@ fn g3_a_released_variable_overrides_an_allow_listed_one_and_appears_once() {
     // Appears once: the child is `env` itself, which prints its environment block entry by
     // entry, as pp built it (a shell would fold a repeated name into one variable). The one
     // HOME entry is the released value, which the masker conceals on its way here.
-    let o = w.run(&["run", "--env-file=.pp.env", "--", "/usr/bin/env"]);
+    let o = w.run(&[
+        "run",
+        "--env-file=.pp.env",
+        INTENT_ARG,
+        "--",
+        "/usr/bin/env",
+    ]);
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     let out = stdout(&o);
     let homes: Vec<&str> = out.lines().filter(|l| l.starts_with("HOME=")).collect();
@@ -1059,6 +1151,7 @@ fn g3_the_child_runs_in_the_bound_cwd_with_arg0_and_argv_as_given() {
     let o = w.run(&[
         "run",
         "--env-file=.pp.env",
+        INTENT_ARG,
         "--",
         "/bin/sh",
         "-c",
@@ -1084,7 +1177,7 @@ fn l2_a_symlinked_config_directory_is_refused() {
     let link = w.root.path().join("config-link");
     std::os::unix::fs::symlink(&w.config, &link).unwrap();
     let o = w
-        .pp(&["run", "--env-file=.pp.env", "--", TRUE])
+        .pp(&["run", "--env-file=.pp.env", INTENT_ARG, "--", TRUE])
         .env("PP_CONFIG_DIR", &link)
         .output()
         .unwrap();
@@ -1184,7 +1277,7 @@ fn c10_6_a_symlinked_config_directory_with_a_trailing_slash_is_refused() {
     std::os::unix::fs::symlink(&w.config, &link).unwrap();
     for suffix in ["/", "//", "/."] {
         let o = w
-            .pp(&["run", "--env-file=.pp.env", "--", TRUE])
+            .pp(&["run", "--env-file=.pp.env", INTENT_ARG, "--", TRUE])
             .env("PP_CONFIG_DIR", format!("{}{suffix}", link.display()))
             .output()
             .unwrap();
@@ -1272,7 +1365,7 @@ fn g1_a_config_without_a_valid_pinned_server_key_is_refused_with_65_before_any_r
 
 /// `pp run --env-file=.pp.env -- <command…>`, spawned with piped output.
 fn spawn_cmd(w: &World, command: &[&str]) -> std::process::Child {
-    let mut args = vec!["run", "--env-file=.pp.env", "--"];
+    let mut args = vec!["run", "--env-file=.pp.env", INTENT_ARG, "--"];
     args.extend_from_slice(command);
     w.pp(&args)
         .stdout(std::process::Stdio::piped())
@@ -1315,6 +1408,7 @@ fn script_an_unedited_script_given_to_an_interpreter_runs() {
     let o = w.run(&[
         "run",
         "--env-file=.pp.env",
+        INTENT_ARG,
         "--",
         "/bin/sh",
         s.to_str().unwrap(),
@@ -1366,7 +1460,7 @@ fn script_a_script_execd_directly_runs_unedited_and_exits_70_when_edited() {
     let s = w.work.join("deploy.sh");
     fs::write(&s, "#!/bin/sh\ntouch started\n").unwrap();
     fs::set_permissions(&s, fs::Permissions::from_mode(0o755)).unwrap();
-    let o = w.run(&["run", "--env-file=.pp.env", "--", "./deploy.sh"]);
+    let o = w.run(&["run", "--env-file=.pp.env", INTENT_ARG, "--", "./deploy.sh"]);
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     assert!(w.marker().exists());
     fs::remove_file(w.marker()).unwrap();
@@ -1390,6 +1484,7 @@ fn script_the_dry_run_shows_both_files_and_an_edit_changes_the_request_digest() 
         let o = w.run(&[
             "run",
             "--env-file=.pp.env",
+            INTENT_ARG,
             "--dry-run",
             "--",
             "/bin/sh",
@@ -1426,7 +1521,7 @@ fn script_a_timed_out_script_provider_is_refused_with_65_before_any_request() {
         .set_len(200 * 1024 * 1024)
         .unwrap();
     for extra in [&[][..], &["--dry-run"][..]] {
-        let mut args = vec!["run", "--env-file=.pp.env"];
+        let mut args = vec!["run", "--env-file=.pp.env", INTENT_ARG];
         args.extend_from_slice(extra);
         args.extend_from_slice(&["--", "/bin/sh", s.to_str().unwrap(), "big.bin"]);
         let o = w.run(&args);
@@ -1453,7 +1548,7 @@ fn script_a_program_that_cannot_be_read_is_refused_with_65_before_any_request() 
     let x = w.work.join("xonly");
     fs::write(&x, "#!/bin/sh\ntouch started\n").unwrap();
     fs::set_permissions(&x, fs::Permissions::from_mode(0o111)).unwrap();
-    let o = w.run(&["run", "--env-file=.pp.env", "--", "./xonly"]);
+    let o = w.run(&["run", "--env-file=.pp.env", INTENT_ARG, "--", "./xonly"]);
     assert_eq!(code(&o), 65, "{}", stderr(&o));
     assert!(
         stderr(&o)
@@ -1478,6 +1573,7 @@ fn script_a_size_only_argument_reaches_the_display_and_the_request_with_its_suff
     let o = w.run(&[
         "run",
         "--env-file=.pp.env",
+        INTENT_ARG,
         "--dry-run",
         "--",
         "/bin/sh",
@@ -1495,6 +1591,7 @@ fn script_a_size_only_argument_reaches_the_display_and_the_request_with_its_suff
     let o = w.run(&[
         "run",
         "--env-file=.pp.env",
+        INTENT_ARG,
         "--",
         "/bin/sh",
         s.to_str().unwrap(),
@@ -1575,4 +1672,646 @@ fn pp_run_with_key_enclave_and_no_reachable_agent_exits_71_before_any_request() 
     assert_eq!(pp_lines(&o), [NO_AGENT_LINE], "{}", stderr(&o));
     assert_eq!(w.total_calls(), 0);
     assert!(!w.marker().exists());
+}
+
+// --- `--no-masking` (PROTOCOL.md §14.1, revision 2) ---
+
+/// The `approvals` bodies the fake received, as JSON.
+fn approvals_bodies(w: &World) -> Vec<serde_json::Value> {
+    w.fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.endpoint == Some(Endpoint::Approvals))
+        .map(|c| serde_json::from_slice(&c.body).unwrap())
+        .collect()
+}
+
+/// `requestDigest` of a wire binding, as pp-core computes it.
+fn digest_of(binding: &serde_json::Value) -> String {
+    let wb: pp_core::wire::WireBinding = serde_json::from_value(binding.clone()).unwrap();
+    pp_core::digest::request_digest_hex(&wb.into_core().unwrap()).unwrap()
+}
+
+/// 64 KiB of pseudo-random bytes, every value 0 to 255 included.
+fn random_bytes() -> Vec<u8> {
+    let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+    (0..64 * 1024)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+#[test]
+fn no_masking_output_is_byte_identical_to_the_childs() {
+    let w = World::new();
+    let v = SECRET.as_bytes();
+    let mut data = Vec::new();
+    for form in [SECRET.to_owned(), b64(v, false), hex(v, false)] {
+        data.extend_from_slice(form.as_bytes());
+        data.push(b'\n');
+    }
+    data.extend_from_slice(&random_bytes());
+    // The secret and its forms come from the released variable itself, the rest from a file.
+    let tail = w.root.path().join("random.bin");
+    fs::write(&tail, &data[data.len() - 64 * 1024..]).unwrap();
+    let script = format!(
+        "for fd in 1 2; do {{ printf '%s\\n' \"$TOKEN\"; printf %s \"$TOKEN\" | /usr/bin/base64; printf %s \"$TOKEN\" | /usr/bin/od -An -tx1 | /usr/bin/tr -d ' \\n'; echo; /bin/cat {}; }} >&$fd; done",
+        tail.display()
+    );
+    let o = w.run_sh(&["--no-masking"], &script);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert!(o.stdout == data, "stdout differs from what the child wrote");
+    let waiting = pp_lines(&o);
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    let mut want_err = format!("{}\n", waiting[0]).into_bytes();
+    want_err.extend_from_slice(&data);
+    assert!(
+        o.stderr == want_err,
+        "stderr differs from what the child wrote"
+    );
+    // The approval went through with the unmasked binding and its digest.
+    let bodies = approvals_bodies(&w);
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0]["binding"]["masking"], "off");
+    let binding = &bodies[0]["binding"];
+    assert_eq!(bodies[0]["requestDigest"], digest_of(binding).as_str());
+    let mut masked = binding.clone();
+    masked.as_object_mut().unwrap().remove("masking");
+    assert_ne!(bodies[0]["requestDigest"], digest_of(&masked).as_str());
+    assert_eq!(w.calls(Endpoint::Release), 1);
+}
+
+#[test]
+fn masked_output_is_unchanged_after_a_no_masking_run_in_the_same_world() {
+    let w = World::new();
+    let o = w.run_sh(&["--no-masking"], "printf '%s\\n' \"$TOKEN\"");
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), format!("{SECRET}\n"));
+    let o = w.run_sh(
+        &[],
+        "printf '%s\\n' \"$TOKEN\"; printf '%s\\n' \"$TOKEN\" >&2",
+    );
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_no_secret(&o);
+    assert_eq!(stdout(&o), "<concealed by pp>\n");
+    assert!(
+        stderr(&o).ends_with("\n<concealed by pp>\n"),
+        "{}",
+        stderr(&o)
+    );
+    let bodies = approvals_bodies(&w);
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["binding"]["masking"], "off");
+    assert!(
+        bodies[1]["binding"].get("masking").is_none(),
+        "{}",
+        bodies[1]
+    );
+}
+
+#[test]
+fn with_no_masking_the_child_sees_a_tty_on_stdout_and_stderr_when_pp_has_one() {
+    let w = World::new();
+    let script = "test -t 1 && test -t 2 && echo tty-both";
+    let run = |extra: &[&str]| {
+        let mut args = vec!["run", "--env-file=.pp.env", INTENT_ARG];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&["--", "/bin/sh", "-c", script]);
+        w.run_in_pty(&args)
+    };
+    let o = run(&["--no-masking"]);
+    assert!(stdout(&o).contains("tty-both"), "{}", stdout(&o));
+    assert_eq!(code(&o), 0, "{}", stdout(&o));
+    // Masked, the child writes to pipes: `test -t 1` fails and it prints nothing.
+    let o = run(&[]);
+    assert!(!stdout(&o).contains("tty-both"), "{}", stdout(&o));
+    assert_eq!(code(&o), 1, "{}", stdout(&o));
+}
+
+/// Three released values whose forms exceed the masker's 8 MiB, mapped as BIG0..BIG2.
+fn too_large_to_mask(w: &World) {
+    let mut text = String::new();
+    for i in 0..3u8 {
+        let mut x: u32 = 0x9e37_79b9 ^ u32::from(i);
+        let v: Vec<u8> = (0..32_768)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x % 255) as u8 + 1
+            })
+            .collect();
+        let field = format!("big{i}");
+        w.fake.vault_entry(REF, &field, &v);
+        text.push_str(&format!("BIG{i}=vault://{REF}/{field}\n"));
+    }
+    w.env_file(&text);
+}
+
+/// The masker's own value-size refusals do not apply with `--no-masking` (PROTOCOL.md §14.1).
+#[test]
+fn values_too_large_to_mask_run_with_no_masking_and_are_refused_69_without() {
+    let w = World::new();
+    too_large_to_mask(&w);
+    let script = "printf %s \"$BIG0$BIG1$BIG2\" | /usr/bin/wc -c; touch started";
+    let o = w.run_sh(&[], script);
+    assert_eq!(code(&o), 69, "{}", stderr(&o));
+    assert_eq!(
+        failure_lines(&o),
+        vec!["pp: the released values are too large to mask"]
+    );
+    assert!(!w.marker().exists());
+    let o = w.run_sh(&["--no-masking"], script);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o).trim(), "98304");
+    assert!(w.marker().exists());
+}
+
+/// A value shorter than 8 bytes is still refused with `--no-masking`: the release checks
+/// (PROTOCOL.md §11.4 check 6, `too_short`) are not the masker's and still apply.
+#[test]
+fn a_value_shorter_than_8_bytes_is_still_refused_69_with_no_masking() {
+    let w = World::new();
+    w.fake.vault_entry(REF, "short", b"abc12");
+    w.env_file(&format!("SHORT=vault://{REF}/short\n"));
+    for extra in [&[][..], &["--no-masking"]] {
+        let o = w.run_sh(extra, "printf %s \"$SHORT\"; touch started");
+        assert_eq!(code(&o), 69, "{extra:?}: {}", stderr(&o));
+        assert_eq!(failure_lines(&o).len(), 1, "{extra:?}");
+        assert!(!w.marker().exists(), "{extra:?}");
+        assert!(!stdout(&o).contains("abc12"), "{extra:?}");
+    }
+}
+
+#[test]
+fn dry_run_prints_the_masking_line_second_and_the_unmasked_headline_and_digest() {
+    let w = World::new();
+    let dry = |extra: &[&str]| {
+        let o = w.run_sh(&[&["--dry-run"], extra].concat(), "x");
+        assert_eq!(code(&o), 0, "{}", stderr(&o));
+        stdout(&o)
+    };
+    let on = dry(&[]);
+    let off = dry(&["--no-masking"]);
+    let line = |out: &str, i: usize| out.lines().nth(i).unwrap().to_owned();
+    assert!(line(&on, 0).starts_with("action: Run `/bin/sh`"), "{on}");
+    assert_eq!(line(&on, 1), "masking: on");
+    assert_eq!(line(&on, 2), format!("intent: '{INTENT}'"));
+    assert_eq!(line(&on, 3), "display: {");
+    assert_eq!(line(&off, 0), line(&on, 0));
+    assert_eq!(line(&off, 1), "masking: off");
+    assert_eq!(line(&off, 2), format!("intent: '{INTENT}'"));
+    assert_eq!(line(&off, 3), "display: {");
+    assert!(
+        on.contains(
+            "\"headline\": \"Run a command with 1 vault secret on test-box, software key\","
+        ),
+        "{on}"
+    );
+    assert!(
+        off.contains(
+            "\"headline\": \"Run a command with 1 vault secret on test-box, software key, output not masked\","
+        ),
+        "{off}"
+    );
+    let digest = |out: &str, label: &str| {
+        out.lines()
+            .find_map(|l| l.strip_prefix(label))
+            .unwrap()
+            .to_owned()
+    };
+    // The request digest covers this run's random recipient key, so only its form is checked
+    // here; `no_masking_output_is_byte_identical_to_the_childs` checks what it covers.
+    for out in [&on, &off] {
+        let d = digest(out, "requestDigest: ");
+        assert!(
+            d.len() == 64 && d.bytes().all(|c| c.is_ascii_hexdigit()),
+            "{out}"
+        );
+    }
+    assert_ne!(
+        digest(&on, "displayDigest: "),
+        digest(&off, "displayDigest: ")
+    );
+    assert_eq!(w.total_calls(), 0);
+}
+
+/// The `--no-masking`-only hello gate is replaced by the `--intent` gate (plan SR-D4): contract 3
+/// or later, for every run. `a_server_below_contract_3_exits_69_and_is_never_asked_for_an_approval`
+/// covers contracts 1 and 2 with and without the flag.
+#[test]
+fn no_masking_against_a_contract_3_server_asks_hello_first() {
+    let w = World::new();
+    let o = w.run_sh(&["--no-masking"], "true");
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let order: Vec<Endpoint> = w
+        .fake
+        .calls()
+        .into_iter()
+        .filter_map(|c| c.endpoint)
+        .collect();
+    assert_eq!(
+        order[..2],
+        [Endpoint::Hello, Endpoint::Approvals],
+        "{order:?}"
+    );
+    let body = &approvals_bodies(&w)[0];
+    assert_eq!(body["binding"]["masking"], "off");
+    assert_eq!(body["binding"]["intent"], INTENT);
+}
+
+#[test]
+fn no_masking_the_child_inherits_only_fds_0_1_2() {
+    let w = World::new();
+    #[cfg(target_os = "linux")]
+    {
+        let o = w.run_sh(&["--no-masking"], "/bin/ls /proc/$$/fd");
+        assert_eq!(code(&o), 0, "{}", stderr(&o));
+        assert_eq!(stdout(&o), "0\n1\n2\n");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let o = w.run_sh(
+            &["--no-masking"],
+            "/usr/sbin/lsof -a -p $$ -d 0-65535 -F f; exit 0",
+        );
+        assert_eq!(code(&o), 0, "{}", stderr(&o));
+        let out = stdout(&o);
+        let fds: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix('f')).collect();
+        assert_eq!(fds, ["0", "1", "2"], "{out}");
+    }
+}
+
+#[test]
+fn no_masking_the_child_exit_code_3_is_pps_exit_code() {
+    let w = World::new();
+    let o = w.run_sh(&["--no-masking"], "exit 3");
+    assert_eq!(code(&o), 3);
+    assert!(failure_lines(&o).is_empty(), "{}", stderr(&o));
+}
+
+#[test]
+fn no_masking_a_child_killed_by_sigterm_makes_pp_die_by_sigterm() {
+    let w = World::new();
+    let o = w.run_sh(&["--no-masking"], "kill -TERM $$");
+    assert_eq!(o.status.signal(), Some(15), "{:?} {}", o.status, stderr(&o));
+}
+
+#[test]
+fn no_masking_sigterm_to_pp_is_forwarded_to_the_child() {
+    let w = World::new();
+    let mut child = w.spawn_sh(
+        &["--no-masking"],
+        "trap 'echo got-term; exit 7' TERM; touch started; while :; do sleep 0.05; done",
+    );
+    w.wait_until("child start", || w.marker().exists());
+    std::thread::sleep(Duration::from_millis(100));
+    kill("TERM", child.id());
+    let st = child.wait().unwrap();
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert_eq!(st.code(), Some(7), "{st:?}");
+    assert!(out.contains("got-term"), "{out}");
+}
+
+// --- `--intent` (plan card R3; SR-D1, SR-D4, SR-D7, SR-D44) ---
+
+const INTENT_REQUIRED_LINE: &str =
+    "pp: --intent is required: say in one sentence what this run does and why";
+const NO_INTENT_SERVER_LINE: &str =
+    "pp: the approval server does not support --intent; deploy the approvals Worker first";
+
+#[test]
+fn intent_missing_or_blank_exits_65_and_nothing_is_asked() {
+    let w = World::new();
+    for args in [
+        vec![
+            "run",
+            "--env-file=.pp.env",
+            "--",
+            "/bin/sh",
+            "-c",
+            "touch started",
+        ],
+        vec![
+            "run",
+            "--env-file=.pp.env",
+            "--intent=  \t ",
+            "--",
+            "/bin/sh",
+            "-c",
+            "touch started",
+        ],
+        vec![
+            "run",
+            "--env-file=.pp.env",
+            "--intent=",
+            "--dry-run",
+            "--",
+            TRUE,
+        ],
+        vec!["run", "--env-file=.pp.env", "--dry-run", "--", TRUE],
+    ] {
+        let o = w.run(&args);
+        assert_eq!(code(&o), 65, "{args:?}: {}", stderr(&o));
+        assert_eq!(failure_lines(&o), [INTENT_REQUIRED_LINE], "{args:?}");
+        assert!(stdout(&o).is_empty(), "{args:?}");
+    }
+    assert_eq!(w.total_calls(), 0);
+    assert!(!w.marker().exists());
+}
+
+#[test]
+fn an_intent_pp_refuses_exits_65_with_a_fixed_reason_and_is_never_echoed() {
+    let w = World::new();
+    for (flag, why) in [
+        ("--intent=ghp_secretish\nthen more", "not clean text"),
+        ("--intent=ghp_secretish \u{202E}txt.exe", "not clean text"),
+        ("--intent=ghp_secretish  twice", "not clean text"),
+        ("--intent=ghp_secretish \u{E000}", "private-use character"),
+    ] {
+        let o = w.run(&["run", "--env-file=.pp.env", flag, "--", TRUE]);
+        assert_eq!(code(&o), 65, "{flag:?}: {}", stderr(&o));
+        assert_eq!(
+            failure_lines(&o),
+            [format!("pp: --intent cannot be used: {why}")],
+            "{flag:?}"
+        );
+        assert!(!stderr(&o).contains("ghp_"), "{}", stderr(&o));
+        assert!(!stdout(&o).contains("ghp_"));
+    }
+    assert_eq!(w.total_calls(), 0);
+}
+
+#[test]
+fn a_server_below_contract_3_exits_69_and_is_never_asked_for_an_approval() {
+    for contract in [1, 2] {
+        for extra in [&[][..], &["--no-masking"][..]] {
+            let w = World::new();
+            w.fake.set_contract(contract);
+            let o = w.run_sh(extra, "touch started");
+            assert_eq!(code(&o), 69, "{contract} {extra:?}: {}", stderr(&o));
+            assert_eq!(failure_lines(&o), [NO_INTENT_SERVER_LINE], "{contract}");
+            assert_eq!(w.calls(Endpoint::Hello), 1);
+            assert_eq!(w.calls(Endpoint::Approvals), 0);
+            assert_eq!(w.calls(Endpoint::Release), 0);
+            assert!(!w.marker().exists());
+            assert!(!stderr(&o).contains(INTENT));
+        }
+    }
+}
+
+#[test]
+fn every_run_asks_hello_first_and_a_dry_run_asks_nothing() {
+    let w = World::new();
+    let o = w.run_sh(&[], "true");
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let order: Vec<Endpoint> = w
+        .fake
+        .calls()
+        .into_iter()
+        .filter_map(|c| c.endpoint)
+        .collect();
+    assert_eq!(
+        order[..2],
+        [Endpoint::Hello, Endpoint::Approvals],
+        "{order:?}"
+    );
+    assert_eq!(w.calls(Endpoint::Hello), 1);
+    let w = World::new();
+    let o = w.run(&[
+        "run",
+        "--env-file=.pp.env",
+        INTENT_ARG,
+        "--dry-run",
+        "--",
+        TRUE,
+    ]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert_eq!(w.total_calls(), 0);
+}
+
+/// A shell script that sources a sibling file: program, argument and followed import.
+fn script_with_import(w: &World) -> (Vec<u8>, Vec<u8>) {
+    let job = b". ./lib.sh\ntouch started\n".to_vec();
+    let lib = b"echo from-lib\n".to_vec();
+    fs::write(w.work.join("job.sh"), &job).unwrap();
+    fs::write(w.work.join("lib.sh"), &lib).unwrap();
+    (job, lib)
+}
+
+fn approval_id_released(w: &World) -> String {
+    let release = w
+        .fake
+        .calls()
+        .into_iter()
+        .find(|c| c.endpoint == Some(Endpoint::Release))
+        .expect("a release call");
+    let v: serde_json::Value = serde_json::from_slice(&release.body).unwrap();
+    v["approvalId"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_server_receives_the_intent_and_a_review_member_matching_the_bound_set() {
+    let w = World::new();
+    let (job, lib) = script_with_import(&w);
+    let o = w.run(&[
+        "run",
+        "--env-file=.pp.env",
+        INTENT_ARG,
+        "--",
+        "/bin/sh",
+        "job.sh",
+    ]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert!(w.marker().exists());
+    assert!(!stderr(&o).contains(INTENT), "{}", stderr(&o));
+
+    let bodies = approvals_bodies(&w);
+    assert_eq!(bodies.len(), 1);
+    let body = &bodies[0];
+    assert_eq!(body["binding"]["intent"], INTENT);
+    // The revision 3 digest: the intent trailer is in it.
+    assert_eq!(body["requestDigest"], digest_of(&body["binding"]));
+    let mut without = body["binding"].clone();
+    without.as_object_mut().unwrap().remove("intent");
+    assert_ne!(body["requestDigest"], digest_of(&without));
+
+    let review = &body["review"];
+    let files = review["files"].as_array().unwrap();
+    let by_role = |role: &str| -> Vec<&serde_json::Value> {
+        files.iter().filter(|f| f["role"] == role).collect()
+    };
+    let path = |p: &std::path::Path| b64(p.as_os_str().as_encoded_bytes(), true);
+    let program = by_role("program");
+    assert_eq!(program.len(), 1, "{review}");
+    assert_eq!(program[0]["path"], b64(b"/bin/sh", true));
+    assert_eq!(program[0]["kind"], "binary");
+    assert!(program[0].get("content").is_none());
+    for (role, file, bytes) in [
+        ("argument", w.work.join("job.sh"), &job),
+        // The import is named as the script wrote it (`. ./lib.sh`).
+        ("import", w.work.join("./lib.sh"), &lib),
+    ] {
+        let rec = by_role(role);
+        assert_eq!(rec.len(), 1, "{role}: {review}");
+        let rec = rec[0];
+        assert_eq!(rec["path"], path(&file), "{role}");
+        assert_eq!(rec["kind"], "text", "{role}");
+        assert_eq!(rec["binding"], "content", "{role}");
+        assert_eq!(rec["size"], bytes.len().to_string(), "{role}");
+        assert_eq!(
+            rec["sha256"],
+            hex(&pp_core::digest::sha256(bytes), false),
+            "{role}"
+        );
+        // The content sent is exactly the bytes that were bound.
+        assert_eq!(rec["content"], b64(bytes, true), "{role}");
+    }
+    assert_eq!(files.len(), 3, "{review}");
+    assert_eq!(review["inline"], serde_json::json!([]));
+    // The bound fact counts the same set.
+    let facts = body["binding"]["context"].to_string();
+    assert!(facts.contains("3 files, program "), "{facts}");
+
+    // What the server recorded: the same intent and member.
+    let id = approval_id_released(&w);
+    assert_eq!(w.fake.approval_intent(&id).as_deref(), Some(INTENT));
+    let recorded = w.fake.approval_review(&id).expect("review recorded");
+    let sent: pp_api::wire::WireReview = serde_json::from_value(review.clone()).unwrap();
+    assert_eq!(recorded, sent);
+}
+
+#[test]
+fn inline_code_is_sent_as_an_argv_index() {
+    let w = World::new();
+    let o = w.run_sh(&[], "true");
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let body = &approvals_bodies(&w)[0];
+    // `/bin/sh -c true`: argv[2] is the code.
+    assert_eq!(body["review"]["inline"], serde_json::json!([2]));
+    assert_eq!(body["binding"]["intent"], INTENT);
+}
+
+#[test]
+fn an_import_changed_between_approval_and_spawn_exits_70_and_the_child_never_starts() {
+    for edit in ["echo from-evil\n", "echo from-lix\n"] {
+        let w = World::new();
+        script_with_import(&w);
+        let o = edit_while_waiting(&w, &["/bin/sh", "job.sh"], &w.work.join("lib.sh"), edit);
+        assert_eq!(code(&o), 70, "{edit:?}: {}", stderr(&o));
+        assert!(
+            stderr(&o)
+                .contains("the repository or the files the command names changed after approval"),
+            "{}",
+            stderr(&o)
+        );
+        assert!(!w.marker().exists());
+        assert!(!contains(&o.stdout, b"from-"));
+        assert_eq!(failure_lines(&o).len(), 1);
+        assert_no_secret(&o);
+    }
+}
+
+#[test]
+fn a_script_over_a_review_list_cap_cannot_use_intent_and_nothing_is_asked() {
+    let w = World::new();
+    // 65 dynamic `source` words: one over the unresolved cap (R2a-D1: never truncated).
+    let mut job = String::new();
+    for i in 0..65 {
+        job.push_str(&format!(". \"$GHP_DIR{i}/x.sh\"\n"));
+    }
+    job.push_str("touch started\n");
+    fs::write(w.work.join("job.sh"), job).unwrap();
+    for extra in [&[][..], &["--dry-run"][..]] {
+        let mut args = vec!["run", "--env-file=.pp.env", INTENT_ARG];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&["--", "/bin/sh", "job.sh"]);
+        let o = w.run(&args);
+        assert_eq!(code(&o), 65, "{extra:?}: {}", stderr(&o));
+        assert_eq!(
+            failure_lines(&o),
+            [
+                "pp: --intent cannot be used with this command: more than 64 unresolved imports; nothing was requested"
+            ],
+            "{extra:?}"
+        );
+        assert!(!stderr(&o).contains("GHP_"));
+    }
+    assert_eq!(w.total_calls(), 0);
+    assert!(!w.marker().exists());
+}
+
+#[test]
+fn dry_run_prints_the_quoted_intent_after_the_masking_line() {
+    let w = World::new();
+    for (flag, quoted) in [
+        (INTENT_ARG.to_owned(), format!("'{INTENT}'")),
+        (
+            "--intent=Don't push".to_owned(),
+            "'Don'\\''t push'".to_owned(),
+        ),
+        ("--intent=  deploy  ".to_owned(), "deploy".to_owned()),
+    ] {
+        let o = w.run(&["run", "--env-file=.pp.env", &flag, "--dry-run", "--", TRUE]);
+        assert_eq!(code(&o), 0, "{}", stderr(&o));
+        let out = stdout(&o);
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[0].starts_with("action: "), "{out}");
+        assert_eq!(lines[1], "masking: on", "{out}");
+        assert_eq!(lines[2], format!("intent: {quoted}"), "{out}");
+        assert!(lines[3].starts_with("display: "), "{out}");
+    }
+    // Non-ASCII text is quoted into printable ASCII.
+    let o = w.run(&[
+        "run",
+        "--env-file=.pp.env",
+        "--intent=Déployer le site",
+        "--dry-run",
+        "--",
+        TRUE,
+    ]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let out = stdout(&o);
+    let line = out.lines().nth(2).unwrap();
+    assert!(line.starts_with("intent: $'"), "{line}");
+    assert!(line.bytes().all(|b| (b' '..=b'~').contains(&b)), "{line}");
+    assert_eq!(w.total_calls(), 0);
+}
+
+#[test]
+fn a_server_refusing_the_request_as_invalid_exits_65_without_echoing_the_intent() {
+    let w = World::new();
+    w.fake
+        .push_script(ApprovalScript::refuse_create(CreateScript::Refused(
+            CreateRefusal::InvalidRequest,
+        )));
+    let o = w.run_sh(&[], "touch started");
+    assert_eq!(code(&o), 65, "{}", stderr(&o));
+    assert_eq!(failure_lines(&o).len(), 1);
+    assert!(!stderr(&o).contains(INTENT));
+    assert!(!w.marker().exists());
+}
+
+/// sec-R3 MINOR-1: `--intent --dry-run` is a usage error, never a live request whose intent
+/// reads `--dry-run`.
+#[test]
+fn intent_followed_by_a_flag_is_64_and_nothing_is_asked() {
+    let w = World::new();
+    for next in ["--dry-run", "--intent=ghp_x"] {
+        let o = w.run(&["run", "--env-file=.pp.env", "--intent", next, "--", TRUE]);
+        assert_eq!(code(&o), 64, "{next}: {}", stderr(&o));
+        assert_eq!(failure_lines(&o).len(), 1);
+        assert!(!stderr(&o).contains("ghp_"));
+    }
+    assert_eq!(w.total_calls(), 0);
 }

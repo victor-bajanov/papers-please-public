@@ -8,8 +8,10 @@ import {
   check,
   grantsRpc,
   listOwn,
+  liveHostsOf,
   nextDeadline,
   redeem,
+  releaseHostsOf,
   releaseSession,
   reportOutcome,
   revoke,
@@ -826,5 +828,198 @@ describe("listOwn: an unredeemed once release grant (Mythos final I2)", () => {
       clock.set(t0 + 600_000);
       expect(listOwn(s.storage, s.now())).toEqual([]);
     });
+  });
+});
+
+describe("grants: release hosts and live hosts (RS-04, RS13, RS14)", () => {
+  const REL = "e".repeat(64);
+  const LEASE_MS = LEASE_SECONDS * 1000;
+  const hostsOf = (s: UserState, grantId: string) =>
+    s.storage.sql.exec<{ releaseHosts: string | null }>(`SELECT releaseHosts FROM "grant" WHERE grantId = ?`, grantId).one().releaseHosts;
+  const binding = { deployment: BASE.deployment, principal: BASE.principal, sessionRef: BASE.sessionRef };
+  /** A once release grant on `hosts` (each grant its own digest, so redeems never cross). */
+  let n = 0;
+  const releaseGrant = (s: UserState, hosts: string[] | undefined, over: Partial<WriteGrantInput> = {}) =>
+    grant(s, "once", { requestDigest: (++n).toString(16).padStart(64, "0"), release: { releaseRef: REL, windowMs: 600_000, ...(hosts === undefined ? {} : { hosts }) }, ...over });
+  /** The release window end of a once `releaseGrant`: the `notAfter` the verify answers to the vault (cross-note B). */
+  const windowEnd = (s: UserState, grantId: string) =>
+    s.storage.sql.exec<{ r: number }>(`SELECT releaseNotAfter AS r FROM "grant" WHERE grantId = ?`, grantId).one().r;
+  /** Marks a grant released at `at`, as `verifyForRelease` does. */
+  const markReleased = (s: UserState, grantId: string, at: number) => s.storage.sql.exec(`UPDATE "grant" SET releasedAt = ? WHERE grantId = ?`, at, grantId);
+  const refusedWith = (fn: () => unknown): unknown => {
+    try {
+      fn();
+    } catch (e) {
+      return e;
+    }
+    return undefined;
+  };
+
+  it("writeGrant stores the sorted release hosts", async () => {
+    await inUserDo((s) => {
+      const one = releaseGrant(s, ["mail.example.com"]);
+      expect(hostsOf(s, one.grantId)).toBe('["mail.example.com"]');
+      const set = releaseGrant(s, ["a.example.com", "b.example.com", "example.com"]);
+      expect(JSON.parse(hostsOf(s, set.grantId)!)).toEqual(["a.example.com", "b.example.com", "example.com"]);
+      // absent hosts store NULL: a plain grant, and a release grant written without them (a device approval)
+      expect(hostsOf(s, grant(s, "once", { requestDigest: D3 }).grantId)).toBeNull();
+      expect(hostsOf(s, releaseGrant(s, undefined).grantId)).toBeNull();
+      const sixteen = Array.from({ length: 16 }, (_, i) => `h${i.toString().padStart(2, "0")}.example.com`);
+      expect(JSON.parse(hostsOf(s, releaseGrant(s, sixteen).grantId)!)).toEqual(sixteen);
+    });
+  });
+
+  it("writeGrant refuses unsorted, duplicate, empty or seventeen hosts", async () => {
+    await inUserDo((s) => {
+      const seventeen = Array.from({ length: 17 }, (_, i) => `h${i.toString().padStart(2, "0")}.example.com`);
+      const bads: unknown[] = [
+        [],
+        ["b.example.com", "a.example.com"],
+        ["a.example.com", "a.example.com"],
+        [""],
+        ["A.example.com"],
+        ["example.com."],
+        ["example.com:443"],
+        ["a.example.com", 7],
+        seventeen,
+        "a.example.com",
+        null,
+        { 0: "a.example.com", length: 1 },
+      ];
+      for (const hosts of bads) {
+        const thrown = refusedWith(() => releaseGrant(s, hosts as never));
+        expect(isRefusal(thrown, "invalid_request"), JSON.stringify(hosts)).toBe(true);
+      }
+      expect(s.storage.sql.exec(`SELECT COUNT(*) AS n FROM "grant" WHERE releaseHosts IS NOT NULL`).one()).toEqual({ n: 0 });
+    });
+  });
+
+  it("liveHostsOf counts a released, unrevoked grant until its release window end, past its own expiry", async () => {
+    await inUserDo((s) => {
+      const t0 = s.now();
+      const g = releaseGrant(s, ["a.example.com", "b.example.com"]);
+      markReleased(s, g.grantId, t0);
+      const end = windowEnd(s, g.grantId);
+      // a once grant's window (600 s) outlasts its own redeem/check life (300 s): the vault is told the window end
+      expect(end).toBe(t0 + 600_000);
+      expect(end).toBeGreaterThan(g.expiresAt);
+      const live = liveHostsOf(s.storage.sql, binding, "none", t0 + 1);
+      expect([...live.hosts].sort()).toEqual(["a.example.com", "b.example.com"]);
+      expect(live.legacy).toBe(0);
+      expect(live.earliestEndMs).toBe(end);
+      // the grant being released is left out
+      expect(liveHostsOf(s.storage.sql, binding, g.grantId, t0 + 1)).toEqual({ hosts: new Set(), legacy: 0 });
+      // at and after its own expiry it still counts, until the window end; at the window end it does not
+      expect(liveHostsOf(s.storage.sql, binding, "none", g.expiresAt).hosts.size).toBe(2);
+      expect(liveHostsOf(s.storage.sql, binding, "none", end - 1).hosts.size).toBe(2);
+      expect(liveHostsOf(s.storage.sql, binding, "none", end).hosts.size).toBe(0);
+    });
+  });
+
+  it("liveHostsOf falls back to the grant's expiry for a released row without a release window end", async () => {
+    await inUserDo((s) => {
+      const t0 = s.now();
+      const g = releaseGrant(s, ["a.example.com"]);
+      markReleased(s, g.grantId, t0);
+      s.storage.sql.exec(`UPDATE "grant" SET releaseNotAfter = NULL WHERE grantId = ?`, g.grantId);
+      // a NULL window end never drops the row (SQLite's MAX would be NULL): it counts until its expiry
+      expect(liveHostsOf(s.storage.sql, binding, "none", g.expiresAt - 1)).toEqual({ hosts: new Set(["a.example.com"]), legacy: 0, earliestEndMs: g.expiresAt });
+      expect(liveHostsOf(s.storage.sql, binding, "none", g.expiresAt).hosts.size).toBe(0);
+    });
+  });
+
+  it("liveHostsOf ignores an approved but unreleased grant", async () => {
+    await inUserDo((s) => {
+      const g = releaseGrant(s, ["a.example.com"]);
+      redeem(s.storage, ask({ requestDigest: n.toString(16).padStart(64, "0") }), s.now());
+      expect(s.storage.sql.exec<{ c: number | null }>(`SELECT consumedAt AS c FROM "grant" WHERE grantId = ?`, g.grantId).one().c).not.toBeNull();
+      expect(liveHostsOf(s.storage.sql, binding, "none", s.now())).toEqual({ hosts: new Set(), legacy: 0 });
+    });
+  });
+
+  it("liveHostsOf ignores a revoked grant", async () => {
+    await inUserDo((s) => {
+      const g = releaseGrant(s, ["a.example.com"]);
+      markReleased(s, g.grantId, s.now());
+      expect(revoke(s.storage, g.grantId, "user", s.now())).toBe(true);
+      expect(liveHostsOf(s.storage.sql, binding, "none", s.now())).toEqual({ hosts: new Set(), legacy: 0 });
+    });
+  });
+
+  it("liveHostsOf ignores a grant past its expiry, its release window end and the 15 s lease floor", async () => {
+    await inUserDo((s) => {
+      const t0 = s.now();
+      const g = releaseGrant(s, ["a.example.com"]);
+      markReleased(s, g.grantId, t0);
+      const end = Math.max(g.expiresAt, windowEnd(s, g.grantId), t0 + LEASE_MS);
+      expect(end).toBe(t0 + 600_000);
+      expect(liveHostsOf(s.storage.sql, binding, "none", end - 1).hosts.size).toBe(1);
+      expect(liveHostsOf(s.storage.sql, binding, "none", end)).toEqual({ hosts: new Set(), legacy: 0 });
+      expect(liveHostsOf(s.storage.sql, binding, "none", end + 3_600_000)).toEqual({ hosts: new Set(), legacy: 0 });
+    });
+  });
+
+  it("liveHostsOf counts a grant released just before its window end for 15 s", async () => {
+    await inUserDo((s) => {
+      const g = releaseGrant(s, ["a.example.com"]);
+      // released inside the window, after the once grant's own expiry, 1 s before the window end
+      const at = windowEnd(s, g.grantId) - 1_000;
+      expect(at).toBeGreaterThan(g.expiresAt);
+      markReleased(s, g.grantId, at);
+      const live = liveHostsOf(s.storage.sql, binding, "none", at + LEASE_MS - 1);
+      expect([...live.hosts]).toEqual(["a.example.com"]);
+      expect(live.earliestEndMs).toBe(at + LEASE_MS);
+      expect(liveHostsOf(s.storage.sql, binding, "none", at + LEASE_MS).hosts.size).toBe(0);
+    });
+  });
+
+  it("liveHostsOf counts a NULL releaseHosts row as one legacy host", async () => {
+    await inUserDo((s) => {
+      const t0 = s.now();
+      const legacy = releaseGrant(s, undefined);
+      markReleased(s, legacy.grantId, t0);
+      const other = releaseGrant(s, undefined);
+      markReleased(s, other.grantId, t0);
+      expect(liveHostsOf(s.storage.sql, binding, "none", t0)).toEqual({ hosts: new Set(), legacy: 2, earliestEndMs: windowEnd(s, legacy.grantId) });
+      // a stored value that is not a readable host list counts as legacy too (fail closed)
+      for (const bad of ["not json", "{}", "[]", "[1]", '["A.example.com"]', '"a.example.com"', "null"]) {
+        s.storage.sql.exec(`UPDATE "grant" SET releaseHosts = ? WHERE grantId = ?`, bad, other.grantId);
+        expect(liveHostsOf(s.storage.sql, binding, "none", t0), bad).toEqual({ hosts: new Set(), legacy: 2, earliestEndMs: windowEnd(s, legacy.grantId) });
+      }
+    });
+  });
+
+  it("liveHostsOf ignores grants on another sessionRef or deployment", async () => {
+    await inUserDo((s) => {
+      const t0 = s.now();
+      for (const over of [{ sessionRef: "fedcba9876543210" }, { deployment: "pp-device" }, { principal: "other@example.com" }]) {
+        const g = releaseGrant(s, ["a.example.com"], over);
+        markReleased(s, g.grantId, t0);
+      }
+      expect(liveHostsOf(s.storage.sql, binding, "none", t0)).toEqual({ hosts: new Set(), legacy: 0 });
+      expect(liveHostsOf(s.storage.sql, { ...binding, deployment: "pp-device" }, "none", t0).hosts.size).toBe(1);
+    });
+  });
+
+  it("earliestEndMs is the smallest live lease end", async () => {
+    await inUserDo((s, { clock }) => {
+      const t0 = s.now();
+      const early = releaseGrant(s, ["a.example.com"]);
+      markReleased(s, early.grantId, t0);
+      clock.set(t0 + 10_000);
+      const late = releaseGrant(s, ["a.example.com", "b.example.com"]);
+      markReleased(s, late.grantId, t0 + 10_000);
+      const live = liveHostsOf(s.storage.sql, binding, "none", t0 + 10_000);
+      expect([...live.hosts].sort()).toEqual(["a.example.com", "b.example.com"]);
+      expect(live.earliestEndMs).toBe(windowEnd(s, early.grantId));
+      expect(liveHostsOf(s.storage.sql, binding, early.grantId, t0 + 10_000).earliestEndMs).toBe(windowEnd(s, late.grantId));
+    });
+  });
+
+  it("releaseHostsOf reads a stored host list, and null for NULL or anything unreadable", () => {
+    expect(releaseHostsOf('["a.example.com","b.example.com"]')).toEqual(["a.example.com", "b.example.com"]);
+    for (const bad of [null, "not json", "[]", '["b.example.com","a.example.com"]', '["a.example.com","a.example.com"]', "[1]", "{}", 7, JSON.stringify(Array.from({ length: 17 }, (_, i) => `h${i.toString().padStart(2, "0")}.example.com`))]) {
+      expect(releaseHostsOf(bad as never), String(bad)).toBeNull();
+    }
   });
 });

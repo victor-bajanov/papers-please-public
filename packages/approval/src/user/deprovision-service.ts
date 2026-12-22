@@ -18,7 +18,8 @@
  *      then every pending approval is failed (audited through the outbox,
  *      Q17), every grant revoked, every credential and push subscription
  *      deleted, every stored device binding dropped and every stored entry
- *      label (approval redesign card C) deleted. Before all of that, every
+ *      label (approval redesign card C) and sign key title (plan
+ *      2026-12-18 ssh key title) deleted. Before all of that, every
  *      standing approval is revoked (`deprovisioned`, one `standing.revoked`
  *      line each) and every staged creation deleted (plan 2026-12-08 §4.5),
  *      and again in the last transaction, with the credentials, for a row
@@ -39,7 +40,7 @@ import { ensureUserSchema } from "../storage/migrate";
 import { effects, failAll, publish } from "./approvals";
 import { revokeEveryDevice, type DeviceServiceDeps } from "./device-service";
 import { deleteAll as deleteAllCredentials } from "./credentials";
-import { deleteAllEntryLabels } from "./entry-labels";
+import { deleteAllEntryLabels, deleteAllSignKeyLabels } from "./entry-labels";
 import { revokeAll } from "./grants";
 import { bindWho } from "./meta";
 import type { UserState } from "./state";
@@ -89,9 +90,10 @@ export async function deprovision(state: UserState, deps: DeviceServiceDeps = {}
         subscriptions: deleteAllSubscriptions(state),
       };
       deleteAllDeviceBindings(state.storage.sql);
-      // the vault's display-only entry labels (approval redesign card C)
+      // the vault's display-only entry labels (approval redesign card C) and sign key titles (ssh key title)
       ensureUserSchema(state.storage.sql);
       deleteAllEntryLabels(state.storage.sql);
+      deleteAllSignKeyLabels(state.storage.sql);
       // again, with the credentials (rev-d1 finding 3): a row a ceremony committed during the awaits above ends here
       if (withStanding) endStandingInTx(state, fx);
       return counts;

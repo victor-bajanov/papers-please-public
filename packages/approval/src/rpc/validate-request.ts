@@ -16,17 +16,34 @@
  * as threat 1 of §7.2 describes; it is still refused above 500 units or
  * with a lone surrogate.
  */
-import { isReleaseRef, isReleaseVersion, LIMITS, type ApprovalRequest, type Caller, type GrantRequest } from "@papers-please/contract";
+import {
+  checkSiteReleaseSet,
+  isReleaseRef,
+  isReleaseVersion,
+  LIMITS,
+  RELEASE_SET_LIMITS,
+  SITE_TARGET_KIND,
+  VAULT_LIMITS,
+  type ApprovalRequest,
+  type Caller,
+  type Display,
+  type GrantRequest,
+  type SiteReleaseEntry,
+} from "@papers-please/contract";
 import { isBoundedCleanText, validateDisplay } from "../display/validate";
-import { targetKey, validateTarget } from "../display/target";
+import { targetKey, validateTarget, type Target } from "../display/target";
+import { registrableDomain } from "../psl";
 import { MAX_WAIT_MS } from "../user/waiters";
 import { cleanDialogText } from "../util/clean-text";
 import { refusal } from "../util/errors";
 import { isId } from "../util/ids";
 import { isRecord } from "../util/record";
 
-/** The request fields `createApproval` uses (P1-09's validated copy; `release` is validated against `VAULT_LIMITS` before here, P3-03). */
-export type ValidatedRequest = Omit<ApprovalRequest, "channel"> & { channel: "push" };
+/**
+ * The request fields `createApproval` uses (P1-09's validated copy; `release` is validated against `VAULT_LIMITS` before
+ * here, P3-03). `releases` is a site release set (#70 RS8): fresh entry copies, present only with target kind `site`.
+ */
+export type ValidatedRequest = Omit<ApprovalRequest, "channel"> & { channel: "push"; releases?: SiteReleaseEntry[] };
 
 /** At most this many `grantIds` in one `releaseGrants`. */
 export const MAX_RELEASE_IDS = 100;
@@ -125,18 +142,90 @@ export function validateRelease(raw: unknown): { ref: string; version?: string }
   return { ref, version };
 }
 
+/** The keys a site release set entry may carry (RS9); one definition for every reader of a set entry. */
+export const RELEASE_ENTRY_KEYS: ReadonlySet<string> = new Set(["host", "ref", "version"]);
+
+/** RS10: a Display item names `host` when it is `host` itself or starts with `host` and a space. */
+export function itemNamesHost(item: unknown, host: string): boolean {
+  return typeof item === "string" && (item === host || item.startsWith(`${host} `));
+}
+
+/**
+ * `releases` of a site release set (#70; RS5, RS6, RS8–RS10), for a request
+ * whose `target` and `display` are already validated. Refused with
+ * `invalid_request`:
+ *
+ * - not an array of `RELEASE_SET_LIMITS` entries (the length is read before
+ *   any entry; a hole is refused);
+ * - a host, ref or version over its `VAULT_LIMITS` length, checked before
+ *   any parsing;
+ * - a target kind other than `site`;
+ * - an entry that is not a record of exactly `{ host, ref, version? }` own
+ *   data properties (an own `version: undefined` is refused, as in the
+ *   contract);
+ * - anything `checkSiteReleaseSet` refuses: a site or host that is not
+ *   `normaliseHost`-stable, a host outside the site, hosts not in strict
+ *   byte order, a ref or version outside `VAULT_LIMITS`;
+ * - a host whose registrable domain (public-suffix list) is not the site, so
+ *   a public suffix (`github.io`) and hosts under different private suffixes
+ *   (`a.github.io` + `b.github.io`) are never in one set;
+ * - a Display without exactly one item per entry, in entry order, each the
+ *   entry's host or the host and a space, so the approver sees every host
+ *   in full (RS10).
+ *
+ * Returns fresh entry copies in the request's order.
+ */
+export function validateReleases(raw: unknown, target: Target, display: Display): SiteReleaseEntry[] {
+  if (target.kind !== SITE_TARGET_KIND) bad();
+  if (!Array.isArray(raw)) bad();
+  const length = field(raw, "length");
+  if (typeof length !== "number" || length < RELEASE_SET_LIMITS.minEntries || length > RELEASE_SET_LIMITS.maxEntries) bad();
+  const entries: SiteReleaseEntry[] = [];
+  for (let i = 0; i < length; i++) {
+    const e = record(field(raw, String(i)));
+    for (const k of Reflect.ownKeys(e)) if (typeof k !== "string" || !RELEASE_ENTRY_KEYS.has(k)) bad();
+    const host = field(e, "host");
+    const ref = field(e, "ref");
+    // the length caps come before any parsing, so an oversized string costs nothing (a normalised host is ASCII)
+    if (typeof host !== "string" || host.length > VAULT_LIMITS.host) bad();
+    if (typeof ref !== "string" || ref.length > VAULT_LIMITS.ref) bad();
+    if (!Object.hasOwn(e, "version")) {
+      entries.push({ host, ref });
+      continue;
+    }
+    const version = field(e, "version");
+    if (typeof version !== "string" || version.length > VAULT_LIMITS.version) bad();
+    entries.push({ host, ref, version });
+  }
+  const site = target.value;
+  if (!checkSiteReleaseSet(site, entries).ok) bad();
+  // RS5: the approvals Worker is the public-suffix authority; the suffix rule above is only what every party can check
+  for (const e of entries) if (registrableDomain(e.host) !== site) bad();
+  const items = display.items;
+  if (items === undefined || items.length !== entries.length) bad();
+  entries.forEach((e, i) => {
+    if (!itemNamesHost(items[i], e.host)) bad();
+  });
+  return entries;
+}
+
 /**
  * `requestApproval`'s argument. Refuses `channel !== "push"` (C6), a
  * malformed `release` (`validateRelease`; announced by `hello().features`
  * since P3-03, replacing Q11's refusal), an idempotency key other
  * than `requestDigest ‖ displayDigest ‖ sessionRef` (Q10), tier outside
  * {1,2,3}, minTier outside {1,2} or above tier, and any display or bound
- * failure (Q9).
+ * failure (Q9). A site release set (`releases`, #70) is checked by
+ * `validateReleases`; `release` and `releases` together are refused before
+ * either is read, and a `site` target needs `releases` (RS8). Callers arrive
+ * over RPC untyped, so the contract's exclusive union is enforced here.
  */
 export async function validateRequest(raw: unknown): Promise<ValidatedRequest> {
   const o = record(raw);
   if (field(o, "channel") !== "push") bad();
   const rawRelease = field(o, "release");
+  const rawReleases = field(o, "releases");
+  if (rawRelease !== undefined && rawReleases !== undefined) bad();
   const release = rawRelease === undefined ? undefined : validateRelease(rawRelease);
   const caller = validateCaller(field(o, "caller"));
   const capability = text(field(o, "capability"), LIMITS.capability);
@@ -155,6 +244,8 @@ export async function validateRequest(raw: unknown): Promise<ValidatedRequest> {
   if (idempotencyKey !== requestDigest + displayDigest + caller.sessionRef) bad();
   const reason = reasonOf(field(o, "reason"));
   const { display, action } = await validateDisplay(field(o, "display"), field(o, "action"), displayDigest);
+  const releases = rawReleases === undefined ? undefined : validateReleases(rawReleases, target, display);
+  if (releases === undefined && target.kind === SITE_TARGET_KIND) bad();
   return {
     caller,
     capability,
@@ -171,6 +262,7 @@ export async function validateRequest(raw: unknown): Promise<ValidatedRequest> {
     action,
     idempotencyKey,
     ...(release !== undefined ? { release } : {}),
+    ...(releases !== undefined ? { releases } : {}),
   };
 }
 

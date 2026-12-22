@@ -194,6 +194,7 @@ mod tests {
             }],
             pass_env: vec![],
             context: vec![],
+            no_masking: false,
         })
         .unwrap();
         let api: Api = Arc::new(fake.client(key, Arc::new(SystemClock), Arc::new(OsRng)));

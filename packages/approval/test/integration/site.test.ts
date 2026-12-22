@@ -5,7 +5,7 @@
  * addressed (G1), every POST guarded (G12), assets, and config faults.
  */
 import { createExecutionContext, env } from "cloudflare:test";
-import { RELEASE_FEATURE } from "@papers-please/contract";
+import { RELEASE_FEATURE, RELEASE_SET_FEATURE } from "@papers-please/contract";
 import { describe, expect, it, vi } from "vitest";
 import type { Env } from "../../src/env";
 import { ProviderApi } from "../../src/rpc/provider-api";
@@ -185,6 +185,30 @@ describe("site pipeline", () => {
     }
   });
 
+  it("a refused sign-in writes one identity.refused AUDIT line: tenant and a fixed reason code, nothing of the token", async () => {
+    const lines = captureAudit();
+    try {
+      const refused = () => lines().filter((l) => l.event === "identity.refused");
+      expect((await handleSite(req("/", ACME_HOST), env as unknown as Env)).status).toBe(403);
+      expect(refused()).toEqual([{ deployment: expect.any(String), event: "identity.refused", tenant: "acme", code: "no_token", ts: expect.any(String) }]);
+
+      expect((await handleSite(req("/", ACME_HOST, { headers: { [ACCESS_HEADER]: "SECRETa.SECRETb.SECRETc" } }), env as unknown as Env)).status).toBe(403);
+      const beta = await token({ subject: "sub-SECRET", tenant: "beta" });
+      expect((await handleSite(req("/", ACME_HOST, { headers: { [ACCESS_HEADER]: beta } }), env as unknown as Env)).status).toBe(403);
+      expect(refused().map((l) => l.code)).toEqual(["no_token", "malformed", "bad_claims"]);
+      for (const l of refused()) expect(Object.keys(l).sort()).toEqual(["code", "deployment", "event", "tenant", "ts"]);
+      expect(JSON.stringify(lines())).not.toContain("SECRET");
+      expect(JSON.stringify(lines())).not.toContain(beta.split(".")[2]);
+
+      // a request that signs in writes no such line
+      const before = refused().length;
+      expect((await handleSite(req("/nope", ACME_HOST, { headers: { [ACCESS_HEADER]: await token({ subject: "sub-x" }) } }), env as unknown as Env)).status).toBe(404);
+      expect(refused()).toHaveLength(before);
+    } finally {
+      lines.restore();
+    }
+  });
+
   it("an unknown path is 404 and a wrong method is 405, both after sign-in", async () => {
     const tok = await token({ subject: "sub-x" });
     expect((await site("/nope", { token: tok })).status).toBe(404);
@@ -244,7 +268,7 @@ describe("site pipeline", () => {
     }
     expect(await t.verifyChain()).toEqual(before);
     expect((await t.listUsers()).map((u) => u.status)).toEqual(["active"]);
-  });
+  }, 30_000); // three requests to every POST route: past the 5 s default when the integration files run in parallel
 
   it("forUser addresses another user's object only for a userId the tenant directory holds (G1)", async () => {
     const asked: string[] = [];
@@ -312,6 +336,17 @@ describe("deployment config (G2)", () => {
     return api;
   };
 
+  /** A valid site release set request (#70): two hosts of one site, one Display item per host. */
+  const siteSetRequest = () =>
+    request({
+      target: { kind: "site", value: "example.com" },
+      display: { headline: "Sign in on example.com", facts: {}, items: ["example.com", "login.example.com"] },
+      releases: [
+        { host: "example.com", ref: "ppdevitem00000000000000001" },
+        { host: "login.example.com", ref: "ppdevitem00000000000000002" },
+      ],
+    } as Parameters<typeof request>[0]);
+
   const NOT_SERVED: Record<string, string> = {
     'prod-like VERIFIERS = "{}"': "{}",
     "VERIFIERS serving beta only": JSON.stringify({ "vault-beta": { tenants: ["beta"] } }),
@@ -338,9 +373,11 @@ describe("deployment config (G2)", () => {
     const beta = new ProviderApi(createExecutionContext() as never, s.env);
     (beta as unknown as { ctx: { props: unknown } }).ctx.props = { contract: 1, deployment: "beta-mail", provider: "gmail", tenant: "beta" };
     const acme = providerOver(s.env);
-    expect((await beta.hello()).features).toEqual([RELEASE_FEATURE]);
+    expect((await beta.hello()).features).toEqual([RELEASE_FEATURE, RELEASE_SET_FEATURE]);
     expect((await acme.hello()).features).toEqual([]);
     await expect(acme.requestApproval(await request({ release: { ref: "ppdevitem00000000000000001" } }))).rejects.toThrow("papers-please: invalid_request");
+    // RS11: a site release set from the unserved tenant is refused the same way, before any object
+    await expect(acme.requestApproval(await siteSetRequest())).rejects.toThrow("papers-please: invalid_request");
     expect(s.uses).toEqual([]);
     // the served tenant's release request passes the gate (an unlinked principal: a link code in beta's object)
     const r = await beta.requestApproval(await request({ principal: "release-gate-beta@example.com", release: { ref: "ppdevitem00000000000000001" } }));
@@ -350,11 +387,13 @@ describe("deployment config (G2)", () => {
 
   it("dev-like VERIFIERS serving the caller's tenant: hello announces release and a release request is accepted (decision 103)", async () => {
     const api = providerOver(env as unknown as Env);
-    expect((await api.hello()).features).toEqual([RELEASE_FEATURE]);
+    expect((await api.hello()).features).toEqual([RELEASE_FEATURE, RELEASE_SET_FEATURE]);
     // an unlinked principal: the request passes the release gate and gets a link code
     expect((await api.requestApproval(await request({ principal: "release-gate@example.com", release: { ref: "ppdevitem00000000000000001" } }))).status).toBe(
       "link_required",
     );
+    // RS11: the same holds for a site release set
+    expect((await api.requestApproval({ ...(await siteSetRequest()), caller: { principal: "release-gate@example.com", sessionRef: "0123456789abcdef" } })).status).toBe("link_required");
   });
 
   it("a malformed VERIFIERS writes one config.invalid AUDIT line per isolate and value, with no config text (decision 103)", async () => {

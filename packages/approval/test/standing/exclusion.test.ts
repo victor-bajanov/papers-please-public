@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 import { describe, expect, it } from "vitest";
-import { exclusionOf, rowExclusionOf, type ExclusionFacts } from "../../src/standing/exclusion";
+import { exclusionOf, PRE_EXCLUSIONS, rowExclusionOf, type ExclusionFacts } from "../../src/standing/exclusion";
 import { DEFAULT_STANDING_POLICY, type StandingPolicy } from "../../src/tenant/policy";
 
 const DAY = 86_400_000;
@@ -99,6 +99,36 @@ describe("exclusionOf (request level, S10)", () => {
     } as unknown as ExclusionFacts;
     expect(exclusionOf(policy(), f)).toBe("alwaysAsk");
     expect(reads).toBe(1);
+  });
+});
+
+describe("exclusionOf: sign requests (SB20)", () => {
+  function sign(o: Partial<ExclusionFacts> = {}): ExclusionFacts {
+    return { callerKind: "sign", alwaysAsk: false, assurance: "tpm", entryRefs: ["ssh-deploy"], ...o } as ExclusionFacts;
+  }
+
+  it("a sign request is excluded as a device request is: disabled, alwaysAsk, neverEntries, then standing.minAssurance", () => {
+    expect(exclusionOf(policy(), sign())).toBeNull();
+    expect(exclusionOf(DEFAULT_STANDING_POLICY, sign())).toBe("disabled");
+    expect(exclusionOf(policy(), sign({ alwaysAsk: true }))).toBe("alwaysAsk");
+    expect(exclusionOf(policy({ neverEntries: ["ssh-deploy"] }), sign())).toBe("neverEntries");
+    // the device's assurance is read and must meet standing.minAssurance (sign.minAssurance is the caller's, SB20)
+    expect(exclusionOf(policy({ minAssurance: "enclave-app-bound" }), sign({ assurance: "tpm" }))).toBe("minAssurance");
+    expect(exclusionOf(policy({ minAssurance: "tpm" }), sign({ assurance: "enclave-app-bound" }))).toBeNull();
+    for (const assurance of [undefined, null, "hsm"]) expect(exclusionOf(policy({ minAssurance: "software" }), sign({ assurance }))).toBe("minAssurance");
+    // the order holds
+    const all = sign({ alwaysAsk: true, entryRefs: ["prod-root"], assurance: "software" });
+    expect(exclusionOf(policy(), all)).toBe("alwaysAsk");
+    expect(exclusionOf(policy(), { ...all, alwaysAsk: false })).toBe("neverEntries");
+    expect(exclusionOf(policy(), { ...all, alwaysAsk: false, entryRefs: [] })).toBe("minAssurance");
+  });
+});
+
+describe("PRE_EXCLUSIONS (request level, computed by E)", () => {
+  it("PRE_EXCLUSIONS is approverStale, credentialChange", () => {
+    // SR5: a site release set is matched by its releases, no longer pre-excluded
+    expect(PRE_EXCLUSIONS).toEqual(["approverStale", "credentialChange"]);
+    expect(Object.isFrozen(PRE_EXCLUSIONS)).toBe(true);
   });
 });
 

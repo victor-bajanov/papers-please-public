@@ -21,9 +21,10 @@ describe("config/verifiers", () => {
     // memoised on the raw strings
     expect(verifierRegistry(env)).toBe(verifierRegistry({ VERIFIERS: env.VERIFIERS, TENANTS: env.TENANTS }));
     expect(verifierRegistry(env)?.get("vault-test")).toEqual({ tenants: ["acme"] });
-    // contract 2 = verify carries the approver pin (P3-14, Mythos SP L1); a contract-1 vault cannot send one
+    // contract 2 = verify carries the approver pin (P3-14, Mythos SP L1); a contract-1 vault cannot send one.
+    // 3 = the vault may also call verifyDeviceSign (ssh-agent plan SB21); the oldest accepted stays 2.
     expect(VERIFIER_MIN_CONTRACT).toBe(2);
-    expect(VAULT_CONTRACT).toBe(2);
+    expect(VAULT_CONTRACT).toBe(3);
   });
 
   it("a tenant missing from TENANTS, a bad name, a non-array tenants or non-JSON invalidates the whole registry", () => {
@@ -66,7 +67,7 @@ describe("config/verifiers", () => {
     expect(() => checkVerifierProps(env, { contract: 1, deployment: "vault-beta" })).toThrow("papers-please: contract_mismatch");
   });
 
-  it("props with an unknown deployment, extra-but-wrong tenant, accessor props or contract 0/1/3 are refused", () => {
+  it("props with an unknown deployment, extra-but-wrong tenant, accessor props or contract 0/1/VAULT_CONTRACT + 1 are refused", () => {
     const getter = { ...VAULT };
     Object.defineProperty(getter, "deployment", { get: () => "vault-test", enumerable: true });
     class P {
@@ -91,7 +92,7 @@ describe("config/verifiers", () => {
       "vault-test",
     ];
     for (const p of mismatch) expect(() => checkVerifierProps(env, p), JSON.stringify(p)).toThrow("papers-please: registry_mismatch");
-    for (const contract of [0, 3, 1.5, -1, Number.NaN, "2", undefined, null]) {
+    for (const contract of [0, VAULT_CONTRACT + 1, 1.5, -1, Number.NaN, "2", undefined, null]) {
       expect(() => checkVerifierProps(env, { ...VAULT, contract }), String(contract)).toThrow("papers-please: contract_mismatch");
     }
     expect(() => checkVerifierProps({ VERIFIERS: env.VERIFIERS, TENANTS: env.TENANTS }, VAULT)).not.toThrow();

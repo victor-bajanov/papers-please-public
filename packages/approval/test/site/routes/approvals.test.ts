@@ -30,6 +30,7 @@ import {
   PP_TARGET_KIND,
   requestDigestHex,
   sessionRefOf,
+  SITE_TARGET_KIND,
   validateBinding,
 } from "@papers-please/contract";
 import { renderApprovalPage } from "../../../src/site/pages/approval-page";
@@ -42,6 +43,7 @@ import { APPROVER, makeInput, seedSubscriptions, type InputOverrides } from "../
 import { devicePending, enrolSoftPasskey, GIT_CLEAN_CONTEXT, identity, ISSUER, policyDoc, policyWith, seedRow, World } from "./approvals-support";
 import { approvalChallenge } from "../../../src/passkeys/challenge";
 import { ensureUserSchema } from "../../../src/storage/migrate";
+import { completeReviewInTx, insertReviewInTx, purgeReviewContent, type ReviewOutcome } from "../../../src/user/review-store";
 import { closest, parsePage, select, textOf } from "../page-dom";
 import { deleteAllSubscriptions } from "../../../src/user/subscriptions";
 import { NO_SUBSCRIPTION_LINE, noSubscriptionPrompt } from "../../../src/site/pages/approval-blocks";
@@ -176,7 +178,8 @@ describe("approval site routes", () => {
     expect(html).toContain('<span class="literal" data-field="target">&quot;\u05D4 target 6&quot;</span>');
     expect(html).toContain('<p class="headline"><bdi data-field="headline">\u05D0\u05D1 headline 1, 2</bdi></p>');
     expect(html).toContain('<li><bdi data-field="item">\u05D2 item 3, 4</bdi></li>');
-    expect(html).toContain('<p><bdi data-field="reason">\u05D3 reason 7, 8</bdi></p>');
+    // the stated reason is a quoted claim in the review box (card UI): a literal, in logical order
+    expect(html).toContain('<p><bdi><span class="literal" data-field="reason">&quot;\u05D3 reason 7, 8&quot;</span></bdi></p>');
     expect(html).toMatch(/<h1><bdi data-field="action">[^<]*<\/bdi><\/h1>/);
     const literalRule = /\.literal \{[^}]*\}/.exec(APP_CSS)?.[0] ?? "";
     expect(literalRule).toContain("direction: ltr;");
@@ -201,18 +204,18 @@ describe("approval site routes", () => {
     }
   });
 
-  it("the reason is inside the labelled unverified box only", async () => {
+  it("the reason is inside the labelled grey review box only (card UI, spec §2.3)", async () => {
     const { w, aliceId } = await setup();
     const row = await w.inUser(aliceId, (s) => seedRow(s, { reason: "Because zebra-reason-7 said so" }));
     const html = await (await page(w, ALICE, row.approvalId)).text();
     expect(html.split("zebra-reason-7")).toHaveLength(2);
-    const box = html.match(/<section class="reason">([\s\S]*?)<\/section>/);
-    expect(box?.[1]).toContain('<h2 class="block-label">The assistant&#39;s stated reason (not verified)</h2>');
+    const box = html.match(/<section class="review review-grey" id="review" data-review="out-of-scope">([\s\S]*?)<\/section>/);
+    expect(box?.[1]).toContain('<h2 class="block-label">Agent says (not checked)</h2>');
     expect(box?.[1]).toContain("zebra-reason-7");
-    // §5.3 order: heading first, the reason box after what approving grants and before the details
-    expect(html.indexOf("<h1>")).toBeLessThan(html.indexOf("Delete one message"));
-    expect(html.indexOf('class="grants"')).toBeLessThan(html.indexOf('<section class="reason">'));
-    expect(html.indexOf('<section class="reason">')).toBeLessThan(html.indexOf('<details class="more">'));
+    // §2.3 order: heading first, the box directly under the action, before the request and the details
+    expect(html.indexOf("<h1>")).toBeLessThan(html.indexOf('<section class="review'));
+    expect(html.indexOf('<section class="review')).toBeLessThan(html.indexOf("Delete one message"));
+    expect(html.indexOf('<section class="review')).toBeLessThan(html.indexOf('<details class="more">'));
   });
 
   it("'What approving grants' states the approval's own once-grant life (item 107)", async () => {
@@ -671,7 +674,7 @@ describe("approval page: device approvals (P4B-13)", () => {
     expect(await shown("none")).toBe(0);
     // the page alone: `unavailable` (git did not run) is like `none`, its Display fact says so; a state it does not know warns (fail closed)
     const direct = (contextState: string) =>
-      renderApprovalPage({ tenantName: "acme", record: { ...toView(fixedRecord()), device: { contextState: contextState as ContextState, scriptState: "bound", entries: [] } }, csrf: null });
+      renderApprovalPage({ tenantName: "acme", record: { ...toView(fixedRecord()), device: { contextState: contextState as ContextState, scriptState: "bound", masking: "on", entries: [] } }, csrf: null });
     expect(direct("unavailable")).not.toContain(UNBOUND_WARNING);
     expect(direct("unbound-later")).toContain(UNBOUND_WARNING);
   });
@@ -722,7 +725,7 @@ describe("approval page: device approvals (P4B-13)", () => {
     }
     // the page alone: a state it does not know warns without a count (fail closed)
     const direct = (scriptState: string) =>
-      renderApprovalPage({ tenantName: "acme", record: { ...toView(fixedRecord()), device: { contextState: "bound", scriptState: scriptState as ScriptState, entries: [] } }, csrf: null });
+      renderApprovalPage({ tenantName: "acme", record: { ...toView(fixedRecord()), device: { contextState: "bound", scriptState: scriptState as ScriptState, masking: "on", entries: [] } }, csrf: null });
     expect(direct("unbound-1")).toContain("1 of the files this command names can be changed after you approve without pp noticing.");
     expect(direct("unbound-12")).toContain("12 of the files this command names can be changed after you approve without pp noticing.");
     for (const bad of ["unbound-0", "unbound-x", "maybe"]) {
@@ -777,9 +780,9 @@ describe("approval page: device approvals (P4B-13)", () => {
 // Rendered by the redesigned approval-page.ts (card D, 2026-12-02), checked by eye against mockup v3 and by
 // test/site/approval-page.test.ts; any later change to a non-device page fails here.
 const PINNED_PENDING =
-  "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"referrer\" content=\"no-referrer\"><title>Approval</title><link rel=\"stylesheet\" href=\"/assets/app.css\"><link rel=\"manifest\" href=\"/manifest.webmanifest\"><link rel=\"apple-touch-icon\" href=\"/icons/icon-180.png\"><link rel=\"icon\" type=\"image/png\" href=\"/icons/icon-192.png\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"/icons/favicon.svg\"><script src=\"/assets/approve.js\" defer></script></head><body><header class=\"brand\"><a href=\"/\"><img src=\"/icons/logo.svg\" alt=\"Papers Please\"></a></header><main data-page=\"approval\" data-kind=\"generic\" data-state=\"pending\" data-item-count=\"2\" data-group-count=\"0\" data-approval-id=\"QUJDREVGR0hJSktMTU5PUA\" data-tier=\"2\" data-csrf-begin=\"csrf-begin-1\" data-csrf-approve=\"csrf-approve-2\" data-csrf-decline=\"csrf-decline-3\"><div class=\"p-status\"><span class=\"state pending\">Waiting for your decision</span><span class=\"expiry\">Expires <time datetime=\"2026-11-18T11:08:40Z\" data-rel=\"expires\">2026-11-18 11:08:40 UTC</time><span id=\"expires-in\"></span></span></div><h1><bdi data-field=\"action\">Delete the message from alice@example.com</bdi></h1><div class=\"p-who\"><span class=\"chip\"><bdi>gmail-test</bdi></span><span class=\"chip\"><bdi>acme</bdi></span></div><section class=\"what block\"><p class=\"headline\"><bdi data-field=\"headline\">Delete one message</bdi></p><ol class=\"items\"><li><bdi data-field=\"item\">From alice@example.com</bdi></li><li><bdi data-field=\"item\">Subject: hello</bdi></li></ol><div class=\"cmd\"><p class=\"cmd-label\">Request</p><div class=\"line literal\" data-field=\"command\"><span class=\"tok\">DELETE</span> <span class=\"tok\">/gmail/v1/users/me/messages/msg-1</span></div></div><div class=\"cmd\"><p class=\"cmd-label\">Query</p><span class=\"literal q\" data-field=\"query\">a=1</span></div><dl class=\"facts\"><dt><bdi data-field=\"fact-label\">From</bdi></dt><dd class=\"literal\" data-field=\"fact-value\">&quot;alice@example.com&quot;</dd><dt><bdi data-field=\"fact-label\">Count</bdi></dt><dd class=\"literal\" data-field=\"fact-value\">3</dd><dt><bdi data-field=\"fact-label\">Spam</bdi></dt><dd class=\"literal\" data-field=\"fact-value\">false</dd></dl><dl class=\"facts\"><dt>Attachments</dt><dd><bdi>2 files</bdi></dd></dl></section><section class=\"block\"><h2 class=\"block-label\">If you approve</h2><p class=\"grants\">One use of exactly this request, within 5 minutes of approval.</p></section><section class=\"reason\"><h2 class=\"block-label\">The assistant&#39;s stated reason (not verified)</h2><p><bdi data-field=\"reason\">The user asked me to.</bdi></p></section><details class=\"more\"><summary>Request details</summary><dl class=\"facts\"><dt>Service</dt><dd><bdi>gmail-test</bdi> (<bdi>gmail</bdi>)</dd><dt>Target</dt><dd><bdi>message</bdi>: <span class=\"literal\" data-field=\"target\">&quot;msg-1&quot;</span></dd><dt>Session</dt><dd><span class=\"literal\">0123456789abcdef</span></dd><dt>Client says it is</dt><dd><span class=\"literal\" data-field=\"client-label\">&quot;Claude&quot;</span></dd><dt>Created</dt><dd><time datetime=\"2026-11-18T11:06:40Z\">2026-11-18 11:06:40 UTC</time></dd><dt>Expires</dt><dd><time datetime=\"2026-11-18T11:08:40Z\">2026-11-18 11:08:40 UTC</time></dd><dt>Confirmation</dt><dd>Passkey (tier 2)</dd></dl></details><div class=\"actions2\"><button class=\"danger\" id=\"decline\" type=\"button\">Decline</button><button class=\"primary\" id=\"approve\" type=\"button\">Approve with passkey</button></div><p class=\"status\" id=\"status\" role=\"status\"></p></main></body></html>";
+  "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"referrer\" content=\"no-referrer\"><title>Approval</title><link rel=\"stylesheet\" href=\"/assets/app.css\"><link rel=\"manifest\" href=\"/manifest.webmanifest\"><link rel=\"apple-touch-icon\" href=\"/icons/icon-180.png\"><link rel=\"icon\" type=\"image/png\" href=\"/icons/icon-192.png\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"/icons/favicon.svg\"><script src=\"/assets/approve.js\" defer></script></head><body><header class=\"brand\"><a href=\"/\"><img src=\"/icons/logo.svg\" alt=\"Papers Please\"></a></header><main data-page=\"approval\" data-kind=\"generic\" data-state=\"pending\" data-item-count=\"2\" data-group-count=\"0\" data-approval-id=\"QUJDREVGR0hJSktMTU5PUA\" data-tier=\"2\" data-csrf-begin=\"csrf-begin-1\" data-csrf-approve=\"csrf-approve-2\" data-csrf-decline=\"csrf-decline-3\"><div class=\"p-status\"><span class=\"state pending\">Waiting for your decision</span><span class=\"expiry\">Expires <time datetime=\"2026-11-18T11:08:40Z\" data-rel=\"expires\">2026-11-18 11:08:40 UTC</time><span id=\"expires-in\"></span></span></div><h1><bdi data-field=\"action\">Delete the message from alice@example.com</bdi></h1><div class=\"p-who\"><span class=\"chip\"><bdi>gmail-test</bdi></span><span class=\"chip\"><bdi>acme</bdi></span></div><section class=\"review review-grey\" id=\"review\" data-review=\"out-of-scope\"><div class=\"review-claim\"><h2 class=\"block-label\">Agent says (not checked)</h2><p><bdi><span class=\"literal\" data-field=\"reason\">&quot;The user asked me to.&quot;</span></bdi></p></div></section><section class=\"what block\"><p class=\"headline\"><bdi data-field=\"headline\">Delete one message</bdi></p><ol class=\"items\"><li><bdi data-field=\"item\">From alice@example.com</bdi></li><li><bdi data-field=\"item\">Subject: hello</bdi></li></ol><div class=\"cmd\"><p class=\"cmd-label\">Request</p><div class=\"line literal\" data-field=\"command\"><span class=\"tok\">DELETE</span> <span class=\"tok\">/gmail/v1/users/me/messages/msg-1</span></div></div><div class=\"cmd\"><p class=\"cmd-label\">Query</p><span class=\"literal q\" data-field=\"query\">a=1</span></div><dl class=\"facts\"><dt><bdi data-field=\"fact-label\">From</bdi></dt><dd class=\"literal\" data-field=\"fact-value\">&quot;alice@example.com&quot;</dd><dt><bdi data-field=\"fact-label\">Count</bdi></dt><dd class=\"literal\" data-field=\"fact-value\">3</dd><dt><bdi data-field=\"fact-label\">Spam</bdi></dt><dd class=\"literal\" data-field=\"fact-value\">false</dd></dl><dl class=\"facts\"><dt>Attachments</dt><dd><bdi>2 files</bdi></dd></dl></section><section class=\"block\"><h2 class=\"block-label\">If you approve</h2><p class=\"grants\">One use of exactly this request, within 5 minutes of approval.</p></section><details class=\"more\"><summary>Request details</summary><dl class=\"facts\"><dt>Service</dt><dd><bdi>gmail-test</bdi> (<bdi>gmail</bdi>)</dd><dt>Target</dt><dd><bdi>message</bdi>: <span class=\"literal\" data-field=\"target\">&quot;msg-1&quot;</span></dd><dt>Session</dt><dd><span class=\"literal\">0123456789abcdef</span></dd><dt>Client says it is</dt><dd><span class=\"literal\" data-field=\"client-label\">&quot;Claude&quot;</span></dd><dt>Created</dt><dd><time datetime=\"2026-11-18T11:06:40Z\">2026-11-18 11:06:40 UTC</time></dd><dt>Expires</dt><dd><time datetime=\"2026-11-18T11:08:40Z\">2026-11-18 11:08:40 UTC</time></dd><dt>Confirmation</dt><dd>Passkey (tier 2)</dd></dl></details><div class=\"actions2\"><button class=\"danger\" id=\"decline\" type=\"button\">Decline</button><button class=\"primary\" id=\"approve\" type=\"button\">Approve with passkey</button></div><p class=\"status\" id=\"status\" role=\"status\"></p></main></body></html>";
 const PINNED_DECIDED_RELEASE =
-  "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"referrer\" content=\"no-referrer\"><title>Approval</title><link rel=\"stylesheet\" href=\"/assets/app.css\"><link rel=\"manifest\" href=\"/manifest.webmanifest\"><link rel=\"apple-touch-icon\" href=\"/icons/icon-180.png\"><link rel=\"icon\" type=\"image/png\" href=\"/icons/icon-192.png\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"/icons/favicon.svg\"><script src=\"/assets/approve.js\" defer></script></head><body><header class=\"brand\"><a href=\"/\"><img src=\"/icons/logo.svg\" alt=\"Papers Please\"></a></header><main data-page=\"approval\" data-kind=\"generic\" data-state=\"approved\" data-item-count=\"2\" data-group-count=\"0\"><div class=\"p-status\"><span class=\"state\">Approved</span></div><h1><bdi data-field=\"action\">Delete the message from alice@example.com</bdi></h1><div class=\"p-who\"><span class=\"chip\"><bdi>gmail-test</bdi></span><span class=\"chip\"><bdi>acme</bdi></span></div><section class=\"what block\"><p class=\"headline\"><bdi data-field=\"headline\">Delete one message</bdi></p><ol class=\"items\"><li><bdi data-field=\"item\">From alice@example.com</bdi></li><li><bdi data-field=\"item\">Subject: hello</bdi></li></ol><div class=\"cmd\"><p class=\"cmd-label\">Request</p><div class=\"line literal\" data-field=\"command\"><span class=\"tok\">DELETE</span> <span class=\"tok\">/gmail/v1/users/me/messages/msg-1</span></div></div><div class=\"cmd\"><p class=\"cmd-label\">Query</p><span class=\"literal q\" data-field=\"query\">a=1</span></div><dl class=\"facts\"><dt><bdi data-field=\"fact-label\">From</bdi></dt><dd class=\"literal\" data-field=\"fact-value\">&quot;alice@example.com&quot;</dd><dt><bdi data-field=\"fact-label\">Count</bdi></dt><dd class=\"literal\" data-field=\"fact-value\">3</dd><dt><bdi data-field=\"fact-label\">Spam</bdi></dt><dd class=\"literal\" data-field=\"fact-value\">false</dd></dl><dl class=\"facts\"><dt>Attachments</dt><dd><bdi>2 files</bdi></dd></dl></section><section class=\"block\"><p class=\"grants\">Approving releases the vault entry ppdevitem00000000000000001, version v-7, to gmail-test. One use of exactly this request, within 5 minutes of approval. The release is allowed until 10 minutes after approval.</p></section><section class=\"reason\"><h2 class=\"block-label\">The assistant&#39;s stated reason (not verified)</h2><p><bdi data-field=\"reason\">The user asked me to.</bdi></p></section><details class=\"more\"><summary>Request details</summary><dl class=\"facts\"><dt>Service</dt><dd><bdi>gmail-test</bdi> (<bdi>gmail</bdi>)</dd><dt>Target</dt><dd><bdi>message</bdi>: <span class=\"literal\" data-field=\"target\">&quot;msg-1&quot;</span></dd><dt>Session</dt><dd><span class=\"literal\">0123456789abcdef</span></dd><dt>Client says it is</dt><dd><span class=\"literal\" data-field=\"client-label\">&quot;Claude&quot;</span></dd><dt>Created</dt><dd><time datetime=\"2026-11-18T11:06:40Z\">2026-11-18 11:06:40 UTC</time></dd><dt>Expires</dt><dd><time datetime=\"2026-11-18T11:08:40Z\">2026-11-18 11:08:40 UTC</time></dd><dt>Decided</dt><dd><time datetime=\"2026-11-18T11:07:40Z\">2026-11-18 11:07:40 UTC</time></dd><dt>Confirmation</dt><dd>Passkey (tier 2)</dd></dl></details><p class=\"panel\" id=\"decided\"><strong>Approved</strong> at <time datetime=\"2026-11-18T11:07:40Z\">2026-11-18 11:07:40 UTC</time>.</p><p><a href=\"/\">Back to your approvals</a></p></main></body></html>";
+  "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"referrer\" content=\"no-referrer\"><title>Approval</title><link rel=\"stylesheet\" href=\"/assets/app.css\"><link rel=\"manifest\" href=\"/manifest.webmanifest\"><link rel=\"apple-touch-icon\" href=\"/icons/icon-180.png\"><link rel=\"icon\" type=\"image/png\" href=\"/icons/icon-192.png\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"/icons/favicon.svg\"><script src=\"/assets/approve.js\" defer></script></head><body><header class=\"brand\"><a href=\"/\"><img src=\"/icons/logo.svg\" alt=\"Papers Please\"></a></header><main data-page=\"approval\" data-kind=\"generic\" data-state=\"approved\" data-item-count=\"2\" data-group-count=\"0\"><div class=\"p-status\"><span class=\"state\">Approved</span></div><h1><bdi data-field=\"action\">Delete the message from alice@example.com</bdi></h1><div class=\"p-who\"><span class=\"chip\"><bdi>gmail-test</bdi></span><span class=\"chip\"><bdi>acme</bdi></span></div><section class=\"review review-grey\" id=\"review\" data-review=\"out-of-scope\"><div class=\"review-claim\"><h2 class=\"block-label\">Agent says (not checked)</h2><p><bdi><span class=\"literal\" data-field=\"reason\">&quot;The user asked me to.&quot;</span></bdi></p></div></section><section class=\"what block\"><p class=\"headline\"><bdi data-field=\"headline\">Delete one message</bdi></p><ol class=\"items\"><li><bdi data-field=\"item\">From alice@example.com</bdi></li><li><bdi data-field=\"item\">Subject: hello</bdi></li></ol><div class=\"cmd\"><p class=\"cmd-label\">Request</p><div class=\"line literal\" data-field=\"command\"><span class=\"tok\">DELETE</span> <span class=\"tok\">/gmail/v1/users/me/messages/msg-1</span></div></div><div class=\"cmd\"><p class=\"cmd-label\">Query</p><span class=\"literal q\" data-field=\"query\">a=1</span></div><dl class=\"facts\"><dt><bdi data-field=\"fact-label\">From</bdi></dt><dd class=\"literal\" data-field=\"fact-value\">&quot;alice@example.com&quot;</dd><dt><bdi data-field=\"fact-label\">Count</bdi></dt><dd class=\"literal\" data-field=\"fact-value\">3</dd><dt><bdi data-field=\"fact-label\">Spam</bdi></dt><dd class=\"literal\" data-field=\"fact-value\">false</dd></dl><dl class=\"facts\"><dt>Attachments</dt><dd><bdi>2 files</bdi></dd></dl></section><section class=\"block\"><p class=\"grants\">Approving releases the vault entry ppdevitem00000000000000001, version v-7, to gmail-test. One use of exactly this request, within 5 minutes of approval. The release is allowed until 10 minutes after approval.</p></section><details class=\"more\"><summary>Request details</summary><dl class=\"facts\"><dt>Service</dt><dd><bdi>gmail-test</bdi> (<bdi>gmail</bdi>)</dd><dt>Target</dt><dd><bdi>message</bdi>: <span class=\"literal\" data-field=\"target\">&quot;msg-1&quot;</span></dd><dt>Session</dt><dd><span class=\"literal\">0123456789abcdef</span></dd><dt>Client says it is</dt><dd><span class=\"literal\" data-field=\"client-label\">&quot;Claude&quot;</span></dd><dt>Created</dt><dd><time datetime=\"2026-11-18T11:06:40Z\">2026-11-18 11:06:40 UTC</time></dd><dt>Expires</dt><dd><time datetime=\"2026-11-18T11:08:40Z\">2026-11-18 11:08:40 UTC</time></dd><dt>Decided</dt><dd><time datetime=\"2026-11-18T11:07:40Z\">2026-11-18 11:07:40 UTC</time></dd><dt>Confirmation</dt><dd>Passkey (tier 2)</dd></dl></details><p class=\"panel\" id=\"decided\"><strong>Approved</strong> at <time datetime=\"2026-11-18T11:07:40Z\">2026-11-18 11:07:40 UTC</time>.</p><p><a href=\"/\">Back to your approvals</a></p></main></body></html>";
 
 describe("the client label on the approval page (G7, S3-c reuse-9)", () => {
   it("is cleaned (a bidi control becomes a space), cut at 64 UTF-16 units (LIMITS.clientLabel) without splitting a pair, with an ellipsis, quoted and escaped", () => {
@@ -973,6 +976,38 @@ describe("approval routes: timed standing approvals (Card F1)", () => {
   });
 });
 
+describe("approval routes: timed standing approvals for a site release set (#72 SR7, SR10)", () => {
+  it("GET /r/<id> of a pending tier-2 set approval renders the block; POST begin with a life is accepted", async () => {
+    const { w, aliceId, auth } = await setup();
+    await setStanding(w);
+    const entries = [
+      { host: "example.com", ref: "ppdevitem00000000000000001" },
+      { host: "login.example.com", ref: "ppdevitem00000000000000002", version: "3" },
+    ];
+    const approvalId = await w.inUser(aliceId, async (s) => {
+      const base = await makeInput({ targetValue: "t-set", approver: { ...APPROVER, userId: aliceId } });
+      const input = { ...base, request: { ...base.request, target: { kind: SITE_TARGET_KIND, value: "example.com" }, display: { headline: "Sign in", facts: {}, items: entries.map((e) => e.host) }, releases: entries } };
+      const r = await createApproval(s, input, { fetch: w.deps.push.fetch, auditPort: w.deps.port });
+      if (r.status !== "pending") throw new Error(r.status);
+      return r.approvalId;
+    });
+    const { dom } = await pageDom(w, approvalId);
+    expect(select(dom, "section#standing")).toHaveLength(1);
+    expect(select(dom, "#standing-set").map((n) => textOf(n))).toEqual(["Later requests are approved only for exactly these hosts and vault entries."]);
+    expect(select(dom, "#standing-any-body")).toHaveLength(0);
+
+    const b = await postAs(w, ALICE, approvalId, "begin", { standingLife: "60" });
+    expect(b.status).toBe(200);
+    const { nonce, options } = (await b.json()) as { nonce: string; options: { challenge: string } };
+    const staged = (await stagedOf(w, aliceId)).find((r) => r.nonce === nonce)!;
+    expect(JSON.parse(staged.spec).matcher).toMatchObject({ targetKind: SITE_TARGET_KIND, targetValue: { eq: "example.com" }, releases: [{ host: "example.com" }, { host: "login.example.com", version: "3" }] });
+    const ok = await postAs(w, ALICE, approvalId, "approve", { nonce, response: await auth.assert({ challenge: options.challenge, origin: w.origin, uv: true }) });
+    expect(ok.status).toBe(200);
+    expect(await stateOf(w, aliceId, approvalId)).toBe("approved");
+    expect((await standingRowsOf(w, aliceId)).map((r) => r.specDigest)).toEqual([staged.specDigest]);
+  });
+});
+
 describe("approval routes: timed standing approvals, fix round 1", () => {
   it("a standing field on another user's or an unknown approval id is the one 404, before any standing check (G6)", async () => {
     const { w, aliceId } = await setup();
@@ -1087,5 +1122,317 @@ describe("approval routes: timed standing approvals need a stored subscription (
     expect(select(dom, '#standing-no-subscription a[href="/devices"]')).toHaveLength(1);
     // the rest of the page is exactly the page with a subscription
     expect(html.replace(noSubscriptionPrompt(), "")).toBe(withSub);
+  });
+});
+
+describe("approval routes: signing requests (plan P10)", async () => {
+  const { signPending, signPolicy } = await import("../../support/sign-pending");
+  const { SIGN_FORWARDED_WARNING, STANDING_SIGN_LOGIN_LINE } = await import("../../../src/site/pages/approval-blocks");
+  const REPO = { root: "/home/u/repo-root-marker", origin: "git@example.invalid:o/origin-marker.git" };
+
+  async function signWorld(sign: Parameters<typeof signPolicy>[0] = { usesPerHour: 100 }) {
+    const st = await setup();
+    const policy = signPolicy(sign);
+    await st.w.tenantDo.setPolicy(policyDoc(policy), "admin");
+    return { ...st, policy };
+  }
+
+  it("GET /r/<id> of a login, a forwarded login, a git commit, a git tag and another namespace shows the derived facts, the git message only in its own block, and nothing of the signed data, the encoded message or a signature", async () => {
+    const { w, aliceId, policy } = await signWorld();
+    const cases = [
+      { purpose: "login" as const },
+      { purpose: "login" as const, opts: { binds: 3 } },
+      { purpose: "sshsig" as const, opts: { repo: REPO } },
+      { purpose: "sshsig" as const, opts: { repo: REPO, message: new TextEncoder().encode(`object ${"c".repeat(40)}\ntype commit\ntag tag-name-marker\ntagger T <t@example.invalid> 1765900000 +1100\n\ntag-body-marker\n`) } },
+      { purpose: "sshsig" as const, opts: { namespace: "file" } },
+    ];
+    for (const shape of cases) {
+      const p = await w.inUser(aliceId, (s) => signPending(s, shape, { policy }));
+      const { html, dom } = await pageDom(w, p.approvalId);
+      const main = select(dom, "main")[0]!;
+      expect(main.attrs.get("data-kind")).toBe("ssh-sign");
+      expect(html).toContain(p.keyFingerprint);
+      // never the signed data, the message, a signature or the key blob
+      const wire = p.wire as { data: string; publicKey: string; login?: { binds: { signature: string; sessionId: string }[] }; sshsig?: { message: string } };
+      expect(html).not.toContain(wire.data);
+      expect(html).not.toContain(wire.publicKey);
+      for (const b of wire.login?.binds ?? []) {
+        expect(html).not.toContain(b.signature);
+        expect(html).not.toContain(b.sessionId);
+      }
+      if (wire.sshsig !== undefined) expect(html).not.toContain(wire.sshsig.message);
+      // the git message is shown (SR-D24 as amended by SR-D35), once, and only inside its own page-drawn block
+      const opts = (shape as { opts?: { message?: Uint8Array; repo?: unknown } }).opts;
+      const messageLines = select(dom, ".what dl.sign-message ol.sign-message-lines li").map((n) => textOf(n));
+      if (opts?.message !== undefined) {
+        expect(messageLines).toContain("tag-body-marker");
+        expect(html.split("tag-body-marker")).toHaveLength(2);
+      } else if (opts?.repo !== undefined) {
+        expect(messageLines).toEqual(expect.arrayContaining(["message-line-marker", "body-marker"]));
+        expect(html.split("body-marker")).toHaveLength(2);
+      } else {
+        expect(messageLines).toEqual([]);
+        expect(html).not.toContain("body-marker");
+      }
+      if (shape.purpose === "login") {
+        expect(html).toContain("git-user-marker");
+        for (const h of p.hosts) expect(html).toContain(h.fingerprint);
+        expect(select(dom, "#sign-forwarded").map((n) => textOf(n))).toEqual(p.hosts.length > 1 ? [SIGN_FORWARDED_WARNING] : []);
+        expect(select(dom, ".what ol.sign-hops li")).toHaveLength(p.hosts.length > 1 ? p.hosts.length : 0);
+      } else if (shape.opts.repo !== undefined) {
+        expect(textOf(select(dom, ".sign-reported")[0]!)).toContain("repo-root-marker");
+        expect(html).toContain("origin-marker");
+      } else {
+        expect(select(dom, ".sign-reported")).toHaveLength(0);
+        expect(textOf(select(dom, ".what dl.sign-sshsig")[0]!)).toContain('"file"');
+      }
+    }
+  });
+
+  it("the timed block is offered for a hostbound login and a git commit with a repo; not for a plain publickey login, git without a repo, another namespace or a non-commit git message", async () => {
+    const { w, aliceId, policy } = await signWorld();
+    const offered = [{ purpose: "login" as const }, { purpose: "sshsig" as const, opts: { repo: REPO } }];
+    const notOffered = [
+      { purpose: "login" as const, opts: { method: "publickey" as const } },
+      { purpose: "sshsig" as const, opts: {} },
+      { purpose: "sshsig" as const, opts: { namespace: "file" } },
+      { purpose: "sshsig" as const, opts: { repo: REPO, message: new TextEncoder().encode("not a git object\n") } },
+    ];
+    for (const shape of offered) {
+      const p = await w.inUser(aliceId, (s) => signPending(s, shape, { policy }));
+      const { dom } = await pageDom(w, p.approvalId);
+      expect(select(dom, "section#standing")).toHaveLength(1);
+      expect(select(dom, "#standingUsesPerHour")[0]!.attrs.get("max")).toBe("100");
+    }
+    for (const shape of notOffered) {
+      const p = await w.inUser(aliceId, (s) => signPending(s, shape, { policy }));
+      const { dom } = await pageDom(w, p.approvalId);
+      expect(select(dom, "section#standing")).toHaveLength(0);
+      const b = await postAs(w, ALICE, p.approvalId, "begin", { standingLife: "60" });
+      expect(b.status).toBe(400);
+      expect(await b.json()).toEqual({ error: "standing", detail: "not_offered" });
+    }
+  });
+
+  it("GET /r/<id> of a hash-only SSHSIG (SB28a) shows the fixed warning first, the full hash in the contract's groups and no timed block; a begin is not_offered", async () => {
+    const { SSHSIG_HASH_ONLY_WARNING } = await import("@papers-please/contract");
+    const { w, aliceId, policy } = await signWorld();
+    for (const opts of [{}, { hops: 2 }]) {
+      const p = await w.inUser(aliceId, (s) => signPending(s, { purpose: "hash", opts }, { policy }));
+      const { dom, html } = await pageDom(w, p.approvalId);
+      expect(textOf(select(dom, ".warn#sign-hash-only")[0]!)).toBe(SSHSIG_HASH_ONLY_WARNING);
+      expect(html.indexOf('id="sign-hash-only"')).toBeLessThan(html.indexOf('class="what'));
+      const hashRow = textOf(select(dom, "dl.sign-hash")[0]!);
+      // SHA-512 in 16 groups of 8 hex digits, as the contract's Display gives it
+      expect(hashRow).toMatch(/Hash(?:[0-9a-f]{8} ){15}[0-9a-f]{8}/);
+      expect(hashRow).toContain(opts.hops === undefined ? "no session bind (local, or forwarded by a client that does not bind)" : "yes, through 2 hops");
+      expect(select(dom, "ol.sign-hops li")).toHaveLength(opts.hops ?? 0);
+      expect(select(dom, "section#standing")).toHaveLength(0);
+      const b = await postAs(w, ALICE, p.approvalId, "begin", { standingLife: "60" });
+      expect(b.status).toBe(400);
+      expect(await b.json()).toEqual({ error: "standing", detail: "not_offered" });
+    }
+  });
+
+  it("approving a login with 24 h through the routes creates SB17's timed row", async () => {
+    const { w, aliceId, auth, policy } = await signWorld();
+    const p = await w.inUser(aliceId, (s) => signPending(s, { purpose: "login" }, { policy }));
+    const { dom } = await pageDom(w, p.approvalId);
+    expect(textOf(select(dom, "#standing-sign")[0]!)).toBe(STANDING_SIGN_LOGIN_LINE);
+    const b = await postAs(w, ALICE, p.approvalId, "begin", { standingLife: "1440" });
+    expect(b.status).toBe(200);
+    const { nonce, options } = (await b.json()) as { nonce: string; options: { challenge: string } };
+    const ok = await postAs(w, ALICE, p.approvalId, "approve", { nonce, response: await auth.assert({ challenge: options.challenge, origin: w.origin, uv: true }) });
+    expect(ok.status).toBe(200);
+    const rows = await standingRowsOf(w, aliceId);
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]!.spec)).toStrictEqual({
+      kind: "timed",
+      life: { minutes: 1440 },
+      limits: { notify: "history", usesPerHour: 100 },
+      matcher: { callerKind: "sign", deviceId: p.deviceId, entryRef: "ssh-key-ref", keyFingerprint: p.keyFingerprint, purpose: "login", login: { user: "git-user-marker", destinations: [p.hosts[0]!.fingerprint], hops: [] } },
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The review box's server side (card UI, SR-D23): the tick on red and dangerous, no standing offer from them
+
+type ReviewSeed = "reviewing" | "out-of-scope" | "matches" | "incomplete" | "contradicts" | "dangerous" | "not-reviewed";
+
+/** Replaces `approvalId`'s review row with one in state `seed` (a provider row: no files). */
+async function seedReview(w: World, userId: string, approvalId: string, seed: ReviewSeed): Promise<void> {
+  await w.inUser(userId, (s) => {
+    const sql = s.storage.sql;
+    ensureUserSchema(sql);
+    sql.exec("DELETE FROM review_content WHERE approvalId = ?", approvalId);
+    sql.exec("DELETE FROM review WHERE approvalId = ?", approvalId);
+    const now = s.now();
+    s.storage.transactionSync(() =>
+      insertReviewInTx(sql, {
+        approvalId,
+        kind: "provider",
+        state: seed === "out-of-scope" ? "out-of-scope" : "reviewing",
+        intentDigest: null,
+        files: [],
+        inline: [],
+        unresolved: [],
+        remote: [],
+        contents: [],
+        inputBytes: 0,
+        deviceId: null,
+        standingHold: null,
+        deadline: seed === "out-of-scope" ? null : now + 75_000,
+        createdAt: now,
+      }),
+    );
+    if (seed === "reviewing" || seed === "out-of-scope") return;
+    const outcome: ReviewOutcome =
+      seed === "not-reviewed"
+        ? { status: "not-reviewed", why: "timeout" }
+        : {
+            status: "reviewed",
+            description: "Deletes one message.",
+            accuracy: seed === "dangerous" ? "matches" : seed,
+            dangerous: seed === "dangerous",
+            reasons: seed === "dangerous" ? [{ code: "destruction", text: "Deletes data." }] : seed === "incomplete" ? [{ code: "undisclosed-action", text: "Not said." }] : [],
+            remoteSeen: [],
+            model: "test-model",
+            promptVersion: "rv1",
+            cacheHit: false,
+          };
+    expect(s.storage.transactionSync(() => completeReviewInTx(sql, approvalId, outcome, now))).toBe(true);
+  });
+}
+
+const errorOf = async (r: Response) => ((await r.json()) as { error?: string; detail?: string });
+
+describe("approval routes: the review tick and the standing offer (card UI, SR-D23)", () => {
+  for (const seed of ["incomplete", "contradicts", "dangerous"] as const) {
+    it(`${seed}: tier 2 begin and approve need reviewAck; with it the approval proceeds`, async () => {
+      const { w, aliceId, auth } = await setup();
+      const id = await pendingFor(w, aliceId, { tier: 2 });
+      await seedReview(w, aliceId, id, seed);
+      // the page carries the tick
+      expect((await pageDom(w, id)).html).toContain('id="review-ack"');
+      for (const body of [{}, { reviewAck: "on" }, { reviewAck: 1 }, { reviewAck: false }]) {
+        const r = await postAs(w, ALICE, id, "begin", body);
+        expect(r.status, JSON.stringify(body)).toBe(400);
+        expect(await errorOf(r)).toEqual({ error: "review_ack" });
+      }
+      const b = await postAs(w, ALICE, id, "begin", { reviewAck: true });
+      expect(b.status).toBe(200);
+      const { nonce, options } = (await b.json()) as { nonce: string; options: { challenge: string } };
+      const response = await auth.assert({ challenge: options.challenge, origin: w.origin, uv: true });
+      // approve re-checks: without the tick, refused and still pending
+      const no = await postAs(w, ALICE, id, "approve", { nonce, response });
+      expect(no.status).toBe(400);
+      expect(await errorOf(no)).toEqual({ error: "review_ack" });
+      expect(await stateOf(w, aliceId, id)).toBe("pending");
+      const ok = await postAs(w, ALICE, id, "approve", { nonce, response, reviewAck: true });
+      expect(ok.status).toBe(200);
+      expect(await stateOf(w, aliceId, id)).toBe("approved");
+    });
+  }
+
+  it("red, tier 1: approve needs reviewAck; with it the approval proceeds; decline never does", async () => {
+    const { w, aliceId } = await setup();
+    const id = await pendingFor(w, aliceId, { tier: 1 });
+    await seedReview(w, aliceId, id, "incomplete");
+    const no = await postAs(w, ALICE, id, "approve");
+    expect(no.status).toBe(400);
+    expect(await stateOf(w, aliceId, id)).toBe("pending");
+    expect((await postAs(w, ALICE, id, "approve", { reviewAck: true })).status).toBe(200);
+    expect(await stateOf(w, aliceId, id)).toBe("approved");
+    const other = await pendingFor(w, aliceId, { tier: 1 });
+    await seedReview(w, aliceId, other, "dangerous");
+    expect((await postAs(w, ALICE, other, "decline")).status).toBe(200);
+    expect(await stateOf(w, aliceId, other)).toBe("denied");
+  });
+
+  for (const seed of ["matches", "not-reviewed", "out-of-scope", "reviewing"] as const) {
+    it(`${seed}: no tick is needed (tier 2 begin, tier 1 approve)`, async () => {
+      const { w, aliceId, auth } = await setup();
+      const id = await pendingFor(w, aliceId, { tier: 2 });
+      await seedReview(w, aliceId, id, seed);
+      expect((await pageDom(w, id)).html).not.toContain('id="review-ack"');
+      const { res } = await passkeyApprove(w, ALICE, id, auth);
+      expect(res.status).toBe(200);
+      const t1 = await pendingFor(w, aliceId, { tier: 1 });
+      await seedReview(w, aliceId, t1, seed);
+      expect((await postAs(w, ALICE, t1, "approve")).status).toBe(200);
+    });
+  }
+
+  it("a review that turned red after begin: approve without the tick is refused (the reviewing page showed none)", async () => {
+    const { w, aliceId, auth } = await setup();
+    const id = await pendingFor(w, aliceId, { tier: 2 });
+    await seedReview(w, aliceId, id, "reviewing");
+    const b = await postAs(w, ALICE, id, "begin");
+    expect(b.status).toBe(200);
+    const { nonce, options } = (await b.json()) as { nonce: string; options: { challenge: string } };
+    await w.inUser(aliceId, (s) =>
+      s.storage.transactionSync(() =>
+        completeReviewInTx(s.storage.sql, id, { status: "reviewed", description: "x", accuracy: "contradicts", dangerous: false, reasons: [], remoteSeen: [], model: "test-model", promptVersion: "rv1", cacheHit: false }, s.now()),
+      ),
+    );
+    const response = await auth.assert({ challenge: options.challenge, origin: w.origin, uv: true });
+    expect((await postAs(w, ALICE, id, "approve", { nonce, response })).status).toBe(400);
+    expect(await stateOf(w, aliceId, id)).toBe("pending");
+  });
+
+  for (const seed of ["incomplete", "contradicts", "dangerous", "reviewing"] as const) {
+    it(`${seed}: the timed offer is not rendered and a forged standing begin is refused`, async () => {
+      const { w, aliceId } = await setup();
+      await setStanding(w);
+      const { approvalId } = await standingDevice(w, aliceId);
+      // control: offered before the review row says otherwise
+      expect((await pageDom(w, approvalId)).html).toContain('id="standing"');
+      await seedReview(w, aliceId, approvalId, seed);
+      expect((await pageDom(w, approvalId)).html).not.toContain('id="standing"');
+      const r = await postAs(w, ALICE, approvalId, "begin", { standingLife: "60", reviewAck: true });
+      expect(r.status).toBe(400);
+      expect(await errorOf(r)).toEqual({ error: "standing", detail: "not_offered" });
+      expect(await stagedOf(w, aliceId)).toHaveLength(0);
+    });
+  }
+
+  it("green, amber and grey keep the timed offer", async () => {
+    for (const seed of ["matches", "not-reviewed", "out-of-scope"] as const) {
+      const { w, aliceId } = await setup();
+      await setStanding(w);
+      const { approvalId } = await standingDevice(w, aliceId);
+      await seedReview(w, aliceId, approvalId, seed);
+      expect((await pageDom(w, approvalId)).html, seed).toContain('id="standing"');
+      expect((await postAs(w, ALICE, approvalId, "begin", { standingLife: "60" })).status, seed).toBe(200);
+    }
+  });
+});
+
+describe("approval routes: a review after the 30-day purge (card UI, SR-D39)", () => {
+  it("the decided page and the home history render the retained facts only, with no error", async () => {
+    const { w, aliceId } = await setup();
+    const id = await pendingFor(w, aliceId, { tier: 1, reason: "Purge-marker intent text." });
+    await seedReview(w, aliceId, id, "incomplete");
+    expect((await postAs(w, ALICE, id, "approve", { reviewAck: true })).status).toBe(200);
+    const before = await (await page(w, ALICE, id)).text();
+    expect(before).toContain("Deletes one message.");
+    await w.inUser(aliceId, (s) => s.storage.transactionSync(() => purgeReviewContent(s.storage.sql, s.now() + 31 * 86_400_000)));
+    const res = await page(w, ALICE, id);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('id="review-purged"');
+    expect(html).toContain('data-review="incomplete"');
+    expect(html).not.toContain("Deletes one message.");
+    expect(html).not.toContain("Purge-marker");
+    const home = await homePage(w.get("/"), await w.ctx(ALICE, "/"));
+    expect(home.status).toBe(200);
+    const homeHtml = await home.text();
+    expect(homeHtml).toContain(">Review: incomplete</span>");
+    expect(homeHtml).not.toContain("Deletes one message.");
+    // no review text: the review row here was seeded after the create, so the created row's own stored reason
+    // (written before any review row existed; S3 omits it when the row exists at create) is not this card's to judge
+    expect(homeHtml).not.toContain("Agent says");
+    expect(homeHtml).not.toContain("Independent review");
   });
 });

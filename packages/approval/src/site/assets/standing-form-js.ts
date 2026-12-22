@@ -13,7 +13,8 @@
  * page-agnostic. Fields it reads when present:
  *
  *   standingLife (approval page: preset minutes) | standingLifeDays (/grants: whole days)
- *   standingUsesPerHour, standingMaxUses, standingNotify, standingGitClean (checkbox)
+ *   standingUsesPerHour, standingSignUsesPerHour (the signing rate),
+ *   standingMaxUses, standingNotify, standingGitClean (checkbox)
  *   standingNotBefore   <input type="datetime-local">, with `data-min-ms` /
  *                       `data-max-ms` (the server's instants) and min/max
  *   standingWindowStart, standingWindowEnd   <input type="time">
@@ -43,7 +44,9 @@
  *     start, a start the life (from the server clock the page carries) cannot
  *     reach or that would end past maxDays, a life, rate, total or interval
  *     that is not a whole number within its input's min/max (or empty where
- *     `required`), and a malformed or empty window. The server checks all of it
+ *     `required`; a control inside a hidden container is not checked, except
+ *     the approval page's rate, which the life alone decides), and
+ *     a malformed or empty window. The server checks all of it
  *     again; this only spares a round trip.
  *   STANDING_FORM.restate(values, nowMs) → string[]
  *     The confirmation lines shown before the passkey step: the start, the
@@ -67,11 +70,12 @@ var STANDING_FORM = (function () {
   var NUMBERS = [
     ["standingLifeDays", "The life in days"],
     ["standingUsesPerHour", "The number of uses in any hour"],
+    ["standingSignUsesPerHour", "The number of signatures in any hour"],
     ["standingMaxUses", "The number of uses in all"],
     ["standingMinInterval", "The number of seconds between uses"]
   ];
   var ZONE_NAME = /^[A-Za-z_][A-Za-z0-9_+\-/]{0,63}$/;
-  var VALUE_NAMES = ["standingLife", "standingLifeDays", "standingUsesPerHour", "standingMaxUses", "standingNotify", "standingNotBefore", "standingWindowStart", "standingWindowEnd", "standingTz", "standingMinInterval"];
+  var VALUE_NAMES = ["standingLife", "standingLifeDays", "standingUsesPerHour", "standingSignUsesPerHour", "standingMaxUses", "standingNotify", "standingNotBefore", "standingWindowStart", "standingWindowEnd", "standingTz", "standingMinInterval"];
 
   function field(root, name) {
     return root.querySelector('[name="' + name + '"]');
@@ -87,6 +91,12 @@ var STANDING_FORM = (function () {
       if (r.checked) v = String(r.value || "");
     });
     return v;
+  }
+
+  /** Whether el or a container of it inside root is hidden: a control the owner cannot see is not one Review asks about. */
+  function hiddenIn(root, el) {
+    for (var n = el; n && n !== root; n = n.parentNode) if (n.hidden === true) return true;
+    return false;
   }
 
   function each(list, fn) {
@@ -278,8 +288,11 @@ var STANDING_FORM = (function () {
       var name = NUMBERS[i][0];
       var el = field(root, name);
       if (!el) continue;
-      // the approval page's rate is a control only for a life above an hour; below it, hidden and never sent
-      if (name === "standingUsesPerHour" && values.standingLife !== undefined && !(Number(values.standingLife) > 60)) continue;
+      // the approval page's rate is a control only for a life above an hour; below it, hidden and never sent. The life
+      // alone decides it, as it decides the sending: a container left hidden from an earlier life must not skip the check
+      var byLife = name === "standingUsesPerHour" && values.standingLife !== undefined;
+      if (byLife && !(Number(values.standingLife) > 60)) continue;
+      if (!byLife && hiddenIn(root, el)) continue;
       var v = values[name] || "";
       var lo = Number(el.getAttribute("min") || "1");
       var hi = el.getAttribute("max") ? Number(el.getAttribute("max")) : Infinity;

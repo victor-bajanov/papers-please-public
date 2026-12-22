@@ -1,0 +1,25 @@
+{
+  "name": "@apps/review",
+  "version": "0.0.0",
+  "private": true,
+  "license": "BUSL-1.1",
+  "type": "module",
+  "description": "Deployable review Worker (review, review-dev).",
+  "scripts": {
+    "test": "vitest run --passWithNoTests && vitest run --config vitest.node.config.ts --passWithNoTests",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@papers-please/contract": "workspace:*",
+    "@papers-please/review": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.11.3",
+    "@cloudflare/workers-types": "5.20261208.1",
+    "@types/node": "^22.0.0",
+    "miniflare": "5.20261208.1",
+    "typescript": "^5.5.0",
+    "vitest": "4.1.12",
+    "wrangler": "4.173.1"
+  }
+}

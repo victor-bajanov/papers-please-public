@@ -3,7 +3,18 @@
 // spy verifier. The config is the real `loadConfig` over the test registries
 // (test/harness/pool.ts), called on every method before the props check.
 import { env } from "cloudflare:test";
-import { VaultError, type EntryMeta, type ReleaseResult, type SecretMaterial, type VaultScope, type VerifyForReleaseArgs } from "@papers-please/contract";
+import {
+  approvalRef as ref12,
+  siteReleaseSetRefOf,
+  VAULT_CONTRACT,
+  VaultError,
+  type EntryMeta,
+  type ReleaseResult,
+  type SecretMaterial,
+  type VaultScope,
+  type VerifyForReleaseArgs,
+  type VerifySiteReleaseArgs,
+} from "@papers-please/contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ADAPTER_KINDS, CAPABILITIES_BY_KIND, type ServingAdapter } from "../../src/adapters/registry";
 import { loadConfig } from "../../src/config/load";
@@ -35,6 +46,7 @@ type VerifierMode = "ok" | "refuse" | "throw" | "hang" | "malformed";
 
 interface Spies {
   verifierCalls: VerifyForReleaseArgs[];
+  siteVerifierCalls: VerifySiteReleaseArgs[];
   listCalls: Array<{ scope: VaultScope; cursor: string | undefined }>;
   fetchCalls: Array<{ scope: VaultScope; ref: string; opts: { version?: string } }>;
   canServeCalls: Array<[string, string | undefined]>;
@@ -56,7 +68,11 @@ function withReady(build: (kind: string, scope: VaultScope) => ServingAdapter | 
 
 interface Setup {
   verifier?: VerifierMode | (() => Promise<unknown>);
+  /** The spy verifier's `verifySiteRelease` (default: ok); `"missing"` leaves the method out. */
+  siteVerifier?: VerifierMode | "missing" | (() => Promise<unknown>);
   material?: SecretMaterial | (() => Promise<SecretMaterial>);
+  /** Per-ref material (a set release); overrides `material`. */
+  materialFor?: (ref: string) => Promise<SecretMaterial>;
   entries?: EntryMeta[] | ((cursor: string | undefined) => Promise<{ entries: EntryMeta[]; cursor?: string }>);
   /** Replaces the spy adapter port (CR#2). */
   adapterFor?: ConsumerDeps["adapterFor"];
@@ -96,7 +112,7 @@ let spies: Spies;
 let logSpy: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
-  spies = { verifierCalls: [], listCalls: [], fetchCalls: [], canServeCalls: [], readyCalls: [], readyPrimes: [], primeCalls: [], order: [], lines: [] };
+  spies = { verifierCalls: [], siteVerifierCalls: [], listCalls: [], fetchCalls: [], canServeCalls: [], readyCalls: [], readyPrimes: [], primeCalls: [], order: [], lines: [] };
   logSpy = vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
     spies.lines.push(a.map(String).join(" "));
   });
@@ -128,11 +144,31 @@ function make(s: Setup = {}) {
     async fetchEntry(scope, ref, opts) {
       spies.fetchCalls.push({ scope, ref, opts });
       spies.order.push("fetch");
+      if (s.materialFor) return s.materialFor(ref);
       const m = "material" in s ? s.material! : material();
       return typeof m === "function" ? m() : m;
     },
   };
   const mode = s.verifier ?? "ok";
+  const siteMode = s.siteVerifier ?? "ok";
+  const answerFor = async (m: VerifierMode | (() => Promise<unknown>)): Promise<never> => {
+    if (typeof m === "function") return (await m()) as never;
+    if (m === "ok") return { ok: true, leaseSeconds: 15, expiresAt: GRANT_EXPIRES } as never;
+    if (m === "refuse") return { ok: false } as never;
+    if (m === "throw") throw new Error(`verifier exploded: ${SECRET}`);
+    if (m === "hang") return new Promise<never>(() => undefined);
+    return { ok: "yes", leaseSeconds: 15, expiresAt: GRANT_EXPIRES } as never;
+  };
+  const siteVerifier =
+    siteMode === "missing"
+      ? {}
+      : {
+          async verifySiteRelease(a: VerifySiteReleaseArgs) {
+            spies.siteVerifierCalls.push(a);
+            spies.order.push("verify-site");
+            return answerFor(siteMode);
+          },
+        };
   const deps: ConsumerDeps = {
     env: vars,
     config: s.config ?? (() => loadConfig(vars, ADAPTER_KINDS, CAPABILITIES_BY_KIND)),
@@ -162,6 +198,7 @@ function make(s: Setup = {}) {
         if (mode === "hang") return new Promise<never>(() => undefined);
         return { ok: "yes", leaseSeconds: 15, expiresAt: GRANT_EXPIRES } as never;
       },
+      ...siteVerifier,
     },
     now: s.now ?? (() => NOW),
     waitUntil: s.waitUntil ?? (() => undefined),
@@ -187,15 +224,15 @@ function auditLines(): Array<Record<string, unknown>> {
 }
 
 describe("hello", () => {
-  it("answers the served contract range with no features (releaseLease is not announced, Q39)", async () => {
-    expect(await make().hello()).toEqual({ contract: 2, minContract: 1, features: [] });
+  it("hello announces release-set, and only that (releaseLease is not announced, Q39; RS-11)", async () => {
+    expect(await make().hello()).toEqual({ contract: 3, minContract: 1, features: ["release-set"] });
     expect(auditLines()).toEqual([{ deployment: "vault-test", event: "vault.hello", consumer: "browser-test", code: "ok" }]);
   });
 
   it("checks props on every call: a mismatch throws registry_mismatch or contract_mismatch and writes consumer.registry-mismatch", async () => {
     expect(await refusalOf(make({ props: { ...PROPS, tenant: "beta" } }).hello())).toBe("papers-please vault: registry_mismatch");
     expect(await refusalOf(make({ props: { ...PROPS, deployment: "ghost" } }).hello())).toBe("papers-please vault: registry_mismatch");
-    expect(await refusalOf(make({ props: { ...PROPS, contract: 3 } }).hello())).toBe("papers-please vault: contract_mismatch");
+    expect(await refusalOf(make({ props: { ...PROPS, contract: VAULT_CONTRACT + 1 } }).hello())).toBe("papers-please vault: contract_mismatch");
     expect(await refusalOf(make({ props: null }).hello())).toBe("papers-please vault: registry_mismatch");
     const events = auditLines().map((l) => [l.event, l.code]);
     expect(events).toEqual([
@@ -1146,7 +1183,7 @@ describe("Connect readiness (C6, C7, C8, N5)", () => {
     await refusalOf(make({ ready: "cold", ...invalidConfig }).hello());
     await refusalOf(make({ ready: "cold", ...invalidConfig }).listEntries(LIST));
     await refusalOf(make({ ready: "cold", ...invalidConfig }).release(RELEASE));
-    for (const props of [{ ...PROPS, tenant: "beta" }, { ...PROPS, contract: 3 }, null]) {
+    for (const props of [{ ...PROPS, tenant: "beta" }, { ...PROPS, contract: VAULT_CONTRACT + 1 }, null]) {
       await refusalOf(make({ ready: "cold", props }).listEntries(LIST));
       await refusalOf(make({ ready: "cold", props }).release(RELEASE));
     }
@@ -1350,5 +1387,307 @@ describe("credentialed readiness (VB-24, R27)", () => {
     expect(w.fake.control.bodiesRead()[0]).toContain(w.canary);
     expect(seen.join("\n")).not.toContain(w.canary);
     expect(spies.lines.join("\n")).not.toContain(w.canary);
+  });
+});
+
+describe("releaseSet (RS-11)", () => {
+  const SITE = "example.com";
+  const HOST2 = "login.example.com";
+  const REF2 = "zzzzzzzzzzzzzzzzzzzzzzzzzz";
+  const SECRET2 = "second-secret-that-must-not-leak";
+  const ENTRIES = [
+    { host: HOST, ref: REF },
+    { host: HOST2, ref: REF2, version: "7" },
+  ];
+  const SET = {
+    caller: ALICE,
+    grantId: "G".repeat(22),
+    capability: "browser:login",
+    target: { kind: "site" as const, value: SITE },
+    entries: ENTRIES,
+  };
+  const grant = Date.parse(GRANT_EXPIRES);
+
+  /** Each entry's material: its own value and a locator for its own host. */
+  function setMaterial(over: Record<string, Loose<SecretMaterial>> = {}) {
+    return async (ref: string): Promise<SecretMaterial> => {
+      if (ref === REF) return material({ fields: [{ name: "password", value: SECRET, kind: "password" }], ...over[REF] });
+      return material({ fields: [{ name: "password", value: SECRET2, kind: "password" }], version: "7", locators: [{ host: HOST2, match: "exact" }], ...over[REF2] });
+    };
+  }
+
+  function leaksIn(text: string): string[] {
+    return [SECRET, SECRET2, HOST, HOST2, SITE, REF, REF2, "alice@example.com", SET.grantId].filter((s) => text.includes(s));
+  }
+
+  it("a valid set releases every entry in request order with one lease and the smallest notAfter", async () => {
+    const r = await make({ materialFor: setMaterial({ [REF]: { notAfter: grant - 120_000 }, [REF2]: { notAfter: grant - 60_000 } }) }).releaseSet(SET);
+    expect(r).toEqual({
+      ok: true,
+      entries: [
+        { host: HOST, ref: REF, fields: [{ name: "password", value: SECRET, kind: "password" }], locators: [{ host: HOST, match: "exact" }] },
+        { host: HOST2, ref: REF2, fields: [{ name: "password", value: SECRET2, kind: "password" }], locators: [{ host: HOST2, match: "exact" }] },
+      ],
+      leaseSeconds: 15,
+      notAfter: grant - 120_000,
+    });
+    // with no material expiry, the grant's
+    expect(await make({ materialFor: setMaterial() }).releaseSet(SET)).toMatchObject({ ok: true, notAfter: grant });
+    // the smallest is taken wherever it is: here on the second entry
+    expect(await make({ materialFor: setMaterial({ [REF]: { notAfter: grant - 60_000 }, [REF2]: { notAfter: grant - 120_000 } }) }).releaseSet(SET)).toMatchObject({
+      ok: true,
+      notAfter: grant - 120_000,
+    });
+    expect(spies.siteVerifierCalls[0]).toEqual({
+      tenant: "acme",
+      deployment: "browser-test",
+      principal: "alice@example.com",
+      sessionRef: ALICE.sessionRef,
+      grantId: SET.grantId,
+      capability: "browser:login",
+      target: { kind: "site", value: SITE },
+      entries: ENTRIES,
+      approverRef: TEST_APPROVER_REFS.alice,
+    });
+    expect(spies.verifierCalls).toEqual([]);
+    expect(spies.canServeCalls.slice(0, 2)).toEqual([
+      [REF, undefined],
+      [REF2, "7"],
+    ]);
+    expect(spies.fetchCalls.slice(0, 2).map((c) => [c.ref, c.opts])).toEqual([
+      [REF, {}],
+      [REF2, { version: "7" }],
+    ]);
+    expect(spies.order.slice(0, 5)).toEqual(["ready", "ready-settled:warm", "verify-site", "fetch", "fetch"]);
+  });
+
+  it("one entry whose locator does not cover its host refuses the whole set with locator_mismatch and returns no fields", async () => {
+    // the second entry's locator covers the first entry's host, not its own: checked per entry
+    const r = await make({ materialFor: setMaterial({ [REF2]: { locators: [{ host: HOST, match: "exact" }] } }) }).releaseSet(SET);
+    expect(r).toEqual({ ok: false, code: "locator_mismatch" });
+    expect(leaksIn(JSON.stringify(r) + spies.lines.join("\n"))).toEqual([]);
+  });
+
+  it("a grant that expires while the entries are fetched releases nothing: no_grant, or entry_inactive when an entry's limit passed, with one line (review F1)", async () => {
+    // the clock passes the grant's expiry during the second fetch
+    let t = NOW;
+    const pastGrant = async (ref: string) => {
+      if (ref === REF2) t = grant + 1;
+      return setMaterial()(ref);
+    };
+    const r = await make({ now: () => t, materialFor: pastGrant }).releaseSet(SET);
+    expect(r).toEqual({ ok: false, code: "no_grant" });
+    // exactly at the expiry is expired too
+    t = NOW;
+    const atGrant = async (ref: string) => {
+      if (ref === REF2) t = grant;
+      return setMaterial()(ref);
+    };
+    expect(await make({ now: () => t, materialFor: atGrant }).releaseSet(SET)).toEqual({ ok: false, code: "no_grant" });
+    // the clock passes an entry's own limit (before the grant's) during the fetch
+    t = NOW;
+    const pastEntry = async (ref: string) => {
+      if (ref === REF2) t = NOW + 61_000;
+      return setMaterial({ [REF]: { notAfter: NOW + 60_000 } })(ref);
+    };
+    expect(await make({ now: () => t, materialFor: pastEntry }).releaseSet(SET)).toEqual({ ok: false, code: "entry_inactive" });
+    const lines = auditLines();
+    expect(lines.map((l) => [l.event, l.code])).toEqual([
+      ["vault.release-set", "no_grant"],
+      ["vault.release-set", "no_grant"],
+      ["vault.release-set", "entry_inactive"],
+    ]);
+    expect(leaksIn(spies.lines.join("\n"))).toEqual([]);
+  });
+
+  it("on the single release, a grant that expires during the fetch releases nothing: no_grant, with one line (review F1)", async () => {
+    let t = NOW;
+    const pastGrant = async () => {
+      t = grant + 1;
+      return material();
+    };
+    expect(await make({ now: () => t, material: pastGrant }).release(RELEASE)).toEqual({ ok: false, code: "no_grant" });
+    t = NOW;
+    const pastEntry = async () => {
+      t = NOW + 61_000;
+      return material({ notAfter: NOW + 60_000 });
+    };
+    expect(await make({ now: () => t, material: pastEntry }).release(RELEASE)).toEqual({ ok: false, code: "entry_inactive" });
+    // the control: a clock still before both limits releases
+    t = NOW;
+    expect((await make({ now: () => t, material: async () => ((t = grant - 1), material()) }).release(RELEASE)).ok).toBe(true);
+    expect(auditLines().map((l) => [l.event, l.code])).toEqual([
+      ["vault.release", "no_grant"],
+      ["vault.release", "entry_inactive"],
+      ["vault.release", "ok"],
+    ]);
+    expect(spies.lines.join("\n")).not.toContain(SECRET);
+  });
+
+  it("one entry not found refuses the whole set with not_found", async () => {
+    const materialFor = async (ref: string) => {
+      if (ref === REF2) throw new VaultError("not_found");
+      return setMaterial()(ref);
+    };
+    expect(await make({ materialFor }).releaseSet(SET)).toEqual({ ok: false, code: "not_found" });
+    // a version the vault no longer holds on one entry
+    expect(await make({ materialFor: setMaterial({ [REF2]: { version: "8" } }) }).releaseSet(SET)).toEqual({ ok: false, code: "not_found" });
+    // any other value check on one entry refuses the whole set too
+    expect(await make({ materialFor: setMaterial({ [REF2]: { fields: [{ name: "password", value: "short", kind: "password" }] } }) }).releaseSet(SET)).toEqual({ ok: false, code: "too_short" });
+    expect(await make({ materialFor: setMaterial({ [REF]: { notAfter: NOW - 1 } }) }).releaseSet(SET)).toEqual({ ok: false, code: "entry_inactive" });
+    expect(leaksIn(spies.lines.join("\n"))).toEqual([]);
+  });
+
+  it("a host the adapter cannot serve refuses the set before the verifier is called", async () => {
+    for (const canServe of [(ref: string) => ref !== REF2, (ref: string) => (ref === REF2 ? "yes" : true), (ref: string) => {
+      if (ref === REF2) throw new Error("no");
+      return true;
+    }]) {
+      expect(await make({ canServe }).releaseSet(SET)).toEqual({ ok: false, code: "unavailable" });
+    }
+    expect(spies.siteVerifierCalls).toEqual([]);
+    expect(spies.readyCalls).toEqual([]);
+    expect(spies.fetchCalls).toEqual([]);
+    // no adapter, and no scope
+    expect(await make({ adapterFor: withReady(() => undefined) }).releaseSet(SET)).toEqual({ ok: false, code: "unavailable" });
+    expect(await make().releaseSet({ ...SET, caller: { ...ALICE, principal: "mallory@example.com" } })).toEqual({ ok: false, code: "no_grant" });
+    expect(spies.siteVerifierCalls).toEqual([]);
+  });
+
+  it("a ready timeout answers unavailable with the 5 second hint and the verifier is never called", async () => {
+    expect(await make({ ready: "timeout" }).releaseSet(SET)).toEqual({ ok: false, code: "unavailable", retryAfterSeconds: CONNECT_READY_RETRY_AFTER_S });
+    expect(spies.siteVerifierCalls).toEqual([]);
+  });
+
+  it("a host outside the site is refused as invalid before the verifier is called", async () => {
+    for (const entries of [
+      [{ host: "app.example.org", ref: REF }, { host: HOST2, ref: REF2 }],
+      [{ host: "badexample.com", ref: REF }, { host: HOST2, ref: REF2 }],
+    ]) {
+      expect(await refusalOf(make().releaseSet({ ...SET, entries }))).toBe("papers-please vault: invalid_request");
+    }
+    expect(await refusalOf(make().releaseSet({ ...SET, target: { kind: "site", value: "example.org" } }))).toBe("papers-please vault: invalid_request");
+    expect(spies.siteVerifierCalls).toEqual([]);
+    expect(spies.readyCalls).toEqual([]);
+    expect(auditLines().map((l) => [l.event, l.code])).toEqual([
+      ["vault.release-set", "invalid_request"],
+      ["vault.release-set", "invalid_request"],
+      ["vault.release-set", "invalid_request"],
+    ]);
+  });
+
+  it("an unsorted, duplicate or single-entry set is refused", async () => {
+    for (const entries of [[ENTRIES[1]!, ENTRIES[0]!], [ENTRIES[0]!, ENTRIES[0]!], [ENTRIES[0]!], []]) {
+      expect(await refusalOf(make().releaseSet({ ...SET, entries })), JSON.stringify(entries)).toBe("papers-please vault: invalid_request");
+    }
+    expect(spies.siteVerifierCalls).toEqual([]);
+  });
+
+  it("verifier refuse and malformed give no_grant; throw, hang and an approvals build without verifySiteRelease give unavailable; nothing is fetched", async () => {
+    expect(await make({ siteVerifier: "refuse" }).releaseSet(SET)).toEqual({ ok: false, code: "no_grant" });
+    expect(await make({ siteVerifier: "malformed" }).releaseSet(SET)).toEqual({ ok: false, code: "no_grant" });
+    expect(await make({ siteVerifier: async () => ({ ok: false, code: "not_found" }) }).releaseSet(SET)).toEqual({ ok: false, code: "no_grant" });
+    expect(await make({ siteVerifier: "throw" }).releaseSet(SET)).toEqual({ ok: false, code: "unavailable" });
+    expect(await make({ siteVerifier: "hang" }).releaseSet(SET)).toEqual({ ok: false, code: "unavailable" });
+    expect(await make({ siteVerifier: "missing" }).releaseSet(SET)).toEqual({ ok: false, code: "unavailable" });
+    expect(spies.fetchCalls).toEqual([]);
+    expect(spies.lines.join("\n")).not.toContain(SECRET);
+  });
+
+  it("the verifier's too_many_live_hosts reaches the caller with retryAfterSeconds, on releaseSet and on release", async () => {
+    const cap = (retryAfterSeconds: unknown) => async () => ({ ok: false, code: "too_many_live_hosts", retryAfterSeconds });
+    expect(await make({ siteVerifier: cap(42) }).releaseSet(SET)).toEqual({ ok: false, code: "too_many_live_hosts", retryAfterSeconds: 42 });
+    expect(await make({ verifier: cap(42) }).release(RELEASE)).toEqual({ ok: false, code: "too_many_live_hosts", retryAfterSeconds: 42 });
+    expect(spies.fetchCalls).toEqual([]);
+  });
+
+  it("the vault clamps the verifier's retryAfterSeconds to a whole number of seconds in 1..3600, on releaseSet and on release", async () => {
+    const cap = (retryAfterSeconds: unknown) => async () => ({ ok: false, code: "too_many_live_hosts", retryAfterSeconds });
+    const cases: Array<[number, number]> = [
+      [1, 1],
+      [3600, 3600],
+      [0, 1],
+      [-0, 1],
+      [-5, 1],
+      [0.2, 1],
+      [1.5, 2],
+      [3599.01, 3600],
+      [3601, 3600],
+      [1e12, 3600],
+      [Number.POSITIVE_INFINITY, 3600],
+      [Number.NEGATIVE_INFINITY, 1],
+    ];
+    for (const [given, clamped] of cases) {
+      expect(await make({ siteVerifier: cap(given) }).releaseSet(SET), `set ${given}`).toEqual({ ok: false, code: "too_many_live_hosts", retryAfterSeconds: clamped });
+      expect(await make({ verifier: cap(given) }).release(RELEASE), `single ${given}`).toEqual({ ok: false, code: "too_many_live_hosts", retryAfterSeconds: clamped });
+    }
+    // a cap refusal without a usable retry-after, or with an inherited code, is not a well-formed answer: no_grant
+    const malformed: Array<() => Promise<unknown>> = [
+      cap(undefined),
+      cap(Number.NaN),
+      cap("10"),
+      cap(null),
+      async () => ({ ok: false, code: "too_many_live_hosts" }),
+      async () => Object.assign(Object.create({ code: "too_many_live_hosts" }), { ok: false, retryAfterSeconds: 10 }),
+      async () => ({ ok: "false", code: "too_many_live_hosts", retryAfterSeconds: 10 }),
+    ];
+    for (const answer of malformed) {
+      expect(await make({ siteVerifier: answer }).releaseSet(SET)).toEqual({ ok: false, code: "no_grant" });
+      expect(await make({ verifier: answer }).release(RELEASE)).toEqual({ ok: false, code: "no_grant" });
+    }
+    expect(spies.fetchCalls).toEqual([]);
+  });
+
+  it("a releaseSet call writes exactly one vault.release-set line on success and exactly one on each refusal", async () => {
+    const calls: Array<() => Promise<unknown>> = [
+      () => make({ materialFor: setMaterial() }).releaseSet(SET),
+      () => make({ materialFor: setMaterial({ [REF2]: { locators: [{ host: HOST, match: "exact" }] } }) }).releaseSet(SET),
+      () => make({ siteVerifier: async () => ({ ok: false, code: "too_many_live_hosts", retryAfterSeconds: 9 }) }).releaseSet(SET),
+      () => make({ siteVerifier: "refuse" }).releaseSet(SET),
+      () => make({ siteVerifier: "throw" }).releaseSet(SET),
+      () => make({ canServe: () => false }).releaseSet(SET),
+      () => make({ ready: "timeout" }).releaseSet(SET),
+      () => make().releaseSet({ ...SET, caller: { ...ALICE, principal: "mallory@example.com" } }),
+      () => make().releaseSet({ ...SET, entries: [ENTRIES[0]!] }).catch(() => undefined),
+      () => make({ materialFor: async () => Promise.reject(new VaultError("unavailable")) }).releaseSet(SET),
+      // an unexpected throw after validation (V4): a material whose every property read throws
+      () =>
+        make({
+          materialFor: async () =>
+            new Proxy({} as SecretMaterial, {
+              getOwnPropertyDescriptor() {
+                throw new Error(`trap: ${SECRET}`);
+              },
+            }),
+        }).releaseSet(SET),
+    ];
+    for (const [i, call] of calls.entries()) {
+      spies.lines = [];
+      await call();
+      const lines = auditLines();
+      expect(lines.map((l) => l.event), `call ${i}`).toEqual(["vault.release-set"]);
+    }
+    // the unexpected throw answers unavailable, and its text reaches neither the answer nor the line
+    spies.lines = [];
+    const throwing = new Proxy({} as SecretMaterial, {
+      getOwnPropertyDescriptor() {
+        throw new Error(`trap: ${SECRET}`);
+      },
+    });
+    expect(await make({ materialFor: async () => throwing }).releaseSet(SET)).toEqual({ ok: false, code: "unavailable" });
+    expect(auditLines().map((l) => [l.event, l.code])).toEqual([["vault.release-set", "unavailable"]]);
+    expect(spies.lines.join("\n")).not.toContain(SECRET);
+  });
+
+  it("the line carries setRef, siteRef and count and no host in clear", async () => {
+    const setRef = await siteReleaseSetRefOf(SITE, ENTRIES);
+    await make({ materialFor: setMaterial() }).releaseSet(SET);
+    await make({ siteVerifier: async () => ({ ok: false, code: "too_many_live_hosts", retryAfterSeconds: 9 }) }).releaseSet(SET);
+    const [ok, capped] = auditLines();
+    expect(ok).toMatchObject({ event: "vault.release-set", code: "ok", count: 2, setRef: await ref12(setRef), siteRef: await ref12(SITE) });
+    expect(Object.keys(ok!).sort()).toEqual(["code", "connect", "consumer", "count", "deployment", "event", "grantRef", "ms", "principalRef", "readyMs", "sessionRef", "setRef", "siteRef"]);
+    expect(capped).toMatchObject({ event: "vault.release-set", code: "too_many_live_hosts", count: 2, setRef: await ref12(setRef), siteRef: await ref12(SITE) });
+    expect(leaksIn(spies.lines.join("\n"))).toEqual([]);
+    expect(spies.lines.join("\n")).not.toContain(setRef.slice(0, 12));
   });
 });

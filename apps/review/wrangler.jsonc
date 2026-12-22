@@ -1,0 +1,83 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Review Worker (script review spec §5). It describes a script, or a
+  // provider request's Display, with a pinned model and judges it
+  // against the agent's stated intent. Its one caller is the approvals
+  // Worker, through a service binding to the named entrypoint ReviewApi
+  // (approvals-dev binds review-dev; production approvals binds review, so
+  // deploy this Worker before it). It reviews only: no
+  // result of it approves, releases or signs anything.
+  //
+  // Top level is production ("review", deployed with no --env); "env.dev" is
+  // a full copy for review-dev. No route and no workers.dev or preview URL:
+  // the default handler answers 404 to every fetch, and ReviewApi is
+  // reachable only by a Worker that binds it. No compatibility_flags (G11).
+  //
+  // Bindings: REVIEW_CACHE only (KV, 30-day result cache). It holds no vault
+  // credential and binds no other Worker.
+  //
+  // Values that only exist after provisioning are literal placeholders the
+  // Worker refuses, so a deploy without them reviews nothing (every call
+  // answers not-reviewed / unavailable):
+  // - REVIEW_MODEL: PASTE_REVIEW_MODEL. Paste the identifier of the pinned
+  //   model the runbook names (never an alias that can move). The loader refuses an empty or
+  //   PASTE_ value.
+  // - REVIEW_CACHE id: PASTE_REVIEW_CACHE_KV_ID. Paste the id of a KV
+  //   namespace created for this env (one per env, never shared).
+  //
+  // Secret (per env, never a var): ANTHROPIC_API_KEY, set by the operator
+  // with `wrangler secret put ANTHROPIC_API_KEY` (add `--env dev` for
+  // review-dev). Use a key of an Anthropic account with zero data retention
+  // and its own spend limit. Absent, empty or PASTE_ means every call
+  // answers not-reviewed / unavailable, with no request sent.
+  // Set no other ANTHROPIC_* var or secret on this Worker: with no flags the
+  // isolate's process.env holds its vars and secrets, and the Anthropic SDK
+  // reads ANTHROPIC_* names from it (the client pins the URL, key and log
+  // level and drops unknown headers, but nothing else should be there).
+  //
+  // Authentication (plan SR-D41): the client sends the key only in the
+  // x-api-key header, never as Authorization: Bearer, and never both. In a
+  // new deployment the key is unverified until used: the
+  // first post-deploy check is one real review call through
+  // approvals-dev, confirming it answers "reviewed" (not "unavailable").
+  //
+  // rules: .wasm imports are bundled as compiled modules (CompiledWasm):
+  // workerd refuses to compile wasm at run time, so the tree-sitter runtime
+  // and the four grammars it strips with (Python, JavaScript, TypeScript,
+  // TSX) reach the Worker as WebAssembly.Module values. Shell is never
+  // stripped, so tree-sitter-bash is not bundled.
+  //
+  // Observability is off, so nothing is stored.
+  // Our code writes no logs except fixed strip-status lines
+  // ("review: strip-…", no request content); dependencies (the SDK,
+  // the emscripten glue) may print fixed diagnostics, visible only in a live
+  // wrangler tail.
+  //
+  // Deploy review-dev before approvals-dev: approvals-dev's REVIEW service
+  // binding points at it, and the platform refuses an unresolved binding.
+  "name": "review",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "minify": true,
+  "workers_dev": false,
+  "preview_urls": false,
+  "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": false }],
+  "kv_namespaces": [{ "binding": "REVIEW_CACHE", "id": "PASTE_REVIEW_CACHE_KV_ID" }],
+  "vars": {
+    "REVIEW_MODEL": "PASTE_REVIEW_MODEL"
+  },
+  "observability": { "enabled": false },
+  "env": {
+    "dev": {
+      "name": "review-dev",
+      "minify": true,
+      "workers_dev": false,
+      "preview_urls": false,
+      "kv_namespaces": [{ "binding": "REVIEW_CACHE", "id": "PASTE_REVIEW_CACHE_KV_ID" }],
+      "vars": {
+        "REVIEW_MODEL": "PASTE_REVIEW_MODEL"
+      },
+      "observability": { "enabled": false }
+    }
+  }
+}

@@ -25,7 +25,7 @@
 #                            (Worker browser, tenant your-tenant, provider
 #                            browser) principal, the owner's Cloudflare user
 #                            id: the principalId of browser's first AUDIT
-#                            line (npx wrangler tail browser). Set, the vault
+#                            line (wrangler tail browser). Set, the vault
 #                            step registers browser as a consumer with the
 #                            owner's scope (step 9); unset, browser is left
 #                            out and every browser release stays refused.
@@ -200,7 +200,8 @@
 # pp mode (--pp-env-file; op mode, without it, is the default and is
 # unchanged). Every secret comes from one pp run per invocation, so one phone
 # approval: the script checks its inputs, then re-executes itself once as
-#   pp run --env-file=<temporary .pp.env> --pass-env=VAULT_PROD_PP_MARKER
+#   pp run --env-file=<temporary .pp.env> --intent=<what the steps do>
+#     --pass-env=VAULT_PROD_PP_MARKER
 #     --pass-env=VAULT_PROD_PATH --pass-env=CLOUDFLARE_ACCOUNT_ID
 #     [--pass-env=APPROVER_REF --pass-env=CONNECT_VAULT_ID
 #      --pass-env=BROWSER_PRINCIPAL, each when set] -- <this script> <args>
@@ -259,13 +260,19 @@ case "$0" in */*) ;; *) echo "error: run this script by its path (such as ./$0),
 # JWK and the references), allexport and noglob, and a set BASH_ENV or ENV,
 # before anything else; it un-exports SHELLOPTS so no bash child imports this
 # script's options, unsets CDPATH, and starts DRY_RUN and ASSUME_YES at 0.
-# shellcheck source-path=SCRIPTDIR source=lib/common.sh
-. "$(dirname "$0")/lib/common.sh"
+# Sourced from the checkout's root by its literal path, then back to the
+# directory the script was started in. CDPATH would send a relative cd
+# elsewhere.
+START_DIR="$PWD"
+unset CDPATH
+cd "$(dirname "$0")/../.."
+# shellcheck source-path=SCRIPTDIR/../.. source=scripts/upgrade/lib/common.sh
+. scripts/upgrade/lib/common.sh
+cd "$START_DIR"
 
-INFRA_ENV="infra/.env"
+INFRA_ENV=infra/.env
 TARGETS=(-target=module.approvals_your_tenant_prod -target=cloudflare_ruleset.device_ratelimit)
-KEYGEN="scripts/upgrade/lib/pp-release-key.mjs"
-PUBLIC_FILE="apps/vault/.pp-release-key.public.prod"
+PUBLIC_FILE=apps/vault/.pp-release-key.public.prod
 # Exists only between a release-key put and its rename: a leftover means the
 # prod vault may hold a key the public file does not match. Gitignored by
 # the .pp-release-key.public* pattern.
@@ -282,8 +289,7 @@ APP_NAME="vault-connectcontainer"
 # being infra/create-infra-token.sh's (H3; the helper's pp_is_account_image).
 REGISTRY="registry.cloudflare.com"
 IMAGE_NAME="vault-connect"
-CHECK="infra/modules/approvals/access/check.sh"
-RUNBOOK="docs/runbooks/vault-prod-bringup.md"
+RUNBOOK=docs/runbooks/vault-prod-bringup.md
 STEPS="preflight tests access paste-check release-key session token approvals vault check"
 
 DRY_RUN=0
@@ -297,6 +303,9 @@ ASSUME_YES=0
 PP_ENV_FILE=""
 PP_TFVARS=""
 CHILD_ARGS=()
+add_child_arg() {
+  CHILD_ARGS[${#CHILD_ARGS[@]}]="$1"
+}
 
 # A path made absolute against the directory the script was started in.
 abs_path() {
@@ -331,33 +340,35 @@ check_pp_marker() {
 }
 
 for arg in "$@"; do
+  # The two paths, made absolute for the child.
+  case "$arg" in --pp-env-file=?*)
+    PP_ENV_FILE="$(abs_path "${arg#--pp-env-file=}")"
+    add_child_arg "--pp-env-file=$PP_ENV_FILE"
+    continue
+    ;;
+  esac
+  case "$arg" in --pp-tfvars=?*)
+    PP_TFVARS="$(abs_path "${arg#--pp-tfvars=}")"
+    add_child_arg "--pp-tfvars=$PP_TFVARS"
+    continue
+    ;;
+  esac
   case "$arg" in
     --help | -h) pp_usage; exit 0 ;;
     --dry-run) DRY_RUN=1 ;;
-    --pp-env-file=?*)
-      PP_ENV_FILE="$(abs_path "${arg#--pp-env-file=}")"
-      CHILD_ARGS[${#CHILD_ARGS[@]}]="--pp-env-file=$PP_ENV_FILE"
-      continue
-      ;;
-    --pp-tfvars=?*)
-      PP_TFVARS="$(abs_path "${arg#--pp-tfvars=}")"
-      CHILD_ARGS[${#CHILD_ARGS[@]}]="--pp-tfvars=$PP_TFVARS"
-      continue
-      ;;
     --rotate-release-key) ROTATE_KEY=1 ;;
     --rotate-session) ROTATE_SESSION=1 ;;
     --rotate-token) ROTATE_TOKEN=1 ;;
     --yes) ASSUME_YES=1 ;;
     --step=*)
       ONLY_STEP="${arg#--step=}"
-      case " $STEPS " in
-        *" $ONLY_STEP "*) ;;
+      case " $STEPS " in *" $ONLY_STEP "*) ;;
         *) echo "unknown argument: $arg (steps: $STEPS)" >&2; exit 2 ;;
       esac
       ;;
     *) echo "unknown argument: $arg (see --help)" >&2; exit 2 ;;
   esac
-  CHILD_ARGS[${#CHILD_ARGS[@]}]="$arg"
+  add_child_arg "$arg"
 done
 if [ -n "$PP_TFVARS" ] && [ -z "$PP_ENV_FILE" ]; then
   echo "--pp-tfvars is for pp mode only (with --pp-env-file); op mode takes the tofu inputs from the op run env files" >&2
@@ -616,11 +627,27 @@ pp_run_env_lines() {
   if [ "$PP_NEED_TOKEN" = 1 ]; then printf '%s=%s\n' CONNECT_TOKEN "$TOKEN_REF"; fi
 }
 
+# The pp run's --intent (pp refuses a run without one): one plain sentence
+# saying what this invocation does remotely, shown on the phone.
+pp_intent() {
+  case "$ONLY_STEP" in
+    "") printf '%s\n' "Upgrade production with vault-prod.sh: apply the Access settings with tofu, set the release signing key, put the 1Password Connect credentials and token into the vault Worker, deploy the approvals and vault Workers with pp device release turned on for tenant your-tenant, and check them" ;;
+    access) printf '%s\n' "Apply the production Access settings with tofu (vault-prod.sh step access)" ;;
+    release-key) printf '%s\n' "Set the production release signing key on the vault Worker (vault-prod.sh step release-key)" ;;
+    session) printf '%s\n' "Put the 1Password Connect credentials into the production vault Worker (vault-prod.sh step session)" ;;
+    token) printf '%s\n' "Put the 1Password Connect token into the production vault Worker (vault-prod.sh step token)" ;;
+    approvals) printf '%s\n' "Deploy the production approvals Worker with wrangler and set its release public key (DEVICE_SERVER_KEYS), which turns pp device release on for tenant your-tenant (vault-prod.sh step approvals)" ;;
+    vault) printf '%s\n' "Deploy the production vault Worker with wrangler and set its device release config and owner device scope, plus the browser consumer when BROWSER_PRINCIPAL is set, which turns pp device release on for tenant your-tenant (vault-prod.sh step vault)" ;;
+    check) printf '%s\n' "Check the production approvals and vault Workers (vault-prod.sh step check)" ;;
+    *) printf '%s\n' "Run the production checks of vault-prod.sh step $ONLY_STEP" ;;
+  esac
+}
+
 # The parent: checks everything it can before the phone is asked, then runs
 # this script once under pp run (one approval) and exits with its status. In
 # a dry run it prints that line and the steps go on, printing only.
 run_under_pp() {
-  local nonce rc=0 n self names pass
+  local nonce rc=0 n self names pass intent
   # pp passes these names from its own environment to the child (shown on the phone, values not).
   pass=(--pass-env=VAULT_PROD_PP_MARKER --pass-env=VAULT_PROD_PATH --pass-env=CLOUDFLARE_ACCOUNT_ID)
   self="$ROOT/scripts/upgrade/${0##*/}"
@@ -636,9 +663,10 @@ run_under_pp() {
     if [ -n "${!n+x}" ]; then pass[${#pass[@]}]="--pass-env=$n"; fi
   done
   names="$(pp_released_names)"
+  intent="$(pp_intent)"
   if [ "$DRY_RUN" = 1 ]; then
     echo "dry run: a real run executes the steps below inside one pp run (one phone approval), releasing $names:"
-    echo "+ pp run --env-file=<temporary .pp.env> ${pass[*]} -- $self ${CHILD_ARGS[*]:-}"
+    echo "+ pp run --env-file=<temporary .pp.env> --intent='$intent' ${pass[*]} -- $self ${CHILD_ARGS[*]:-}"
     return 0
   fi
   # The same base check_pp_marker derives: TMPDIR without its trailing slash
@@ -656,9 +684,9 @@ run_under_pp() {
     umask 077
     printf '%s\n' "$nonce" >"$PP_RUN_DIR/marker"
   ) || pp_die "cannot write the pp run marker"
-  echo "+ pp run --env-file=$PP_RUN_DIR/run.pp.env ${pass[*]} -- $self ${CHILD_ARGS[*]:-}"
+  echo "+ pp run --env-file=$PP_RUN_DIR/run.pp.env --intent='$intent' ${pass[*]} -- $self ${CHILD_ARGS[*]:-}"
   echo "one phone approval releases $names; every step below runs inside it"
-  VAULT_PROD_PP_MARKER="$PP_RUN_DIR/marker:$nonce" VAULT_PROD_PATH="$PATH" CLOUDFLARE_ACCOUNT_ID="$PP_ACCOUNT_ID" pp run --env-file="$PP_RUN_DIR/run.pp.env" "${pass[@]}" -- "$self" ${CHILD_ARGS[@]+"${CHILD_ARGS[@]}"} || rc=$?
+  VAULT_PROD_PP_MARKER="$PP_RUN_DIR/marker:$nonce" VAULT_PROD_PATH="$PATH" CLOUDFLARE_ACCOUNT_ID="$PP_ACCOUNT_ID" pp run --env-file="$PP_RUN_DIR/run.pp.env" --intent="$intent" "${pass[@]}" -- "$self" ${CHILD_ARGS[@]+"${CHILD_ARGS[@]}"} || rc=$?
   if [ "$rc" != 0 ]; then echo "error: the pp run ended with exit $rc (see above)" >&2; fi
   exit "$rc"
 }
@@ -724,7 +752,13 @@ check_browser_principal() {
   ); then
     return 0
   fi
-  pp_refuse "BROWSER_PRINCIPAL is not a principal (1 to 256 printable ASCII characters, no quote or backslash, no space at either end): set it to the principalId of browser's first AUDIT line (npx wrangler tail browser), or unset it to leave browser's scope out"
+  pp_refuse "BROWSER_PRINCIPAL is not a principal (1 to 256 printable ASCII characters, no quote or backslash, no space at either end): set it to the principalId of browser's first AUDIT line (wrangler tail browser), or unset it to leave browser's scope out"
+}
+
+# A wrangler config as plain JSON: comments outside strings are stripped by
+# the helper's PP_JSONC_JS.
+config_json() {
+  node -e "$PP_JSONC_JS"'process.stdout.write(out);' "$1"
 }
 
 # The vault config, read as JSONC (comments outside strings are stripped),
@@ -733,7 +767,6 @@ check_browser_principal() {
 # word in the top level's values and keys, env left out, space separated)
 # TOP_ROUTE (1 when the top level's routes name the prod device route) and
 # TOP_NAME and DEV_NAME (the two Worker names).
-# The comment stripper is the helper's PP_JSONC_JS.
 TOP_IMAGE=""
 DEV_IMAGE=""
 TOP_PASTES=""
@@ -742,18 +775,8 @@ TOP_NAME=""
 DEV_NAME=""
 read_vault_config() {
   local out
-  out="$(node -e "$PP_JSONC_JS"'const cfg = JSON.parse(out);
-if (cfg === null || typeof cfg !== "object") process.exit(1);
-const dev = cfg.env?.dev;
-if (dev === null || typeof dev !== "object") process.exit(1);
-const imageOf = (e) => { const v = e.containers?.[0]?.images?.connect?.image ?? ""; if (typeof v !== "string" || /[\n\r]/.test(v)) process.exit(1); return v; };
-const { env, ...top } = cfg;
-const pastes = [...new Set(JSON.stringify(top).match(/PASTE_[A-Za-z0-9_]*/g) ?? [])].sort();
-const name = (e) => (typeof e.name === "string" && /^[a-z0-9-]+$/.test(e.name) ? e.name : process.exit(1));
-const route = Array.isArray(top.routes) && top.routes.some((r) => r !== null && typeof r === "object" && r.pattern === process.argv[2]) ? "1" : "0";
-// The final "." keeps a trailing empty value from being stripped by command substitution.
-process.stdout.write([imageOf(top), imageOf(dev), pastes.join(" "), route, name(top), name(dev), "."].join("\n") + "\n");
-' "$VAULT_CONFIG" "$DEVICE_ROUTE")" || pp_die "cannot read apps/vault/wrangler.jsonc"
+  out="$(config_json "$VAULT_CONFIG" | node scripts/upgrade/lib/wrangler-values.mjs vault "$DEVICE_ROUTE")" \
+    || pp_die "cannot read apps/vault/wrangler.jsonc"
   TOP_IMAGE="$(printf '%s\n' "$out" | sed -n 1p)"
   DEV_IMAGE="$(printf '%s\n' "$out" | sed -n 2p)"
   TOP_PASTES="$(printf '%s\n' "$out" | sed -n 3p)"
@@ -782,15 +805,9 @@ require_pasted() {
 }
 
 # The approvals top level's VAPID public key, team domain and aud, one per
-# line, then ".". The comment stripper is the helper's PP_JSONC_JS.
+# line, then ".".
 read_approvals_values() {
-  node -e "$PP_JSONC_JS"'const vars = JSON.parse(out).vars;
-const id = JSON.parse(vars.TENANTS)[process.argv[2]].identity;
-for (const v of [vars.VAPID_PUBLIC_KEY, id.teamDomain, id.aud]) {
-  if (typeof v !== "string" || v.includes("\n")) process.exit(1);
-}
-process.stdout.write([vars.VAPID_PUBLIC_KEY, id.teamDomain, id.aud, "."].join("\n") + "\n");
-' "$APPROVALS_CONFIG" "$TENANT"
+  config_json "$APPROVALS_CONFIG" | node scripts/upgrade/lib/wrangler-values.mjs approvals "$TENANT"
 }
 
 # The prod vault's secret names, one per line, into SECRET_NAMES (never
@@ -849,7 +866,7 @@ base_deploy() {
 
 # Validates the public file and prints "fingerprint XXXX-…" (PROTOCOL §5).
 check_public() {
-  node "$KEYGEN" check "$PUBLIC_FILE" || pp_die "$PUBLIC_FILE is not a valid release key public file; re-run with --step=release-key --rotate-release-key (enrolled pp devices must enrol again)"
+  node scripts/upgrade/lib/pp-release-key.mjs check "$PUBLIC_FILE" || pp_die "$PUBLIC_FILE is not a valid release key public file; re-run with --step=release-key --rotate-release-key (enrolled pp devices must enrol again)"
 }
 
 # DEVICE_SERVER_KEYS (approvals) and DEVICE_RELEASE (vault) from the public
@@ -929,7 +946,7 @@ step_preflight() {
   fi
   cat <<EOF
 
-Before phase D (C21; $RUNBOOK §0), each must be true:
+Before phase D (C21, $RUNBOOK §0), each must be true:
   - phase B's exit checklist is ticked (dev ran this image and these steps)
   - U7's rulings are recorded: D56 accepted for prod, D60(a)/D62(a) and
     D63(b)/D64(g)(2) accepted as risks
@@ -950,9 +967,9 @@ EOF
 From Papers Please (pp run: this whole run is one pp run, one phone
 approval), each into one secret of the prod vault Worker over stdin only
 (never printed, never in a file or an argv):
-  ${CREDENTIALS_REF:-CONNECT_CREDENTIALS, as pp released it}
+  from ${CREDENTIALS_REF:-CONNECT_CREDENTIALS, as pp released it}
     -> base64 -> secret OP_SESSION (the session step)
-  ${TOKEN_REF:-CONNECT_TOKEN, as pp released it}
+  from ${TOKEN_REF:-CONNECT_TOKEN, as pp released it}
     -> secret OP_TOKEN_U1, the slot u1 token (the token step)
 EOF
   else
@@ -960,15 +977,15 @@ EOF
 From 1Password (op read, on this machine, with your own session), each into
 one secret of the prod vault Worker over stdin only (never printed, never in
 a variable, a file or an argv):
-  ${CREDENTIALS_REF:-<CONNECT_CREDENTIALS_REF>}
+  from ${CREDENTIALS_REF:-<CONNECT_CREDENTIALS_REF>}
     -> base64 -> secret OP_SESSION (the session step)
-  ${TOKEN_REF:-<CONNECT_TOKEN_REF>}
+  from ${TOKEN_REF:-<CONNECT_TOKEN_REF>}
     -> secret OP_TOKEN_U1, the slot u1 token (the token step)
 EOF
   fi
   cat <<EOF
 Each is put only when the prod vault lacks it (--rotate-session,
---rotate-token). The release-key step makes $SECRET_NAME and writes its
+--rotate-token), and the release-key step makes $SECRET_NAME and writes its
 public half to $PUBLIC_FILE.
 
 Deploy order: tofu (the prod device bypass and the rate-limit rule), then the
@@ -994,22 +1011,22 @@ step_tests() {
 step_access() {
   local rc=0
   # pp mode: the tofu variables come from --pp-tfvars (op mode: the op run env files).
-  local var_file=()
+  local var_file=""
   if [ "$PP_SECRETS" = pp ]; then
     [ -n "$PP_TFVARS" ] || pp_refuse "the access step in pp mode needs --pp-tfvars=<file>: the tofu variables (see infra/README.md)" || return 0
-    var_file=("-var-file=$PP_TFVARS")
+    var_file="-var-file=$PP_TFVARS"
   fi
   pp_check_tofu_env || true
   run_tofu init
   if [ "$DRY_RUN" = 1 ]; then
-    run_tofu plan -detailed-exitcode "${TARGETS[@]}" ${var_file[@]+"${var_file[@]}"} "-out=<plan-file>"
+    run_tofu plan -detailed-exitcode "${TARGETS[@]}" ${var_file:+"$var_file"} "-out=<plan-file>"
     pp_confirm "Apply this plan?"
     run_tofu apply "<plan-file>"
     return 0
   fi
   WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vault-prod-upgrade.XXXXXX")"
   PLAN_FILE="$WORK_DIR/vault-prod.tfplan"
-  run_tofu plan -detailed-exitcode "${TARGETS[@]}" ${var_file[@]+"${var_file[@]}"} "-out=$PLAN_FILE" || rc=$?
+  run_tofu plan -detailed-exitcode "${TARGETS[@]}" ${var_file:+"$var_file"} "-out=$PLAN_FILE" || rc=$?
   case "$rc" in
     0) echo "no changes: nothing to apply"; return 0 ;;
     2) ;;
@@ -1034,14 +1051,14 @@ step_paste_check() {
   fi
   cat <<EOF
 
-Paste prod's image reference into the top level (production) of
-apps/vault/wrangler.jsonc, commit, then re-run this script:
+Paste prod's image reference into the top level (production) of the file
+named here, commit, then re-run this script:
 
-  containers[0].images.connect.image (top level)
+  in apps/vault/wrangler.jsonc, containers[0].images.connect.image (top level)
     now:  ${TOP_IMAGE:-<missing>}
     want: $REGISTRY/$(pp_account_id)/$IMAGE_NAME@sha256:<64 hex>
   Use an image dev has soaked: env.dev references ${DEV_IMAGE:-<missing>}
-  ($RUNBOOK); the top level may hold no PASTE_ value${TOP_PASTES:+ (now: $TOP_PASTES)}.
+  (see $RUNBOOK); the top level may hold no PASTE_ value${TOP_PASTES:+ (now: $TOP_PASTES)}.
 
 EOF
   pp_stop3 "paste-check: the top level of apps/vault/wrangler.jsonc does not reference a $IMAGE_NAME digest" || return 0
@@ -1056,9 +1073,9 @@ step_release_key() {
     list_vault_secrets may-create
     echo "(dry run: kept when the prod vault holds $SECRET_NAME and $PUBLIC_FILE exists, unless --rotate-release-key)"
     if [ "$PP_SECRETS" = pp ]; then
-      echo "+ node $KEYGEN generate --public-out $PUBLIC_NEW | pnpm --filter @apps/vault exec wrangler secret put $SECRET_NAME"
+      echo "+ node scripts/upgrade/lib/pp-release-key.mjs generate --public-out $PUBLIC_NEW | pnpm --filter @apps/vault exec wrangler secret put $SECRET_NAME"
     else
-      echo "+ node $KEYGEN generate --public-out $PUBLIC_NEW | op run --env-file=$OP_ENV_FILE -- pnpm --filter @apps/vault exec wrangler secret put $SECRET_NAME"
+      echo "+ node scripts/upgrade/lib/pp-release-key.mjs generate --public-out $PUBLIC_NEW | op run --env-file=$OP_ENV_FILE -- pnpm --filter @apps/vault exec wrangler secret put $SECRET_NAME"
     fi
     echo "+ mv $PUBLIC_NEW $PUBLIC_FILE (mode 0644)"
     return 0
@@ -1078,13 +1095,13 @@ step_release_key() {
   fi
   rm -f "$PUBLIC_NEW"
   if [ "$PP_SECRETS" = pp ]; then
-    echo "+ node $KEYGEN generate --public-out $PUBLIC_NEW | pnpm --filter @apps/vault exec wrangler secret put $SECRET_NAME"
+    echo "+ node scripts/upgrade/lib/pp-release-key.mjs generate --public-out $PUBLIC_NEW | pnpm --filter @apps/vault exec wrangler secret put $SECRET_NAME"
   else
-    echo "+ node $KEYGEN generate --public-out $PUBLIC_NEW | op run --env-file=$OP_ENV_FILE -- pnpm --filter @apps/vault exec wrangler secret put $SECRET_NAME"
+    echo "+ node scripts/upgrade/lib/pp-release-key.mjs generate --public-out $PUBLIC_NEW | op run --env-file=$OP_ENV_FILE -- pnpm --filter @apps/vault exec wrangler secret put $SECRET_NAME"
   fi
   # The private JWK lives only in this variable and on the pipe (printf is a
   # builtin, so it is never in an argv).
-  jwk="$(node "$KEYGEN" generate --public-out "$PUBLIC_NEW")" || {
+  jwk="$(node scripts/upgrade/lib/pp-release-key.mjs generate --public-out "$PUBLIC_NEW")" || {
     rm -f "$PUBLIC_NEW"
     pp_die "key generation failed"
   }
@@ -1203,7 +1220,7 @@ step_approvals() {
     fi
   done
   # The approvals Worker trusts teamDomain as the token issuer: refuse anything but a team origin.
-  if ! "$CHECK" --is-team-domain "$(printf '%s\n' "$cfg" | sed -n 2p)"; then
+  if ! infra/modules/approvals/access/check.sh --is-team-domain "$(printf '%s\n' "$cfg" | sed -n 2p)"; then
     pp_refuse "the prod teamDomain in apps/approvals/wrangler.jsonc is not a team origin; nothing was deployed" || return 0
   fi
   gate_single_step

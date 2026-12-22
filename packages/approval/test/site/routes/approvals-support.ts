@@ -290,6 +290,8 @@ export interface DevicePendingOptions {
   passEnv?: string[];
   /** Binding context entries (wire form). */
   context?: unknown[];
+  /** `pp run --no-masking` (#77): the binding's last member. */
+  masking?: "off";
 }
 
 /** A collected `git` context entry with a clean tree (wire form). */
@@ -325,6 +327,7 @@ export async function devicePending(s: UserState, o: DevicePendingOptions): Prom
     env: o.env ?? [{ name: "TOKEN", ref: "cf-prod", field: "credential" }],
     passEnv: o.passEnv ?? [],
     context: o.context ?? [],
+    ...(o.masking !== undefined ? { masking: o.masking } : {}),
   });
   if (!v.ok) throw new Error(v.code);
   const shown = await buildDeviceDisplay(v.binding, { name: "laptop", assurance });

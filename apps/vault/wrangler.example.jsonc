@@ -3,11 +3,11 @@
   // Vault Worker (design §5.10, §8.2; plan Q27, Q31, Q35, V8, V9, V13;
   // vault-backend plan C1-C4, C15, C16, C19, N1, N2, N4, N8).
   //
-  // Top level is production ("vault"). Its one public way in is the device
-  // release route on the prod tenant host (C19, phase 4b D2):
-  // approve-your-tenant.example.com/device/v1/release on its zone, no
-  // custom domain; workers_dev and preview_urls are false and every other
-  // path answers 404. CONSUMERS and SCOPES are committed empty ("{}"): as
+  // Top level is production ("vault"). Its public ways in are the device
+  // release and sign routes on the prod tenant host (C19, phase 4b D2;
+  // ssh-agent plan SB33): approve-your-tenant.example.com/device/v1/release
+  // and .../device/v1/sign on its zone, no custom domain; workers_dev and
+  // preview_urls are false and every other path answers 404. CONSUMERS and SCOPES are committed empty ("{}"): as
   // committed it refuses every consumer. codemode-mcp's prod browser
   // provider (deployment browser, tenant your-tenant, provider browser) is
   // enabled only by the prod upgrade script's vault step run with
@@ -16,12 +16,13 @@
   // stays refused.
   // DEVICE_RELEASE and DEVICE_SCOPES are committed empty and reach prod only
   // through the prod upgrade script's --var, so a deploy without the script
-  // serves no device: the release path answers 404 (4b D45, fail closed).
-  // The env.dev section is a full copy for vault-dev, with its own route on
-  // the dev tenant host.
+  // serves no device: the release and sign paths answer 404 (4b D45, fail
+  // closed). The env.dev section is a full copy for vault-dev, with its own
+  // routes on the dev tenant host.
   //
-  // Bindings: VERIFIER reaches the approvals Worker's GrantVerifierApi with
-  // props naming this deployment, which the approvals Worker checks against
+  // Bindings: VERIFIER reaches the approvals Worker's GrantVerifierApi (which
+  // also serves verifyDeviceSign, SB21) with props naming this deployment and
+  // the vault contract 3, which the approvals Worker checks against
   // its VERIFIERS registry; prod binds approvals, dev binds approvals-dev,
   // never crossed. In both envs CONNECT is the Durable Object class
   // ConnectContainer of this Worker (no script_name: never another script's
@@ -49,7 +50,9 @@
   // SQL, alarms or a snapshot (N1, C15); the SQLite backing is only what the
   // Containers platform requires of the class.
   //
-  // No compatibility_flags at all (G11).
+  // compatibility_flags is exactly ["webcrypto_modern_algorithms"] at the top
+  // level and in env.dev (D20, which amends G11 for the vault only): the SSH
+  // signer's ML-DSA-44 needs it. No other flag, and no other app has one.
   //
   // Workers Logs keeps the audit lines the Worker writes itself but no
   // invocation logs (R30), whose URL and headers would carry raw vault and
@@ -87,12 +90,16 @@
   "name": "vault",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["webcrypto_modern_algorithms"],
   "minify": true,
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "approve-your-tenant.example.com/device/v1/release", "zone_name": "example.com" }],
+  "routes": [
+    { "pattern": "approve-your-tenant.example.com/device/v1/release", "zone_name": "example.com" },
+    { "pattern": "approve-your-tenant.example.com/device/v1/sign", "zone_name": "example.com" }
+  ],
   "services": [
-    { "binding": "VERIFIER", "service": "approvals", "entrypoint": "GrantVerifierApi", "props": { "contract": 2, "deployment": "vault" } }
+    { "binding": "VERIFIER", "service": "approvals", "entrypoint": "GrantVerifierApi", "props": { "contract": 3, "deployment": "vault" } }
   ],
   "containers": [{ "class_name": "ConnectContainer", "scheduling_policy": "durable_object", "images": { "connect": { "image": "PASTE_CONNECT_IMAGE" } } }],
   "durable_objects": { "bindings": [{ "name": "CONNECT", "class_name": "ConnectContainer" }] },
@@ -110,12 +117,16 @@
   "env": {
     "dev": {
       "name": "vault-dev",
+      "compatibility_flags": ["webcrypto_modern_algorithms"],
       "minify": true,
       "workers_dev": false,
       "preview_urls": false,
-      "routes": [{ "pattern": "approve-your-tenant-dev.example.com/device/v1/release", "zone_name": "example.com" }],
+      "routes": [
+        { "pattern": "approve-your-tenant-dev.example.com/device/v1/release", "zone_name": "example.com" },
+        { "pattern": "approve-your-tenant-dev.example.com/device/v1/sign", "zone_name": "example.com" }
+      ],
       "services": [
-        { "binding": "VERIFIER", "service": "approvals-dev", "entrypoint": "GrantVerifierApi", "props": { "contract": 2, "deployment": "vault-dev" } }
+        { "binding": "VERIFIER", "service": "approvals-dev", "entrypoint": "GrantVerifierApi", "props": { "contract": 3, "deployment": "vault-dev" } }
       ],
       "containers": [{ "class_name": "ConnectContainer", "scheduling_policy": "durable_object", "images": { "connect": { "image": "PASTE_CONNECT_IMAGE" } } }],
       "durable_objects": { "bindings": [{ "name": "CONNECT", "class_name": "ConnectContainer" }] },

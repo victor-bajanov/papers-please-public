@@ -12,37 +12,64 @@
  * - `DeviceRequestFacts` (a `pp` request): `deviceId`, `cwd`, `program`,
  *   `env`, `passEnv` and `context` as in the validated binding, plus
  *   `requestLine`, which must be the **Display's** `requestLine` (PROTOCOL
- *   §8.1), and `callerKind: "device"`. A validated `Binding` spread with
- *   those two members fits; its `recipientKey` and each context entry's
+ *   §8.1), `callerKind: "device"`, and `masking` (NM8: `"off"` for an
+ *   unmasked binding, else `"on"`; required, read from its own data
+ *   descriptor, and any other value, a missing or inherited one, or an
+ *   accessor matches no device spec). A validated `Binding` spread with
+ *   those three members fits; its `recipientKey` and each context entry's
  *   `digestInput` are never read, nor are `sessionRef`, `requestDigest` or
  *   `displayDigest`.
  * - `ProviderRequestFacts` (a Worker caller): `deployment` (from
  *   `ctx.props`), `principal`, `capability`, `category?`, `targetKind`,
- *   `targetValue`, `release?` and `callerKind: "provider"`. Digests and
- *   `sessionRef` are never read.
+ *   `targetValue`, `release?`, `releases?` (a site release set) and
+ *   `callerKind: "provider"`. Digests and `sessionRef` are never read.
+ * - `SignRequestFacts` (a `pp` signing request, SB17): the facts
+ *   `checkSignRequest` derived from the bytes (contract `SignFacts`), plus
+ *   `deviceId` and `callerKind: "sign"`. Read: `entryRef`, `key.fingerprint`,
+ *   `purpose`; for a login `user`, `method`, `destination.fingerprint`,
+ *   `hops[].fingerprint`, `forwarded`; for git `namespace`, `repo` (`root`,
+ *   own `origin`) and `git.kind`. Every member is read from its own data
+ *   property descriptor: an accessor is never called and never matches.
  * - `StandingRowInput` (one stored row, as D1 returns it): `standingId`,
- *   `callerKind` (the stored column), `createdAt`, `notAfter` (ms), `uses`
+ *   `callerKind` (the stored column; `"sign"` for a row stored as `device`
+ *   with `matcherKind = 'sign'`, which the user layer maps), `createdAt`, `notAfter` (ms), `uses`
  *   (total auto-approved uses), `usesInLastHour` (rolling 60 min, counted by
  *   D1), `lastUsedAt` (ms of the last auto-approved use, or null), and either
  *   `spec` (what `parseStoredSpec` returned) or `damaged: true` (the stored
  *   spec no longer parses: SA-R12).
  * - `ChooseInput`: `rows`, `request`, `now`, `policy` (the **current**
- *   `StandingPolicy`, S6), `alwaysAsk` (`terms.alwaysAsk`, verbatim) and
- *   `assurance` (the device row's; unread for providers).
+ *   `StandingPolicy`, S6), `alwaysAsk` (`terms.alwaysAsk`, verbatim),
+ *   `assurance` (the device row's; unread for providers) and `ceilings`
+ *   (required for a sign request: the standing section's `maxDays` and
+ *   `minNotify` with `sign.usesPerHour`, SB20; optional otherwise).
  *
  * ## Matching (`matchDevice`, `matchProvider` → boolean)
  *
  * Exact fields first, then patterns (SA-R23), stopping at the first miss:
- * device: `deviceId`, every `eq` field, the `env` set, the `passEnv` set and
+ * device: `deviceId`, `masking` (a spec without it matches only `"on"`, one
+ * with `"off"` only `"off"`), every `eq` field, the `env` set, the `passEnv` set and
  * the lookup of each condition's fact, then each `re` field and each
  * condition's pattern; provider: `deployment`, `principal`, `category` (when
- * the spec has one), `targetKind`, `release` presence and pinned `version`,
- * every `eq` field, then each `re` field. A pattern is compiled with
+ * the spec has one), `targetKind`, `release` presence and pinned `version`
+ * (or, for a set, each entry's host and pinned `version`), every `eq` field,
+ * then each `re` field; sign (`matchSign`, all exact, no pattern): `deviceId`,
+ * `entryRef`, key fingerprint, `purpose` (and only that purpose's section
+ * present), then for a login the user, the method (only
+ * `publickey-hostbound-v00@openssh.com`, SB17a), the destination in the
+ * row's set, the hop chain position by position, and `forwarded` exactly
+ * when there are hops; for git the namespace `git`, a commit or tag message
+ * (SB18), the repo `root` and `origin` (present in both or in neither). A pattern is compiled with
  * `compilePattern`, matched once with `fullMatch` and dropped: no handle is
  * kept anywhere. Sets are exact: same size, no duplicate in the request,
  * every spec member present with equal `ref` and `field`; `version` exact
  * when the spec pins it, else any. A provider spec without `release` matches
- * only a request without one, and the reverse. A condition needs exactly one
+ * only a request without one, and the reverse. A site release set (SR3) is
+ * matched as a list, not a set: the spec's `releases` must have the request's
+ * length and, position by position, the same host exactly, the pinned
+ * `version` when there is one, and a matching ref; a spec without `releases`
+ * never matches a request that has one (any value but `undefined`), and a
+ * spec with it never matches a request without one or with a `release`.
+ * A condition needs exactly one
  * provider named by its label's first word in `context`, `collected`, holding
  * exactly one fact with that label, and no other provider holding that label;
  * a missing or `unavailable` provider, a duplicated provider or label, or a
@@ -55,7 +82,8 @@
  * 1. The request-level exclusion (`exclusionOf`, exclusion.ts) is decided
  *    first and on its own (SA-R4).
  * 2. Rows of the request's caller kind, earliest `createdAt` first (ties by
- *    `standingId`); rows with `notAfter ≤ now` are ignored.
+ *    `standingId`); rows with `notAfter ≤ now` are ignored. A sign request
+ *    sees only `sign` rows; device and provider requests never see them.
  * 3. A damaged row, a spec `parseStoredSpec` did not return, a spec of the
  *    other caller kind, bad or inconsistent counts or times, or a `notAfter`
  *    that is not the spec's life: `rowExcluded` `unavailable` (SA-R12), never matched; reported for
@@ -67,8 +95,12 @@
  *    its own limits (checked in the order `notBefore`, `window`, `maxUses`,
  *    `usesPerHour`, `minIntervalSeconds`, effective values under the current
  *    policy) is `limited` with that limit and its value; the first matching
- *    row that passes is `chosen` and no later row is matched.
- * 5. Bad ceilings (`maxDays`, `usesPerHour`, `minNotify`) are a policy
+ *    row that passes is `chosen` and no later row is matched. The chosen
+ *    entry carries `reviewAlways` (SR-D14: the spec's own `review: "always"`),
+ *    which the caller uses to ask for a review; it never changes the choice.
+ * 5. The ceilings are `input.ceilings` when given (it must agree with the
+ *    policy's `maxDays` and `minNotify`, and for any kind but sign also its
+ *    `usesPerHour`), else the policy's; a sign request without them has none. Bad or missing ceilings (`maxDays`, `usesPerHour`, `minNotify`) are a policy
  *    fault: a request-level exclusion `unavailable` (SA-R27), unless another
  *    reason was already found, which is kept; matching still names the
  *    earliest matching row for the one `standing.excluded` line.
@@ -90,6 +122,7 @@ import { compilePattern, fullMatch } from "./engine";
 import { exclusionOf, PRE_EXCLUSIONS, rowExclusionOf, type RequestExclusion } from "./exclusion";
 import { isRecord } from "../util/record";
 import { isTime } from "./time";
+import type { SignFacts } from "@papers-please/contract";
 import { NOTIFY_LEVELS, effectiveLimits, eqMatches, notAfterOf, type EffectiveLimits, type FieldMatcher, type StandingCeilings, type StandingSpec } from "./spec";
 import { inWindow } from "./window";
 import type { StandingPolicy } from "../tenant/policy";
@@ -113,6 +146,13 @@ export interface DeviceRequestFacts {
   readonly env: ReadonlyArray<{ readonly name: string; readonly ref: string; readonly field: string; readonly version?: string }>;
   readonly passEnv: readonly string[];
   readonly context: readonly RequestContextEntry[];
+  /**
+   * NM8: `"off"` for an unmasked run (`pp run --no-masking`), else `"on"`.
+   * Required: a missing, inherited, accessor or other value matches no
+   * device spec (fail closed), so a builder that forgets it never lets an
+   * unmasked request match a masked row.
+   */
+  readonly masking: "on" | "off";
 }
 
 /** A Worker caller's request, as matched (§3.3). */
@@ -127,14 +167,22 @@ export interface ProviderRequestFacts {
   readonly targetKind: string;
   readonly targetValue: string;
   readonly release?: { readonly ref: string; readonly version?: string };
+  /** A site release set (SR3): never with `release`. Absent, or own with value `undefined`: no set. */
+  readonly releases?: ReadonlyArray<{ readonly host: string; readonly ref: string; readonly version?: string }>;
 }
 
-export type StandingRequest = DeviceRequestFacts | ProviderRequestFacts;
+/** A `pp` signing request, as matched (SB17): the contract's derived facts, with the device. */
+export type SignRequestFacts = { readonly callerKind: "sign"; readonly deviceId: string } & SignFacts;
+
+export type StandingRequest = DeviceRequestFacts | ProviderRequestFacts | SignRequestFacts;
+
+/** The only userauth method a login row matches (SB17a): the signed data names the host key. */
+export const HOSTBOUND_METHOD = "publickey-hostbound-v00@openssh.com";
 
 interface StandingRowBase {
   readonly standingId: string;
-  /** The stored column: a damaged row still has one. */
-  readonly callerKind: "device" | "provider";
+  /** The stored column: a damaged row still has one. `"sign"` for a row stored as `device` with `matcherKind = 'sign'`. */
+  readonly callerKind: "device" | "provider" | "sign";
   /** ms since the epoch. */
   readonly createdAt: number;
   readonly notAfter: number;
@@ -161,9 +209,17 @@ export interface ChooseInput {
   readonly policy: StandingPolicy;
   /** `terms.alwaysAsk`, verbatim (SA-R21). */
   readonly alwaysAsk: unknown;
-  /** The device row's assurance (devices only). */
+  /** The device row's assurance (devices and sign requests). */
   readonly assurance?: unknown;
-  /** A request-level exclusion E computed (`approverStale`, `credentialChange`); any other present value is `unavailable`. */
+  /**
+   * The ceilings in force for this request. Required for a sign request (SB20):
+   * `standing.maxDays`, `standing.minNotify` and `sign.usesPerHour`. Optional
+   * otherwise (absent: the policy's). When given, `maxDays` and `minNotify`
+   * (and, for any kind but sign, `usesPerHour`) must equal the policy's, else
+   * the request is excluded `unavailable`.
+   */
+  readonly ceilings?: StandingCeilings;
+  /** A request-level exclusion E computed (`approverStale`, `credentialChange`); any other present value, `releaseSet` included (SR5), is `unavailable`. */
   readonly preExclusion?: unknown;
 }
 
@@ -176,8 +232,13 @@ export type LimitedSkip =
   | { readonly standingId: string; readonly limit: "minIntervalSeconds"; readonly minIntervalSeconds: number; readonly nextAllowedAt: number };
 
 export interface StandingOutcome {
-  /** The row that decides, with its effective limits; null: no standing decision. */
-  readonly chosen: { readonly standingId: string; readonly row: StandingRowInput; readonly limits: EffectiveLimits } | null;
+  /**
+   * The row that decides, with its effective limits; null: no standing
+   * decision. `reviewAlways` (SR-D14): the chosen spec's matcher has its own
+   * `review: "always"` (read once, from its own data property); false when
+   * absent, and always false for a provider or sign row.
+   */
+  readonly chosen: { readonly standingId: string; readonly row: StandingRowInput; readonly limits: EffectiveLimits; readonly reviewAlways: boolean } | null;
   /**
    * The request-level exclusion (one `standing.excluded` line), against the
    * earliest-created matching row; `standingId` null when no row matched
@@ -202,8 +263,10 @@ function arr(v: unknown): unknown[] | null {
   return Array.isArray(v) ? Array.from(v as unknown[]) : null;
 }
 
+type Kind = "device" | "provider" | "sign";
+
 /** The matcher of `spec` if it is of `kind`, else null. */
-function matcherOf(spec: unknown, kind: "device" | "provider"): Rec | null {
+function matcherOf(spec: unknown, kind: Kind): Rec | null {
   if (!isRecord(spec)) return null;
   const m: unknown = spec.matcher;
   if (!isRecord(m) || m.callerKind !== kind) return null;
@@ -258,6 +321,32 @@ function envSetMatches(specEnv: unknown, reqEnv: unknown): boolean {
     const pinned = ownVersion(w);
     if (pinned === null) return false;
     if (pinned !== undefined && g.version !== pinned) return false;
+  }
+  return true;
+}
+
+/**
+ * SR3 `releases`: the same length, and position by position (no sorting, no
+ * set semantics) the same host exactly and, when the spec pins one, the same
+ * version; a request entry's own non-string version is no match. Each entry's
+ * ref matcher and value are pushed onto `fields`, so every `eq` is compared
+ * before any pattern is compiled (SA-R23).
+ */
+function setEntriesMatch(specSet: unknown, reqSet: unknown, fields: [FieldMatcher, unknown][]): boolean {
+  const want = arr(specSet);
+  const got = arr(reqSet);
+  if (want === null || got === null || want.length !== got.length) return false;
+  for (let i = 0; i < want.length; i++) {
+    const w = want[i];
+    const g = got[i];
+    if (!isRecord(w) || !isRecord(g)) return false;
+    if (typeof w.host !== "string" || !eqMatches({ eq: w.host }, g.host)) return false;
+    const version = ownVersion(g);
+    if (version === null) return false;
+    const pinned = ownVersion(w);
+    if (pinned === null) return false;
+    if (pinned !== undefined && version !== pinned) return false;
+    fields.push([w.ref as FieldMatcher, g.ref]);
   }
   return true;
 }
@@ -337,6 +426,8 @@ function deviceSnapshot(facts: unknown): Rec | null {
   if (!isRecord(facts)) return null;
   const o = freshRec();
   for (const k of ["callerKind", "deviceId", "cwd", "program", "requestLine"]) o[k] = own(facts, k);
+  // NM8: read from its own data descriptor; an accessor is never called (it reads as UNREADABLE and misses)
+  o.masking = ownData(facts, "masking");
   o.env = copyList(own(facts, "env"), (e) => {
     const c = freshRec();
     c.name = own(e, "name");
@@ -359,7 +450,11 @@ function deviceSnapshot(facts: unknown): Rec | null {
   return o;
 }
 
-/** A provider request's matched members, each read once as an own member, into plain records. */
+/**
+ * A provider request's matched members, each read once as an own member, into
+ * plain records (`release`: `ref`, own `version`; `releases`: the list copied,
+ * each entry's `host`, `ref` and own `version`).
+ */
 function providerSnapshot(facts: unknown): Rec | null {
   if (!isRecord(facts)) return null;
   const o = freshRec();
@@ -376,6 +471,99 @@ function providerSnapshot(facts: unknown): Rec | null {
       if (Object.hasOwn(r, "version")) c.version = r.version;
       o.release = c;
     } else o.release = r;
+  }
+  if (Object.hasOwn(facts, "releases")) {
+    // SR3: own but undefined is absent, as `release: undefined`; a set's entries: `host`, `ref`, own `version`
+    const releases: unknown = facts.releases;
+    if (releases !== undefined) {
+      o.releases = copyList(releases, (e) => {
+        const c = freshRec();
+        c.host = own(e, "host");
+        c.ref = own(e, "ref");
+        if (Object.hasOwn(e, "version")) c.version = e.version;
+        return c;
+      });
+    }
+  }
+  return o;
+}
+
+/** A member that is present but unreadable (an accessor, or a container that is not one): no matcher accepts it. */
+const UNREADABLE: unique symbol = Symbol("unreadable");
+
+/** `o[k]` from its own data descriptor: `undefined` when not own, `UNREADABLE` for an accessor. Never calls a getter. */
+function ownData(o: Rec, k: string): unknown {
+  const d = Object.getOwnPropertyDescriptor(o, k);
+  if (d === undefined) return undefined;
+  return "value" in d ? d.value : UNREADABLE;
+}
+
+/** The own data elements of a plain array (each read from its descriptor), or `UNREADABLE`. */
+function ownList(v: unknown): unknown[] | typeof UNREADABLE {
+  if (!Array.isArray(v)) return UNREADABLE;
+  const n: unknown = Object.getOwnPropertyDescriptor(v, "length")?.value;
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0 || n > 64) return UNREADABLE;
+  const out: unknown[] = [];
+  for (let i = 0; i < n; i++) {
+    const d = Object.getOwnPropertyDescriptor(v, String(i));
+    if (d === undefined || !("value" in d)) return UNREADABLE;
+    out.push(d.value);
+  }
+  return out;
+}
+
+/** The `fingerprint` of a key-facts record (`{ fingerprint, type }`), or `UNREADABLE`. */
+function fingerprintOf(v: unknown): unknown {
+  return isRecord(v) ? ownData(v, "fingerprint") : UNREADABLE;
+}
+
+/**
+ * A sign request's matched members, each read once from its own data
+ * descriptor, into plain records: `callerKind`, `deviceId`, `entryRef`,
+ * `keyFingerprint`, `purpose`, and `login` (`user`, `method`, `destination`
+ * and `hops` as fingerprints, `forwarded`) or `sshsig` (`namespace`, `repo`
+ * with `root` and own `origin`, `gitKind`, and `hashOnly` when own, SB28a) when own. Present but unreadable
+ * members are `UNREADABLE`. `data`, digests, the entry version, the algorithm
+ * and every git detail but its kind are never read.
+ */
+function signSnapshot(facts: unknown): Rec | null {
+  if (!isRecord(facts)) return null;
+  const o = freshRec();
+  for (const k of ["callerKind", "deviceId", "entryRef", "purpose"]) o[k] = ownData(facts, k);
+  o.keyFingerprint = fingerprintOf(ownData(facts, "key"));
+  if (Object.hasOwn(facts, "login")) {
+    const l = ownData(facts, "login");
+    if (isRecord(l)) {
+      const c = freshRec();
+      c.user = ownData(l, "user");
+      c.method = ownData(l, "method");
+      c.destination = fingerprintOf(ownData(l, "destination"));
+      const hops = ownList(ownData(l, "hops"));
+      c.hops = hops === UNREADABLE ? UNREADABLE : hops.map(fingerprintOf);
+      c.forwarded = ownData(l, "forwarded");
+      o.login = c;
+    } else o.login = UNREADABLE;
+  }
+  if (Object.hasOwn(facts, "sshsig")) {
+    const x = ownData(facts, "sshsig");
+    if (isRecord(x)) {
+      const c = freshRec();
+      c.namespace = ownData(x, "namespace");
+      if (Object.hasOwn(x, "repo")) {
+        const r = ownData(x, "repo");
+        if (isRecord(r)) {
+          const repo = freshRec();
+          repo.root = ownData(r, "root");
+          if (Object.hasOwn(r, "origin")) repo.origin = ownData(r, "origin");
+          c.repo = repo;
+        } else c.repo = UNREADABLE;
+      }
+      const git = ownData(x, "git");
+      c.gitKind = git === null ? null : isRecord(git) ? ownData(git, "kind") : UNREADABLE;
+      // SB28a: a hash-only request is never matched; any own `hashOnly`, whatever its value, is carried so it refuses
+      if (Object.hasOwn(x, "hashOnly")) c.hashOnly = ownData(x, "hashOnly");
+      o.sshsig = c;
+    } else o.sshsig = UNREADABLE;
   }
   return o;
 }
@@ -404,6 +592,13 @@ function matchDeviceSnapshot(spec: StandingSpec, facts: Rec): boolean {
 
     // exact fields, cheapest first; stop at the first miss
     if (typeof m.deviceId !== "string" || !eqMatches({ eq: m.deviceId }, facts.deviceId)) return false;
+    // NM8: a spec without masking matches only "on"; one with "off" only "off"; anything else misses
+    let masking: unknown = "on";
+    if (Object.hasOwn(m, "masking")) {
+      masking = m.masking;
+      if (masking !== "off") return false;
+    }
+    if (facts.masking !== masking) return false;
     const fields: [FieldMatcher, unknown][] = [
       [m.cwd as FieldMatcher, facts.cwd],
       [m.program as FieldMatcher, facts.program],
@@ -472,7 +667,13 @@ function matchProviderSnapshot(spec: StandingSpec, facts: Rec): boolean {
       [m.targetValue as FieldMatcher, facts.targetValue],
     ];
     const release: unknown = facts.release;
-    if (!Object.hasOwn(m, "release")) {
+    if (Object.hasOwn(m, "releases")) {
+      // SR3: a set spec matches only a set request without `release`, entry by entry in order
+      if (Object.hasOwn(m, "release") || release !== undefined) return false;
+      if (!setEntriesMatch(m.releases, facts.releases, fields)) return false;
+    } else if (Object.hasOwn(facts, "releases")) {
+      return false; // SR3: a spec without a set never matches a request with one, whatever its value
+    } else if (!Object.hasOwn(m, "release")) {
       if (release !== undefined) return false;
     } else {
       const want: unknown = m.release;
@@ -497,6 +698,86 @@ function matchProviderSnapshot(spec: StandingSpec, facts: Rec): boolean {
   }
 }
 
+/**
+ * Whether a sign `spec` matches `facts` (SB17, SB17a, SB18). Never throws;
+ * any fault is false. Only `chooseRow` checks that `spec` is one
+ * `parseStoredSpec` or `validateSpec` returned; a direct caller must pass
+ * only such specs.
+ */
+export function matchSign(spec: StandingSpec, facts: SignRequestFacts): boolean {
+  try {
+    const snap = signSnapshot(facts);
+    return snap !== null && matchSignSnapshot(spec, snap);
+  } catch {
+    return false;
+  }
+}
+
+/** Two lists of strings, equal position by position. */
+function sameChain(want: unknown, got: unknown): boolean {
+  const w = arr(want);
+  const g = arr(got);
+  if (w === null || g === null || w.length !== g.length) return false;
+  for (let i = 0; i < w.length; i++) {
+    const x: unknown = w[i];
+    if (typeof x !== "string" || !eqMatches({ eq: x }, g[i])) return false;
+  }
+  return true;
+}
+
+function matchSignSnapshot(spec: StandingSpec, facts: Rec): boolean {
+  try {
+    const m = matcherOf(spec, "sign");
+    if (m === null || facts.callerKind !== "sign") return false;
+    if (typeof m.deviceId !== "string" || !eqMatches({ eq: m.deviceId }, facts.deviceId)) return false;
+    if (typeof m.entryRef !== "string" || !eqMatches({ eq: m.entryRef }, facts.entryRef)) return false;
+    if (typeof m.keyFingerprint !== "string" || !eqMatches({ eq: m.keyFingerprint }, facts.keyFingerprint)) return false;
+    const purpose: unknown = m.purpose;
+    if (purpose !== facts.purpose) return false;
+
+    if (purpose === "login") {
+      // only the purpose's own section
+      if (Object.hasOwn(facts, "sshsig") || !Object.hasOwn(m, "login")) return false;
+      const want: unknown = m.login;
+      const got: unknown = facts.login;
+      if (!isRecord(want) || !isRecord(got)) return false;
+      if (typeof want.user !== "string" || !eqMatches({ eq: want.user }, got.user)) return false;
+      // SB17a: a plain publickey signature names no host key, so no row vouches for it
+      if (got.method !== HOSTBOUND_METHOD) return false;
+      const destinations = arr(want.destinations);
+      if (destinations === null || !destinations.some((d) => typeof d === "string" && eqMatches({ eq: d }, got.destination))) return false;
+      if (!sameChain(want.hops, got.hops)) return false;
+      // forwarded exactly when there are hops: inconsistent facts never match
+      const hops = arr(got.hops);
+      if (hops === null || got.forwarded !== hops.length > 0) return false;
+      return true;
+    }
+
+    if (purpose === "sshsig") {
+      if (Object.hasOwn(facts, "login") || !Object.hasOwn(m, "sshsig")) return false;
+      const want: unknown = m.sshsig;
+      const got: unknown = facts.sshsig;
+      if (!isRecord(want) || !isRecord(got)) return false;
+      // SB28a: only the hash of a hash-only request is known; no row vouches for it
+      if (Object.hasOwn(got, "hashOnly")) return false;
+      // SB18: git, with a repo, signing a commit or a tag
+      if (want.namespace !== "git" || got.namespace !== "git") return false;
+      if (got.gitKind !== "commit" && got.gitKind !== "tag") return false;
+      const wantRepo: unknown = want.repo;
+      const gotRepo: unknown = got.repo;
+      if (!isRecord(wantRepo) || !isRecord(gotRepo)) return false;
+      if (typeof wantRepo.root !== "string" || !eqMatches({ eq: wantRepo.root }, gotRepo.root)) return false;
+      const wantOrigin = Object.hasOwn(wantRepo, "origin");
+      if (wantOrigin !== Object.hasOwn(gotRepo, "origin")) return false;
+      if (wantOrigin && (typeof wantRepo.origin !== "string" || !eqMatches({ eq: wantRepo.origin }, gotRepo.origin))) return false;
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Choosing
 
@@ -514,8 +795,26 @@ function ceilingsOf(policy: unknown): StandingCeilings | null {
   return { maxDays, usesPerHour, minNotify: minNotify as StandingCeilings["minNotify"] };
 }
 
-/** The refs `neverEntries` is checked against, or null when the request is malformed. */
-function entryRefsOf(request: Rec, kind: "device" | "provider"): string[] | null {
+/**
+ * The ceilings in force (SB20): `given` when present, checked and agreeing
+ * with the policy's `maxDays` and `minNotify`; else the policy's, except for
+ * a sign request, which must be given them (its rate ceiling is
+ * `sign.usesPerHour`, never `standing.usesPerHour`). Only a sign request
+ * takes its `usesPerHour` from the caller: for any other kind a given one
+ * must equal the policy's. Null when any is off.
+ */
+function ceilingsFor(policy: unknown, given: unknown, kind: Kind): StandingCeilings | null {
+  const fromPolicy = ceilingsOf(policy);
+  if (given === undefined) return kind === "sign" ? null : fromPolicy;
+  const c = ceilingsOf(given);
+  if (c === null || fromPolicy === null || c.maxDays !== fromPolicy.maxDays || c.minNotify !== fromPolicy.minNotify) return null;
+  if (kind !== "sign" && c.usesPerHour !== fromPolicy.usesPerHour) return null;
+  return c;
+}
+
+/** The refs `neverEntries` is checked against (a set: every ref, SR4), or null when the request is malformed. */
+function entryRefsOf(request: Rec, kind: Kind): string[] | null {
+  if (kind === "sign") return typeof request.entryRef === "string" ? [request.entryRef] : null;
   if (kind === "device") {
     const env = arr(request.env);
     if (env === null) return null;
@@ -527,6 +826,17 @@ function entryRefsOf(request: Rec, kind: "device" | "provider"): string[] | null
     return refs;
   }
   const release: unknown = request.release;
+  if (Object.hasOwn(request, "releases")) {
+    // SR4: every ref of a set; a set with a release too, or one that is not a list of records with string refs, is malformed
+    const set = arr(request.releases);
+    if (release !== undefined || set === null) return null;
+    const refs: string[] = [];
+    for (const e of set) {
+      if (!isRecord(e) || typeof e.ref !== "string") return null;
+      refs.push(e.ref);
+    }
+    return refs;
+  }
   if (release === undefined) return [];
   if (!isRecord(release) || typeof release.ref !== "string") return null;
   return [release.ref];
@@ -550,6 +860,18 @@ interface RowRead {
     /** Null only when the policy's ceilings are bad (then the request is excluded and nothing is chosen). */
     readonly limits: EffectiveLimits | null;
   } | null;
+}
+
+/**
+ * SR-D14: whether a (parsed) spec's device matcher has its own `review` data
+ * property equal to `"always"`; read once, never through the prototype or an
+ * accessor. Anything else, a provider or sign matcher included, is false.
+ */
+function reviewAlwaysOf(spec: StandingSpec): boolean {
+  const m: unknown = spec.matcher;
+  if (!isRecord(m)) return false;
+  const d = Object.getOwnPropertyDescriptor(m, "review");
+  return d !== undefined && Object.hasOwn(d, "value") && m.callerKind === "device" && d.value === "always";
 }
 
 /** The first of the row's own limits that blocks a use at `now`, or null (§3.5, §3.6). */
@@ -581,11 +903,11 @@ export function chooseRow(input: ChooseInput): StandingOutcome {
     const policy: unknown = input.policy;
     const rows = arr(input.rows);
     if (!isTime(now) || !isRecord(request) || rows === null) return FAULT;
-    const kind: unknown = request.callerKind;
-    if (kind !== "device" && kind !== "provider") return FAULT;
+    const kind: unknown = Object.getOwnPropertyDescriptor(request, "callerKind")?.value;
+    if (kind !== "device" && kind !== "provider" && kind !== "sign") return FAULT;
 
     // the request, read once: the exclusion and every match use this snapshot
-    const snap = kind === "device" ? deviceSnapshot(request) : providerSnapshot(request);
+    const snap = kind === "device" ? deviceSnapshot(request) : kind === "provider" ? providerSnapshot(request) : signSnapshot(request);
     if (snap === null || snap.callerKind !== kind) return FAULT;
 
     // 1. the request-level exclusion, on its own (SA-R4); a policy fault is one too (SA-R27)
@@ -593,10 +915,10 @@ export function chooseRow(input: ChooseInput): StandingOutcome {
     let reason = exclusionOf(policy as StandingPolicy, {
       callerKind: kind,
       alwaysAsk: input.alwaysAsk,
-      assurance: kind === "device" ? input.assurance : undefined,
+      assurance: kind !== "provider" ? input.assurance : undefined,
       entryRefs: entryRefs as string[],
     });
-    const ceilings = ceilingsOf(policy);
+    const ceilings = ceilingsFor(policy, Object.hasOwn(input, "ceilings") ? input.ceilings : undefined, kind);
     if (ceilings === null) reason = reason ?? "unavailable";
     const pre: unknown = input.preExclusion;
     if (pre !== undefined) reason = reason ?? ((PRE_EXCLUSIONS as readonly unknown[]).includes(pre) ? (pre as RequestExclusion) : "unavailable");
@@ -667,7 +989,8 @@ export function chooseRow(input: ChooseInput): StandingOutcome {
       }
       if (chosen !== null) continue; // decided: later rows are not matched
       if (reason !== null && excludedRow !== null) continue;
-      const matched = kind === "device" ? matchDeviceSnapshot(u.spec, snap) : matchProviderSnapshot(u.spec, snap);
+      const matched =
+        kind === "device" ? matchDeviceSnapshot(u.spec, snap) : kind === "provider" ? matchProviderSnapshot(u.spec, snap) : matchSignSnapshot(u.spec, snap);
       if (!matched) continue;
       if (reason !== null) {
         excludedRow = r.standingId;
@@ -684,7 +1007,7 @@ export function chooseRow(input: ChooseInput): StandingOutcome {
         limited.push(skip);
         continue;
       }
-      chosen = { standingId: r.standingId, row: r.input, limits: u.limits };
+      chosen = { standingId: r.standingId, row: r.input, limits: u.limits, reviewAlways: reviewAlwaysOf(u.spec) };
     }
 
     if (reason !== null) {

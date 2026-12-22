@@ -161,7 +161,7 @@ const verified = (s: UserState, key: Key): VerifiedDeviceCall => ({ keyid: key.d
 
 const ENV = [{ name: "TOKEN", ref: "cf-prod", field: "credential" }];
 
-async function bodyFor(key: Key): Promise<{ binding: Record<string, unknown>; requestDigest: string }> {
+async function bodyFor(key: Key, masking?: "off"): Promise<{ binding: Record<string, unknown>; requestDigest: string }> {
   const binding = {
     deviceId: key.deviceId,
     recipientKey: (await newKey()).publicKey,
@@ -171,6 +171,7 @@ async function bodyFor(key: Key): Promise<{ binding: Record<string, unknown>; re
     env: ENV,
     passEnv: [],
     context: [],
+    ...(masking !== undefined ? { masking } : {}),
   };
   const v = validateBinding(structuredClone(binding));
   if (!v.ok) throw new Error(v.code);
@@ -200,12 +201,22 @@ function createArgs(s: UserState, key: Key, body: unknown, policy: TenantPolicy 
 const ddeps = (port: RecordingPort = recordingPort()): DeviceServiceDeps => ({ fetch: fakePush().fetch, auditPort: port });
 
 /** A configured device row matching `bodyFor(key)` exactly. */
-async function deviceRow(s: UserState, key: Key, limits: Record<string, unknown> = {}) {
+async function deviceRow(s: UserState, key: Key, limits: Record<string, unknown> = {}, masking?: "off") {
   const requestLine = await requestLineOf(key);
   return makeRow(
     s,
     configuredRaw(
-      { callerKind: "device", deviceId: key.deviceId, cwd: { eq: "/home/u/proj" }, program: { eq: "/usr/bin/wrangler" }, requestLine: { eq: requestLine }, env: ENV, passEnv: [], conditions: [] },
+      {
+        callerKind: "device",
+        deviceId: key.deviceId,
+        cwd: { eq: "/home/u/proj" },
+        program: { eq: "/usr/bin/wrangler" },
+        requestLine: { eq: requestLine },
+        env: ENV,
+        passEnv: [],
+        conditions: [],
+        ...(masking !== undefined ? { masking } : {}),
+      },
       limits,
     ),
     { credentialRef: CRED_REF },
@@ -380,6 +391,8 @@ describe("standing use: a matching request is decided (S1, S2)", () => {
           env: ENV,
           passEnv: [],
           context: [],
+          // NM8: from the binding, which asked for no change
+          masking: "on",
         });
         expect(d.assurance).toBe("tpm");
         expect(d.now).toBe(s.now());
@@ -995,8 +1008,8 @@ describe("standing use: faults are the ordinary path (SA1)", () => {
 // Card E fix round 1 (rev-e findings 1-9; SA-R29, SA-R30, SA-R31, SA-R32)
 
 /** A device create input built as `createDeviceApproval` builds it, for `key`'s `bodyFor` binding. */
-async function deviceInput(s: UserState, key: Key, device: { assurance: string }, policy: StandingPolicy = ON): Promise<CreateApprovalInput> {
-  const body = await bodyFor(key);
+async function deviceInput(s: UserState, key: Key, device: { assurance: string }, policy: StandingPolicy = ON, masking?: "off"): Promise<CreateApprovalInput> {
+  const body = await bodyFor(key, masking);
   const v = validateBinding(structuredClone(body.binding));
   if (!v.ok) throw new Error(v.code);
   const shown = await buildDeviceDisplay(v.binding, { name: "build-box", assurance: "tpm" });
@@ -1300,4 +1313,44 @@ describe("standing use: no stored subscription is never an auto-approval, at eve
       );
     });
   }
+});
+
+// NM10: the fixed masking flag on every use of an unmasked row
+describe("standing use: pp run --no-masking (NM8, NM10)", () => {
+  it("every standing use of an off row records masking off", async () => {
+    await inUserDo(
+      async (s, t) => {
+        await enrolled(s);
+        const key = await newKey();
+        seedDevice(s, key);
+        // the headline differs for an unmasked run, but the requestLine (all the row pins) does not
+        const row = await deviceRow(s, key, {}, "off");
+        const port = recordingPort();
+        const ids: string[] = [];
+        for (let i = 0; i < 3; i++) {
+          const r = await createApproval(s, await deviceInput(s, key, { assurance: "tpm" }, ON, "off"), deps(port));
+          if (r.status !== "pending") throw new Error(r.status);
+          expect(stateOf(s, r.approvalId)).toBe("approved");
+          ids.push(r.approvalId);
+        }
+        // a masked request of the same command is not decided by the off row
+        const masked = await createApproval(s, await deviceInput(s, key, { assurance: "tpm" }), deps(port));
+        if (masked.status !== "pending") throw new Error(masked.status);
+        expect(stateOf(s, masked.approvalId)).toBe("pending");
+        await t.settle();
+        ids.forEach((id, i) => {
+          const approved = events(s, "approval.approved").find((h) => h.entry.approvalId === id)!.entry;
+          expect(approved.displaySnapshot).toStrictEqual({ standingId: row.standingId, useNumber: i + 1, usesInLastHour: i + 1, notify: "push", masking: "off" });
+          const created = events(s, "approval.created").find((h) => h.entry.approvalId === id)!.entry;
+          expect(created.displaySnapshot).toStrictEqual({ masking: "off" });
+          const chain = port.rows.find((x) => x.event === "approval.approved" && x.approvalRef === ref12Sync(id))!;
+          expect(chain.displaySnapshot).toStrictEqual({ standingId: row.standingId, useNumber: i + 1, usesInLastHour: i + 1, notify: "push", masking: "off" });
+        });
+        expect(standingRow(s, row.standingId).uses).toBe(3);
+        const all = JSON.stringify(port.rows);
+        for (const text of ["/home/u/proj", "/usr/bin/wrangler", "cf-prod", "wrangler deploy", "build-box"]) expect(all).not.toContain(text);
+      },
+      { clock: clock() },
+    );
+  });
 });

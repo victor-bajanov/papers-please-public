@@ -15,6 +15,10 @@ use std::fmt;
 
 /// Domain of `displayDigest` (the contract's `DISPLAY_DOMAIN`).
 pub const DISPLAY_DOMAIN: &str = "papers-please-display-v1";
+/// The headline suffix of an unmasked request (PROTOCOL.md §8.2, revision 2). The worst-case
+/// headline grows from 126 to 145 units, within [`MAX_HEADLINE`].
+pub const UNMASKED_HEADLINE_SUFFIX: &str = ", output not masked";
+
 /// Limits of the contract's `LIMITS`, in UTF-16 code units.
 pub const MAX_ACTION: usize = 160;
 pub const MAX_HEADLINE: usize = 200;
@@ -350,10 +354,15 @@ pub fn build_display(
     let action = action(b, device, &names)?;
 
     let headline = format!(
-        "Run a command with {n} vault {} on {}, {} key",
+        "Run a command with {n} vault {} on {}, {} key{}",
         if n == 1 { "secret" } else { "secrets" },
         device.name(),
-        device.assurance().as_str()
+        device.assurance().as_str(),
+        if b.no_masking() {
+            UNMASKED_HEADLINE_SUFFIX
+        } else {
+            ""
+        }
     );
     if utf16_units(&headline) > MAX_HEADLINE {
         return Err(DisplayError::HeadlineTooLong);

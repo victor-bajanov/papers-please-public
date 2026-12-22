@@ -29,7 +29,7 @@
  *    vary by approvalId changes them.
  *
  * `createDeviceApproval` then checks the body (exactly `binding` and
- * `requestDigest`), `binding.deviceId == keyid`, validates the binding in
+ * `requestDigest`, plus the revision 3 `review`, SR-D3), `binding.deviceId == keyid`, validates the binding in
  * this isolate with the tenant's current `allowCodeLoadingPassEnv` (D44,
  * E6), reads the script state (D65: an unavailable `script` entry, or one
  * off PROTOCOL §10.3's grammar, is `invalid_request`), recomputes `requestDigest` (`digest_mismatch`), builds the Display
@@ -38,13 +38,25 @@
  * policy (D23, D25, D31, D32, D65: `refused`/`policy` with one `device.refused`
  * line naming the rule only), resolves the terms with the D9 mapping, and
  * creates the approval through `createApproval` with `deviceRelease`.
+ *
+ * Script review (plan 2026-12-19 SR-D2, SR-D3, SR-D8, SR-D9, SR-D10; card
+ * S1): after the request digest, `ingestReview` runs again here over the
+ * binding this isolate validated (the handler's screen ran first; a value
+ * crossing RPC is not trusted): `review` and `binding.intent` together or
+ * not at all, and SR-D8's recomputation. A refusal is `invalid_request` with
+ * one `device.refused` line carrying the code only. The intent becomes the
+ * request's `reason` (so `displaySnapshotDigest` covers it, SR-D2), and the
+ * checked material with the trigger's verdict, over this object's own device
+ * row's assurance (SR-D9), goes to `createApprovalFor` as `input.review`.
  */
 import {
   WAIT_MS_MAX,
   b64urlDecode,
+  intentOf,
   isApprovalId,
   isDeviceId,
   isP256Point,
+  isUnmasked,
   releaseSetRefOf,
   PP_CAPABILITY,
   PP_DEPLOYMENT,
@@ -62,7 +74,7 @@ import {
   type RequestResult,
 } from "@papers-please/contract";
 import type { AuthenticationResponseJSON, PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/server";
-import { auditLine, type AuditEntry, type DeviceAuditEntry, type DeviceRefusal } from "../audit/log-line";
+import { auditLine, type AuditEntry, type DeviceAuditCode, type DeviceAuditEntry, type DeviceRefusal } from "../audit/log-line";
 import { ensureApprovalDeviceIndex } from "../storage/migrate";
 import { targetKey as targetKeyOf } from "../display/target";
 import { bindingDigestOf, isDigestHex } from "../passkeys/challenge";
@@ -76,14 +88,24 @@ import { contextStateOf, deleteDeviceBinding, readDeviceBinding, scriptStateOf, 
 import { checkDevicePolicy } from "../device/device-policy";
 import type { ScriptState } from "../device/states";
 import { recordNonce, USER_NONCE_PER_KEY } from "../device/nonce-store";
-import { hasExactly, strictJsonObject } from "../device/strict-body";
+import { hasExactly, hasMembers, strictJsonObject } from "../device/strict-body";
 import { validateDisplay } from "../display/validate";
 import { isDeploymentName, tenantStub } from "../naming";
-import { resolveDevicePolicy, resolveStandingPolicy, resolveTerms, validatePolicy, type StandingPolicy, type TenantPolicy, type Terms } from "../tenant/policy";
+import { resolveDevicePolicy, resolveReviewPolicy, resolveStandingPolicy, resolveTerms, validatePolicy, type ReviewPolicy, type StandingPolicy, type TenantPolicy, type Terms } from "../tenant/policy";
+
+/** The tenant's review section, or null when it cannot be read (the create path then fails closed: no unattended decision). */
+function reviewPolicyOrNull(policy: TenantPolicy): ReviewPolicy | null {
+  try {
+    return resolveReviewPolicy(policy);
+  } catch {
+    return null;
+  }
+}
 import { isRefusal, refusal } from "../util/errors";
-import { deviceColumnsOf, effects, expireIfDueInTx, publish, recordApprovalEvent, rowById, transition, type DeviceColumns, type Effects, type ServiceDeps, type StoredApproval } from "./approvals";
+import { deviceColumnsOf, effects, expireIfDueInTx, publish, recordApprovalEvent, rowById, signDeviceOf, transition, type DeviceColumns, type Effects, type ServiceDeps, type StoredApproval } from "./approvals";
 import { ownApproverRef } from "./approver-ref";
 import { createApprovalFor, recordTierRefusal } from "./create-service";
+import { ingestReview, reviewInputOf } from "../review/ingest";
 import { checkEntryLabels, storeEntryLabels } from "./entry-labels";
 import { ensureSchema as ensureGrantSchema, revoke as revokeGrant } from "./grants";
 import { grantUseEvent, recordEvent, type GrantUseRow } from "./history";
@@ -125,6 +147,8 @@ export const DEVICE_TENANT_METHODS = ["lookupEnrolment", "claimEnrolment", "acti
 export interface DeviceServiceDeps extends ServiceDeps {
   /** The tenant's device directory; this user's tenant object (via `tenantStub`) by default. */
   deviceTenant?: DeviceTenantPort;
+  /** TESTS ONLY: observes the create input (production: `createApprovalFor` itself). */
+  createApprovalFor?: typeof createApprovalFor;
 }
 
 /** The tenant port of `deps`, or this user's tenant object (server-derived `who`, G1). */
@@ -147,7 +171,7 @@ export function deviceTenantOf(state: UserState, deps: DeviceServiceDeps): Devic
  * object's own row of `keyid`. Returns the active row, or the HTTP answer.
  * A malformed `verified` is a caller bug and throws `invalid_request`.
  */
-function admitInTx(state: UserState, v: VerifiedDeviceCall): DeviceRow | DeviceHttpRefusal {
+export function admitInTx(state: UserState, v: VerifiedDeviceCall): DeviceRow | DeviceHttpRefusal {
   if (v === null || typeof v !== "object") throw refusal("invalid_request");
   const { keyid, nonce, created } = v;
   const outcome = recordNonce(state.storage.sql, keyid, nonce, created, state.now(), USER_NONCE_PER_KEY);
@@ -159,13 +183,17 @@ function admitInTx(state: UserState, v: VerifiedDeviceCall): DeviceRow | DeviceH
   return row;
 }
 
-function isHttp(x: unknown): x is DeviceHttpRefusal {
+export function isHttp(x: unknown): x is DeviceHttpRefusal {
   return typeof x === "object" && x !== null && "http" in x;
 }
 
-/** One `device.refused` line (refs and the rule name only, B7), after the commit. */
-function refusedLine(state: UserState, keyid: string, rule: DeviceRefusal): void {
-  const entry: DeviceAuditEntry = { event: "device.refused", tenant: state.who.tenant, deviceId: keyid, userId: state.who.userId, refusal: rule, code: "policy" };
+/**
+ * One `device.refused` line (refs, the rule name and a fixed code only, B7),
+ * after the commit. `code` is `policy` unless told (a signing refusal may be
+ * `algorithm_not_allowed` or `bad_data`, with no rule for the latter).
+ */
+export function refusedLine(state: UserState, keyid: string, rule: DeviceRefusal | null, code: DeviceAuditCode = "policy"): void {
+  const entry: DeviceAuditEntry = { event: "device.refused", tenant: state.who.tenant, deviceId: keyid, userId: state.who.userId, ...(rule !== null ? { refusal: rule } : {}), code };
   state.waitUntil(auditLine(state.env, entry, state.now()).catch(() => {}));
 }
 
@@ -174,7 +202,7 @@ function refusedLine(state: UserState, keyid: string, rule: DeviceRefusal): void
 
 export interface CreateDeviceApprovalArgs {
   verified: VerifiedDeviceCall;
-  /** The `approvals` body as strictly parsed by the handler: exactly `{ binding, requestDigest }`. */
+  /** The `approvals` body as strictly parsed by the handler: exactly `{ binding, requestDigest }`, plus the revision 3 `review` (SR-D3). */
   body: unknown;
   /** The tenant from `TENANTS` (server-derived). */
   tenant: { slug: string; host: string };
@@ -198,7 +226,7 @@ function refused(code: "invalid_request" | "policy" | "digest_mismatch"): Device
 }
 
 /** The tenant policy, validated again (a value received over RPC), or a throw `unavailable` (fail closed). */
-function currentPolicyOf(p: unknown): TenantPolicy {
+export function currentPolicyOf(p: unknown): TenantPolicy {
   try {
     return validatePolicy(p);
   } catch {
@@ -219,8 +247,8 @@ export async function createDeviceApproval(state: UserState, a: CreateDeviceAppr
   const row = admitted;
   const keyid = row.deviceId;
 
-  // the body: exactly the two members (the handler already refused others; checked again here)
-  if (!isPlainRecord(body) || !hasExactly(body, ["binding", "requestDigest"])) return refused("invalid_request");
+  // the body: exactly the two members, plus the revision 3 review (the handler already refused others; checked again here)
+  if (!isPlainRecord(body) || !hasMembers(body, ["binding", "requestDigest"], ["review"])) return refused("invalid_request");
   const { binding: rawBinding, requestDigest } = body;
   if (!isDigestHex(requestDigest)) return refused("invalid_request");
   if (!isPlainRecord(rawBinding) || rawBinding.deviceId !== keyid) return refused("invalid_request");
@@ -246,6 +274,16 @@ export async function createDeviceApproval(state: UserState, a: CreateDeviceAppr
     throw e;
   }
   if ((await requestDigestHex(binding)) !== requestDigest) return refused("digest_mismatch");
+
+  // SR-D3, SR-D8: review and intent together, the material recomputed against this isolate's binding
+  const ingest = await ingestReview(binding, body);
+  if (!ingest.ok) {
+    refusedLine(state, keyid, null, "invalid_request");
+    return refused("invalid_request");
+  }
+  const intent = intentOf(binding);
+  // SR-D9, SR-D10: the trigger over this object's own row (its assurance is never the client's word)
+  const review = reviewInputOf(binding, ingest, row.assurance);
 
   // D10: the server builds the Display from the binding and its own row, then the existing validator checks it
   const shown = await buildDeviceDisplay(binding, { name: row.name, assurance: row.assurance });
@@ -286,7 +324,7 @@ export async function createDeviceApproval(state: UserState, a: CreateDeviceAppr
 
   let result: Awaited<ReturnType<typeof createApprovalFor>>;
   try {
-    result = await createApprovalFor(
+    result = await (deps.createApprovalFor ?? createApprovalFor)(
       state,
       {
         request: {
@@ -302,6 +340,8 @@ export async function createDeviceApproval(state: UserState, a: CreateDeviceAppr
           channel: "push",
           action,
           idempotencyKey: requestDigest + shown.displayDigest + sessionRef,
+          // SR-D2: the intent is the record's reason, covered by displaySnapshotDigest
+          ...(intent !== undefined ? { reason: intent } : {}),
         },
         deployment: PP_DEPLOYMENT,
         provider: PP_PROVIDER,
@@ -311,6 +351,9 @@ export async function createDeviceApproval(state: UserState, a: CreateDeviceAppr
         approverStale,
         tenant,
         deviceRelease: { binding, contextState, scriptState },
+        review,
+        // script review (SR-D13, SR-D25; card S3): the current section, or null when it cannot be read (fails closed there)
+        reviewPolicy: reviewPolicyOrNull(policy),
         standing: { policy: standingPolicy, alwaysAsk: terms.alwaysAsk, device: { assurance: row.assurance } },
       },
       deps,
@@ -343,21 +386,27 @@ function ownedInTx(state: UserState, keyid: string, approvalId: unknown): Stored
 
 /**
  * `ownedInTx`'s check, also giving the device columns it read: the id's
- * grammar, the device columns (a throw gives null), their `deviceId`, then
- * the row (outside that try: its throw reaches the caller) and its
- * deployment and principal. Null when not owned.
+ * grammar, the device columns of a release approval or the device of a
+ * signing one (SB16; a throw gives null), that device, then the row
+ * (outside that try: its throw reaches the caller) and its deployment and
+ * principal. Null when not owned. `device` is null for a signing approval:
+ * a caller that needs a release approval refuses it (SB22).
  */
-function ownedParts(sql: SqlStorage, keyid: string, approvalId: unknown): { rec: StoredApproval; device: DeviceColumns } | null {
+export function ownedParts(sql: SqlStorage, keyid: string, approvalId: unknown): { rec: StoredApproval; device: DeviceColumns | null } | null {
   if (typeof approvalId !== "string" || !isApprovalId(approvalId)) return null;
   let device: DeviceColumns | null;
+  let owner: string | null;
   try {
     device = deviceColumnsOf(sql, approvalId);
+    owner = device !== null ? device.deviceId : signDeviceOf(sql, approvalId);
   } catch {
     return null;
   }
-  if (device === null || device.deviceId !== keyid) return null;
+  if (owner === null || owner !== keyid) return null;
   const rec = rowById(sql, approvalId);
   if (rec === null || rec.deployment !== PP_DEPLOYMENT || rec.principal !== keyid) return null;
+  // a release approval has no signing facts and a signing one no release columns (both checked on read too)
+  if ((device === null) !== (rec.signRequest !== undefined)) return null;
   return { rec, device };
 }
 
@@ -546,12 +595,14 @@ async function prepareRelease(state: UserState, keyid: string, approvalId: strin
   } catch {
     return { kind: "none" };
   }
-  if (owned === null) return { kind: "none" };
+  if (owned === null || owned.device === null) return { kind: "none" };
   const { rec, device } = owned;
   const raw = readDeviceBinding(sql, approvalId);
   if (raw === null) return { kind: "missing" };
   const v = validateBinding(raw, { allowCodeLoadingPassEnv });
   if (!v.ok) return v.code === "policy" ? { kind: "policy" } : { kind: "damaged" };
+  // H1 (#77 NM4): the stored binding and the stored masking column (what the page showed) must agree, as S4 checks for timed
+  if ((isUnmasked(v.binding) ? "off" : "on") !== device.masking) return { kind: "damaged" };
   try {
     const [digest, releaseRef] = await Promise.all([requestDigestHex(v.binding), releaseSetRefOf(device.entries)]);
     if (digest !== rec.requestDigest || v.binding.deviceId !== keyid || v.binding.recipientKey !== device.recipientKey) return { kind: "damaged" };
@@ -620,6 +671,8 @@ export async function deviceRelease(state: UserState, a: DeviceReleaseArgs, deps
     const owned = ownedParts(sql, admitted.deviceId, parsed.approvalId);
     if (owned === null) return released("not_found");
     const { rec, device } = owned;
+    // SB22, D14: a signing approval is never spent as a release
+    if (device === null) return released("no_grant");
     if (parsed.requestDigest !== rec.requestDigest || parsed.recipientKey !== device.recipientKey) return released("no_grant");
     if (rec.state !== "approved") return released("no_grant");
     if (policy === null) return released("unavailable");
@@ -629,6 +682,8 @@ export async function deviceRelease(state: UserState, a: DeviceReleaseArgs, deps
       rule = "pass_env";
       return released("policy");
     }
+    // H1: and again against the column as this transaction reads it (prepareRelease awaited in between)
+    if ((isUnmasked(prepared.binding) ? "off" : "on") !== device.masking) return released("unavailable");
     if (rec.release === undefined || rec.release.releaseRef !== prepared.releaseRef) return released("unavailable");
     const now = state.now();
     const verdict = checkDevicePolicy({ binding: prepared.binding, device: admitted, policy, contextState: device.contextState, scriptState: device.scriptState, now });
@@ -742,7 +797,8 @@ export async function noteEntryLabels(state: UserState, a: NoteEntryLabelsUserAr
     return state.storage.transactionSync((): NoteEntryLabelsResult => {
       const sql = state.storage.sql;
       const owned = ownedParts(sql, deviceId, approvalId);
-      if (owned === null || owned.rec.state !== "approved") return { ok: false };
+      // a signing approval releases no entry, so it has no label to note
+      if (owned === null || owned.device === null || owned.rec.state !== "approved") return { ok: false };
       const refs = new Set(owned.device.entries.map((e) => e.ref));
       if (!labels.every((l) => refs.has(l.ref))) return { ok: false };
       if (!releasedBy(state.storage, approvalId, verifier)) return { ok: false };

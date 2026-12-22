@@ -77,6 +77,9 @@ pub struct BindingInput {
     pub pass_env: Vec<String>,
     /// Providers whose `detect()` was true, in configured order.
     pub context: Vec<ContextEntry>,
+    /// `pp run --no-masking`: the child's output is not masked (PROTOCOL.md §6.1, revision 2).
+    /// On the wire, `"masking": "off"` when true; absent when false.
+    pub no_masking: bool,
 }
 
 /// A validated binding (PROTOCOL.md §6.1).
@@ -90,6 +93,10 @@ pub struct CoreBinding {
     env: Vec<Mapping>,
     pass_env: Vec<String>,
     context: Vec<ContextEntry>,
+    /// Revision 3: the stated intent, checked by [`crate::intent::intent_problem`]. Set with
+    /// [`CoreBinding::with_intent`]; `None` for a revision 1/2 binding.
+    intent: Option<String>,
+    no_masking: bool,
 }
 
 /// Why a binding was refused: the part (`argv[1]`, `env`, …) and the rule. Never a value.
@@ -108,7 +115,7 @@ impl BindingError {
     }
 
     /// The refused part: `deviceId`, `recipientKey`, `cwd`, `program`, `argv`, `argv[<i>]`,
-    /// `env`, `passEnv` or `context`.
+    /// `env`, `passEnv`, `context` or `intent`.
     pub fn part(&self) -> &str {
         &self.part
     }
@@ -228,6 +235,7 @@ impl CoreBinding {
             env,
             pass_env,
             context,
+            no_masking,
         } = input;
         if !is_device_id(&device_id) {
             return Err(BindingError::new("deviceId", "malformed"));
@@ -304,10 +312,42 @@ impl CoreBinding {
             env,
             pass_env,
             context,
+            intent: None,
+            no_masking,
         })
     }
 
+    /// The same binding with the stated intent (revision 3, PROTOCOL.md §6.1). The intent is
+    /// checked after every other part, as the reference `checkBinding` does, with pp's subset of
+    /// the server's rule ([`crate::intent::intent_problem`]); it is not trimmed. It is bound into
+    /// `requestDigest` after the providers and before the masking trailer, and is not part of the
+    /// Display (plan SR-D2).
+    pub fn with_intent(self, intent: String) -> Result<CoreBinding, BindingError> {
+        if let Some(problem) = crate::intent::intent_problem(&intent) {
+            return Err(BindingError::new("intent", problem));
+        }
+        Ok(CoreBinding {
+            intent: Some(intent),
+            ..self
+        })
+    }
+
+    /// A variant of this binding from `input` (usually [`CoreBinding::to_input`] changed),
+    /// validated, with this binding's intent re-applied. Use this, not `CoreBinding::new`, to
+    /// rebuild a revision 3 binding: `new` gives a revision 1/2 binding without the intent.
+    pub fn rebuild(&self, input: BindingInput) -> Result<CoreBinding, BindingError> {
+        let b = CoreBinding::new(input)?;
+        match &self.intent {
+            Some(intent) => b.with_intent(intent.clone()),
+            None => Ok(b),
+        }
+    }
+
     /// The parts again, for building a variant (tests, and the fake's tamper cases).
+    ///
+    /// **Drops the intent**: [`BindingInput`] has no intent, so `CoreBinding::new(b.to_input())`
+    /// is a revision 1/2 binding with another `requestDigest`. Rebuild a variant with
+    /// [`CoreBinding::rebuild`], which re-applies it.
     pub fn to_input(&self) -> BindingInput {
         BindingInput {
             device_id: self.device_id.clone(),
@@ -318,6 +358,7 @@ impl CoreBinding {
             env: self.env.clone(),
             pass_env: self.pass_env.clone(),
             context: self.context.clone(),
+            no_masking: self.no_masking,
         }
     }
 
@@ -351,5 +392,14 @@ impl CoreBinding {
     }
     pub fn context(&self) -> &[ContextEntry] {
         &self.context
+    }
+    /// The stated intent of a revision 3 binding.
+    pub fn intent(&self) -> Option<&str> {
+        self.intent.as_deref()
+    }
+    /// Whether the run is unmasked (`--no-masking`): bound into `requestDigest` and shown in the
+    /// headline (PROTOCOL.md §6.2, §8.2).
+    pub fn no_masking(&self) -> bool {
+        self.no_masking
     }
 }

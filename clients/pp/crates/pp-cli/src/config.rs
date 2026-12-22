@@ -268,26 +268,28 @@ pub fn parse(bytes: &[u8]) -> Result<Config, Failure> {
     })
 }
 
-/// Loads `<dir>/config.json`. A missing file means this device is not enrolled (66). The file
-/// must be a regular file (not a symbolic link) owned by `euid` and not writable by group or
-/// others, checked on the opened file, which must be the inode the path named (review C9 L2).
-pub fn load(dir: &Path, euid: u32) -> Result<Config, Failure> {
-    let path = dir.join(CONFIG_FILE);
-    let link_meta = match fs::symlink_metadata(&path) {
+/// Reads the file at `path`: `Ok(None)` when it does not exist. It must be a regular file (not a
+/// symbolic link) owned by `euid`, with none of the `mode_mask` permission bits, at most `max`
+/// bytes, checked on the opened file, which must be the inode the path named (review C9 L2).
+/// Errors are `<name>: <rule>` (65).
+pub(crate) fn read_owned(
+    path: &Path,
+    euid: u32,
+    max: u64,
+    mode_mask: u32,
+    name: &str,
+) -> Result<Option<Vec<u8>>, Failure> {
+    let bad = |what: &str| Failure::new(REFUSED, format!("{name}: {what}"));
+    let link_meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Failure::new(
-                NOT_ENROLLED,
-                "this device is not enrolled (no config.json); run pp enrol",
-            ));
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(bad("cannot be read")),
     };
     // A FIFO or a link never reaches open().
     if !link_meta.file_type().is_file() {
         return Err(bad("is not a regular file"));
     }
-    let file = fs::File::open(&path).map_err(|_| bad("cannot be read"))?;
+    let file = fs::File::open(path).map_err(|_| bad("cannot be read"))?;
     let meta = file.metadata().map_err(|_| bad("cannot be read"))?;
     if meta.dev() != link_meta.dev() || meta.ino() != link_meta.ino() || !meta.is_file() {
         return Err(bad("changed while it was opened"));
@@ -295,16 +297,34 @@ pub fn load(dir: &Path, euid: u32) -> Result<Config, Failure> {
     if meta.uid() != euid {
         return Err(bad("is not owned by the current user"));
     }
-    if meta.mode() & 0o022 != 0 {
-        return Err(bad("is writable by group or others (chmod 600 it)"));
+    if meta.mode() & mode_mask != 0 {
+        return Err(bad(if mode_mask & 0o044 == 0 {
+            "is writable by group or others (chmod 600 it)"
+        } else {
+            "must have mode 0600 (chmod 600 it)"
+        }));
     }
     let mut buf = Vec::new();
-    file.take(MAX_CONFIG + 1)
+    file.take(max + 1)
         .read_to_end(&mut buf)
         .map_err(|_| bad("cannot be read"))?;
-    if buf.len() as u64 > MAX_CONFIG {
+    if buf.len() as u64 > max {
         return Err(bad("is too large"));
     }
+    Ok(Some(buf))
+}
+
+/// Loads `<dir>/config.json`. A missing file means this device is not enrolled (66). The file
+/// must be a regular file (not a symbolic link) owned by `euid` and not writable by group or
+/// others ([`read_owned`]).
+pub fn load(dir: &Path, euid: u32) -> Result<Config, Failure> {
+    let buf = read_owned(&dir.join(CONFIG_FILE), euid, MAX_CONFIG, 0o022, CONFIG_FILE)?
+        .ok_or_else(|| {
+            Failure::new(
+                NOT_ENROLLED,
+                "this device is not enrolled (no config.json); run pp enrol",
+            )
+        })?;
     parse(&buf)
 }
 

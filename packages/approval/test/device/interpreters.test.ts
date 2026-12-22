@@ -110,7 +110,7 @@ const TABLE: readonly Row[] = [
   [["node", "--print=1"], "node"],
   [["node", "script.js"], A],
   [["node", "--no-warnings", "script.js"], A],
-  [["node", "--inspect-brk", "script.js"], A],
+  [["node", "--inspect-brk", "script.js"], "node"], // node's debugger: code from the inspector, not from a file
   [["node", "-r", "dotenv/config", "script.js"], A],
   [["node", "--import=./register.js", "script.js"], A],
   [["node", "--import", "data:text/javascript,process.exit(1)", "script.js"], "node"],
@@ -782,5 +782,80 @@ describe("inlineInterpreter (D25)", () => {
     const t0 = Date.now();
     expect(inlineInterpreter("/usr/bin/sudo", long)).toStrictEqual({ interpreter: "nice" });
     expect(Date.now() - t0).toBeLessThan(2000);
+  });
+});
+
+describe("inlineInterpreter refuses node's debugger, and NODE_OPTIONS that start it or load code, at every assurance", () => {
+  const refused = (argv: readonly string[], name = "node", program = argv[0]!.startsWith("/") ? argv[0]! : `/usr/bin/${argv[0]!}`) =>
+    expect(inlineInterpreter(program, argv), JSON.stringify(argv)).toStrictEqual({ interpreter: name });
+  const allowed = (argv: readonly string[], program = argv[0]!.startsWith("/") ? argv[0]! : `/usr/bin/${argv[0]!}`) =>
+    expect(inlineInterpreter(program, argv), JSON.stringify(argv)).toBeNull();
+
+  it("node inspect (the debugger subcommand), with or without a script, and in any case", () => {
+    refused(["node", "inspect"]);
+    refused(["node", "inspect", "x.js"]);
+    refused(["node", "inspect", "127.0.0.1:9229"]);
+    refused(["node", "--no-warnings", "inspect", "x.js"]);
+    refused(["node", "Inspect", "x.js"]);
+    refused(["nodejs", "inspect", "x.js"], "nodejs");
+    refused(["/usr/local/bin/node", "inspect", "x.js"]);
+    refused(["/usr/bin/env", "node", "inspect", "x.js"]);
+    refused(["/usr/bin/env", "FOO=1", "node", "inspect", "x.js"]);
+  });
+
+  it("every debugger option, with or without a value, before the script", () => {
+    for (const o of ["--inspect", "--inspect-brk", "--inspect-wait", "--inspect=9229", "--inspect=0.0.0.0:9229", "--inspect-brk=9229", "--inspect-wait=127.0.0.1:0", "--inspect-port=9229", "--debug-port=9229", "--INSPECT", "--Inspect-Brk"]) {
+      refused(["node", o, "x.js"]);
+      refused(["node", "--no-warnings", o, "x.js"]);
+      refused(["/usr/bin/env", "node", o, "x.js"]);
+    }
+    for (const o of ["--inspect-port", "--debug-port"]) refused(["node", o, "9229", "x.js"]);
+    refused(["node", "--inspect_brk", "x.js"]);
+  });
+
+  it("the same words in NODE_OPTIONS set by env, whatever the command it runs", () => {
+    for (const v of ["--inspect", "--inspect-brk", "--inspect-wait", "--inspect=9229", "--inspect-brk=0.0.0.0:9229", "--inspect-port=9229", "--debug-port=9229", "--max-old-space-size=4096 --inspect", "  --inspect  ", "\"--inspect\"", "--inspect_brk", "--INSPECT"]) {
+      refused(["env", `NODE_OPTIONS=${v}`, "node", "x.js"]);
+      refused(["env", `NODE_OPTIONS=${v}`, "npm", "test"]);
+      refused(["/usr/bin/env", "-i", `NODE_OPTIONS=${v}`, "./tool"]);
+      refused(["env", "--", `NODE_OPTIONS=${v}`, "node", "x.js"]);
+      refused(["genv", `NODE_OPTIONS=${v}`, "node", "x.js"]);
+    }
+  });
+
+  it("NODE_OPTIONS that loads code (-r, --require, --import, --loader, --experimental-loader) set by env is refused too", () => {
+    for (const v of ["-r ./m", "-r./m", "--require ./m", "--require=./m", "--import ./m.mjs", "--import=./m.mjs", "--loader=./m.mjs", "--experimental-loader ./m.mjs", "--experimental_loader=./m.mjs", "--max-old-space-size=4096 --require=./m"]) {
+      refused(["env", `NODE_OPTIONS=${v}`, "node", "x.js"]);
+      refused(["env", `NODE_OPTIONS=${v}`, "npm", "test"]);
+    }
+  });
+
+  it("node with inert options, a script named like a debugger word, and NODE_OPTIONS without one, stay allowed", () => {
+    allowed(["node", "x.js"]);
+    allowed(["node", "./inspect"]);
+    allowed(["node", "inspect.js"]);
+    allowed(["node", "x.js", "inspect", "--inspect"]);
+    allowed(["node", "--no-warnings", "x.js"]);
+    allowed(["env", "NODE_OPTIONS=--max-old-space-size=4096", "node", "x.js"]);
+    allowed(["env", "NODE_OPTIONS=", "node", "x.js"]);
+    allowed(["env", "NODE_ENV=production", "node", "x.js"]);
+    allowed(["env", "MY_NODE_OPTIONS=--inspect", "node", "x.js"]);
+    allowed(["gh", "issue", "comment", "1", "--body", "NODE_OPTIONS=--inspect"]);
+  });
+});
+
+describe("inlineInterpreter refuses every node word starting --inspect or --debug-port, and argv[0] drops every leading dash", () => {
+  it("as node options and inside NODE_OPTIONS set by env", () => {
+    for (const o of ["--inspect-brk-node", "--inspect-publish-uid=http", "--inspectx", "--debug-port-x=1", "--Inspect-Brk-Node", "--inspect_brk_node"]) {
+      expect(inlineInterpreter("/usr/bin/node", ["node", o, "x.js"]), o).toStrictEqual({ interpreter: "node" });
+      expect(inlineInterpreter("/usr/bin/env", ["env", `NODE_OPTIONS=${o}`, "npm", "test"]), o).toStrictEqual({ interpreter: "node" });
+    }
+    expect(inlineInterpreter("/usr/bin/node", ["node", "--frobnicate", "--inspect-brk-node", "x.js"])).toStrictEqual({ interpreter: "node" });
+    expect(inlineInterpreter("/usr/bin/env", ["env", "NODE_OPTIONS=--debug", "npm", "test"])).toBeNull();
+  });
+
+  it("argv[0] --bash over another program is still classified as bash", () => {
+    expect(inlineInterpreter("/usr/local/bin/x", ["--bash", "-c", "echo"])).toStrictEqual({ interpreter: "bash" });
+    expect(inlineInterpreter("/usr/local/bin/x", ["---sh"])).toStrictEqual({ interpreter: "sh" });
   });
 });

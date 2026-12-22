@@ -40,6 +40,7 @@ import { grantsRpc, type GrantsRpc } from "./grants";
 import { bindWho, boundWho } from "./meta";
 import { noncesRpc, type NoncesRpc } from "./nonces";
 import { releaseRpc, type ReleaseRpc } from "./release";
+import { signServiceRpc, type SignServiceRpc } from "./sign-service";
 import { standingRpc, type StandingRpc } from "./standing";
 import { standingCeremonyRpc, type StandingCeremonyRpc } from "./standing-ceremony";
 import { userState, type UserState, type Who } from "./state";
@@ -57,6 +58,7 @@ export type UserApi = ApprovalsRpc &
   AdminServiceRpc &
   DeprovisionRpc &
   DeviceServiceRpc &
+  SignServiceRpc &
   StandingRpc &
   StandingCeremonyRpc;
 
@@ -188,6 +190,7 @@ export class ApprovalUser extends DurableObject<Env> implements WithWho<UserApi>
   async beginAdminAssertion(who: Who, ...a: A<"beginAdminAssertion">): R<"beginAdminAssertion"> { return adminServiceRpc(this.#s(who)).beginAdminAssertion(...a); }
   async finishAdminAssertion(who: Who, ...a: A<"finishAdminAssertion">): R<"finishAdminAssertion"> { return adminServiceRpc(this.#s(who)).finishAdminAssertion(...a); }
   async sendRecoveryNotice(who: Who, ...a: A<"sendRecoveryNotice">): R<"sendRecoveryNotice"> { return adminServiceRpc(this.#s(who)).sendRecoveryNotice(...a); }
+  async readReviewForAdmin(who: Who, ...a: A<"readReviewForAdmin">): R<"readReviewForAdmin"> { return adminServiceRpc(this.#s(who)).readReviewForAdmin(...a); }
   async deprovision(who: Who, ...a: A<"deprovision">): R<"deprovision"> { return deprovisionRpc(this.#s(who)).deprovision(...a); }
 
   // DeviceServiceRpc (P4B-09): the pp device API's user half and /devices' pp section
@@ -202,6 +205,11 @@ export class ApprovalUser extends DurableObject<Env> implements WithWho<UserApi>
   async listOwnDevices(who: Who, ...a: A<"listOwnDevices">): R<"listOwnDevices"> { return deviceServiceRpc(this.#s(who)).listOwnDevices(...a); }
   async revokeOwnDevice(who: Who, ...a: A<"revokeOwnDevice">): R<"revokeOwnDevice"> { return deviceServiceRpc(this.#s(who)).revokeOwnDevice(...a); }
   async noteEntryLabels(who: Who, ...a: A<"noteEntryLabels">): R<"noteEntryLabels"> { return deviceServiceRpc(this.#s(who)).noteEntryLabels(...a); }
+
+  // SignServiceRpc (plan P6): approvals/sign, verifyDeviceSign's user half and the vault's sign key title (ssh key title)
+  async createSignApproval(who: Who, ...a: A<"createSignApproval">): R<"createSignApproval"> { return signServiceRpc(this.#s(who)).createSignApproval(...a); }
+  async deviceSign(who: Who, ...a: A<"deviceSign">): R<"deviceSign"> { return signServiceRpc(this.#s(who)).deviceSign(...a); }
+  async noteSignKeyLabel(who: Who, ...a: A<"noteSignKeyLabel">): R<"noteSignKeyLabel"> { return signServiceRpc(this.#s(who)).noteSignKeyLabel(...a); }
 
   // StandingRpc (standing approvals, Card D1): the owner's list, revoke and offer; the admin's revoke-all
   async listStanding(who: Who, ...a: A<"listStanding">): R<"listStanding"> { return standingRpc(this.#s(who)).listStanding(...a); }

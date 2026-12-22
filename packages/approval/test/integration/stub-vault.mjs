@@ -9,6 +9,8 @@
 //     → 200 { "ok": true, "value": <result> } | { "ok": false, "error": "<message>" }
 //   POST /verify-device { "args": <VerifyDeviceReleaseArgs> }
 //     → the same envelope, from verifyDeviceRelease (phase 4b P4B-11)
+//   POST /verify-sign { "args": <VerifyDeviceReleaseArgs> }
+//     → the same envelope, from verifyDeviceSign (pp ssh-agent SB21)
 //   POST /call { "method": "<any name>", "args": <argument> }
 //     → the same envelope; for probing that no other method is reachable
 //
@@ -40,6 +42,7 @@ export default {
     }
     if (url.pathname === "/verify") return settle(() => env.VERIFIER.verifyForRelease(body ? body.args : undefined));
     if (url.pathname === "/verify-device") return settle(() => env.VERIFIER.verifyDeviceRelease(body ? body.args : undefined));
+    if (url.pathname === "/verify-sign") return settle(() => env.VERIFIER.verifyDeviceSign(body ? body.args : undefined));
     if (url.pathname === "/call") {
       const method = body && typeof body.method === "string" ? body.method : "";
       if (method === "fetch") return settle(async () => (await env.VERIFIER.fetch("https://approvals/")).status);

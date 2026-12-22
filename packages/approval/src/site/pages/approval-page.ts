@@ -13,10 +13,14 @@
  *    and the fixed lines, then the secrets by vault entry title (display-only)
  *    or entry id; Gmail per-sender cards; a Xero card (payment, email
  *    invoice, contact change, employee or pay run; plan 2026-12-03 §2.5);
+ *    a site release set's site and every stored host (RS-09); a signing
+ *    request's key, login or SSHSIG facts from the stored facts (plan P10);
  *    or headline, items, request line, query and facts;
  * 5. the warnings, each a `.warn` outside every `details`;
  * 6. "If you approve": what approving grants;
- * 7. the assistant's stated reason (not verified), only when there is one;
+ * 7. (the review box, `review-box.ts`, sits under the who-chips: the
+ *    agent's stated intent and, when reviewed, the independent review;
+ *    a provider reason without a review is its grey state);
  * 8. "Request details", a closed `<details>` with the facts that matter only
  *    when the rest looks wrong, and the UTC times;
  * 9. Decline and Approve side by side while pending, or what was decided.
@@ -56,6 +60,13 @@ import {
   literalText,
   placeholder,
   PP_PROMOTED,
+  siteEntriesList,
+  siteReleaseWhat,
+  SIGN_PROMOTED,
+  isHashOnlySign,
+  sshSignFirstWarning,
+  sshSignWarnings,
+  sshSignWhat,
   ppWarnings,
   ppWhat,
   quotedField,
@@ -70,6 +81,7 @@ import {
   xeroWhat,
 } from "./approval-blocks";
 import { renderLayout } from "./layout";
+import { reviewAckHtml, reviewBox, reviewBoxState, reviewHidesStanding, reviewNeedsAck } from "./review-box";
 import { CONTACT_CHANGE_PROMOTED, contactChangeWhat } from "./xero-contact-card";
 import { EMAIL_INVOICE_PROMOTED, emailInvoiceWhat } from "./xero-email-card";
 import { EMPLOYEE_PROMOTED, employeeWhat, PAY_RUN_PROMOTED, payRunWhat } from "./xero-payroll-card";
@@ -160,6 +172,24 @@ function releaseGrantText(r: OwnerApprovalView, release: NonNullable<ApprovalVie
   return `${what} ${use} The release is allowed until ${spanText(release.windowSeconds)} after approval.`;
 }
 
+/**
+ * "What approving grants" for a site release set (RS-09): the host count,
+ * the caller, one use, and the release window. Plain text; the caller
+ * cleans and escapes it.
+ */
+function siteReleaseGrantText(r: OwnerApprovalView, set: NonNullable<ApprovalView["siteRelease"]>): string {
+  const n = set.entries.length;
+  return `Approving releases the sign-in entries of the ${n} hosts above to ${r.deployment}. One use; every host above is released together, for up to ${spanText(set.windowSeconds)}.`;
+}
+
+/**
+ * "What approving grants" for a signing approval (plan SB16): one signature
+ * for exactly this request, and the once grant's life. Plain text.
+ */
+function signGrantText(r: OwnerApprovalView): string {
+  return `Approving lets pp sign this one request with the key above. If pp does not use this approval within ${spanText(r.onceGrantSeconds)}, it lapses.`;
+}
+
 function tierText(tier: number): string {
   if (tier === 1) return "Signed in (tier 1)";
   if (tier === 2) return "Passkey (tier 2)";
@@ -177,7 +207,8 @@ function statusLine(r: ApprovalView, pending: boolean): string {
 }
 
 function whoChips(r: OwnerApprovalView, tenantName: string): string {
-  const service = r.device !== undefined ? deviceChips(r.display) : `<span class="chip">${isolated(r.deployment)}</span>`;
+  // a device or signing approval: the device and its key protection from the Display's `device` fact
+  const service = r.device !== undefined || r.sign !== undefined ? deviceChips(r.display) : `<span class="chip">${isolated(r.deployment)}</span>`;
   return `<div class="p-who">${service}<span class="chip">${isolated(tenantName)}</span></div>`;
 }
 
@@ -190,6 +221,8 @@ const PROMOTED: Readonly<Record<PageKind, ReadonlySet<string> | null>> = Object.
   "xero-contact-change": CONTACT_CHANGE_PROMOTED,
   "xero-employee": EMPLOYEE_PROMOTED,
   "xero-pay-run": PAY_RUN_PROMOTED,
+  "site-release": new Set<string>(),
+  "ssh-sign": SIGN_PROMOTED,
   generic: null,
 });
 
@@ -206,7 +239,7 @@ function requestDetails(r: OwnerApprovalView, kind: PageKind): string {
   const headlineShown = kind === "generic" || (kind === "gmail-delete" && itemsOf(d).length === 0);
   // untrusted text that shows nothing gets the muted placeholder, as in genericWhat and factRows (review finding 4)
   if (!headlineShown) rows.push(row("Headline", visiblyBlank(d.headline) ? placeholder("(empty)") : field(d.headline, "headline", D.headline)));
-  if (kind === "gmail-delete" || xero) {
+  if (kind === "gmail-delete" || xero || kind === "site-release") {
     if (typeof d.requestLine === "string") rows.push(row("Request", visiblyBlank(d.requestLine) ? placeholder("(empty)") : literalText(d.requestLine, "command", D.requestLine)));
   }
   // pp's vault refs, and the items of a Xero card whose what-block does not show them (review finding 3);
@@ -215,7 +248,8 @@ function requestDetails(r: OwnerApprovalView, kind: PageKind): string {
     const items = itemsOf(d);
     if (items.length > 0) rows.push(row(kind === "pp" ? "Vault references" : "Items", itemList(items.slice(0, ITEMS_SHOWN))));
   }
-  if (xero && typeof d.query === "string") {
+  if (kind === "site-release") rows.push(row("Vault entries", siteEntriesList(r)));
+  if ((xero || kind === "site-release") && typeof d.query === "string") {
     rows.push(row("Query", visiblyBlank(d.query) ? placeholder("(empty)") : literalText(d.query, "query", D.factValue, "q")));
   }
   const promoted = PROMOTED[kind];
@@ -265,14 +299,22 @@ function body(r: OwnerApprovalView, tenantName: string, pending: boolean, extraA
   const kind = kindOf(r);
   let what = "";
   let warnings = "";
+  // a warning that must come before every fact (a hash-only SSHSIG's, SB28a)
+  let first = "";
   let groupCount = 0;
   if (kind === "pp") {
     what = ppWhat(r);
-    warnings = ppWarnings(r.device!.contextState, r.device!.scriptState);
+    warnings = ppWarnings(r.device!.contextState, r.device!.scriptState, r.device!.masking);
   } else if (kind === "gmail-delete") {
     const g = gmailWhat(r);
     what = g.html;
     groupCount = g.groupCount;
+  } else if (kind === "site-release") {
+    what = siteReleaseWhat(r);
+  } else if (kind === "ssh-sign") {
+    what = sshSignWhat(r);
+    warnings = sshSignWarnings(r);
+    first = sshSignFirstWarning(r);
   } else if (kind === "xero-payment") {
     what = xeroWhat(r);
   } else if (kind === "xero-email-invoice") {
@@ -286,10 +328,20 @@ function body(r: OwnerApprovalView, tenantName: string, pending: boolean, extraA
   } else {
     what = genericWhat(r);
   }
-  const grants = r.release === undefined ? grantText(r.grantSpec, r.onceGrantSeconds) : releaseGrantText(r, r.release);
-  const itemCount = Math.min(itemsOf(r.display).length, ITEMS_SHOWN);
+  const grants =
+    r.siteRelease !== undefined
+      ? siteReleaseGrantText(r, r.siteRelease)
+      : kind === "ssh-sign"
+        ? signGrantText(r)
+        : r.release === undefined
+        ? grantText(r.grantSpec, r.onceGrantSeconds)
+        : releaseGrantText(r, r.release);
+  // a site release set renders one row per stored entry, not per item
+  const itemCount = r.siteRelease !== undefined ? r.siteRelease.entries.length : Math.min(itemsOf(r.display).length, ITEMS_SHOWN);
   let attrs = ` data-kind="${kind}" data-state="${escapeHtml(stateAttr(r, pending))}" data-item-count="${itemCount}" data-group-count="${groupCount}"`;
   if (r.device !== undefined) attrs += ` data-context-state="${escapeHtml(r.device.contextState)}" data-script-state="${escapeHtml(r.device.scriptState)}"`;
+  // #77: only an unmasked request says so, so a masked page's bytes are unchanged
+  if (r.device !== undefined && r.device.masking !== "on") attrs += ` data-masking="${escapeHtml(r.device.masking)}"`;
   let html = `<main data-page="approval"${attrs}${extraAttrs}>`;
   html += statusLine(r, pending);
   // an action that shows nothing gets a fixed placeholder, never the raw string, and a warning (I1)
@@ -297,16 +349,17 @@ function body(r: OwnerApprovalView, tenantName: string, pending: boolean, extraA
   html += blankAction ? `<h1 class="blank">${escapeHtml(BLANK_ACTION)}</h1>` : `<h1>${field(r.action, "action", LIMITS.action)}</h1>`;
   html += whoChips(r, tenantName);
   if (blankAction) html += warn(escapeHtml(BLANK_ACTION), "blank-action");
-  html += what + warnings;
+  // the review box (spec §2.3, SR-D23): under the action, before the request; it replaces the stated-reason section
+  html += first + reviewBox(r) + what + warnings;
   // the heading reads as a choice still open, so a decided page shows the grant line without it (final review N5)
   html += `<section class="block">${pending ? blockLabel("If you approve") : ""}<p class="grants">${text(grants)}</p></section>`;
-  // no box for a reason that shows nothing (review finding 4: visiblyBlank, not trim)
-  if (r.reason !== null && !visiblyBlank(r.reason)) {
-    html += `<section class="reason">${blockLabel("The assistant's stated reason (not verified)")}<p>${field(r.reason, "reason", LIMITS.reason)}</p></section>`;
-  }
   html += requestDetails(r, kind);
   // SA-R9: only a pending T2 approval with its buttons can create a standing approval
-  if (standing !== null && pending && r.tier === 2) html += standingBlock(standing);
+  // a signing offer only on a signing page, and a signing page only with a signing offer; never on a hash-only
+  // SSHSIG page (SB28a: never standing) (fail closed)
+  if (standing !== null && pending && r.tier === 2 && (standing.offer.callerKind === "sign") === (kind === "ssh-sign") && !isHashOnlySign(r) && !reviewHidesStanding(r.review)) html += standingBlock(standing, r.sign?.purpose, r.device?.masking, reviewBoxState(r.review) === "caution");
+  // SR-D23: a red or dangerous review needs the tick before Approve (the server refuses without it)
+  if (pending && reviewNeedsAck(r.review)) html += reviewAckHtml();
   html += stateBlock(r, pending, standingCreated);
   return html + "</main>";
 }

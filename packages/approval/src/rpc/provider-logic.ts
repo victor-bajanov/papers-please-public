@@ -28,6 +28,17 @@
  * 2 is `invalid_request` before a user object is addressed or a link code
  * is minted.
  *
+ * Site release sets (#70 RS8, RS11): `hello` announces `release-set` with
+ * `release`, under the same `servesTenant` rule. A request carrying
+ * `releases` is refused like a `release` when the tenant is not served
+ * (`release_not_served`) or its tier resolves below 2
+ * (`release_tier_floor`), and is `invalid_request` unless it asks for a
+ * `once` grant (a reusable set grant would multiply the live-host exposure).
+ * A set with more entries than the tenant's `limits.liveReleasedHostsPerSession`
+ * could never be released, so it is refused `invalid_request` with one
+ * `release_set_over_cap` line once the policy is read, before an approval is
+ * created, a link code minted or the owner notified (RS21, CR-PP finding 1).
+ *
  * Tier 3 (Q12): a request asking for tier 3, or one the tenant policy raises
  * to 3 (or a matching `coApprover` rule), throws `unsupported_tier` before
  * anything is created; it is recorded as `approval.refused` in the user's
@@ -38,11 +49,19 @@
  * fresh refusal with the same code; anything else becomes `unavailable`. No
  * other message, property or cause leaves this module.
  *
+ * Script review (plan 2026-12-19 SR-D11, SR-D12, SR-D25): the tenant's
+ * `review` section is resolved (null when it cannot be read) and passed to
+ * the user object, which decides the review there. When
+ * `review.requireIntent.provider` is on, a request whose capability the
+ * section covers and whose `reason` is not a valid intent (`checkIntent`)
+ * is `invalid_request` with one fixed-field `approval.refused` line, before
+ * a link code is minted or a user object is asked.
+ *
  * E5: the ports expose nothing that creates a ticket, credential, identity
  * or principal link, or user; link codes are the one thing a caller can
  * cause to exist in the tenant.
  */
-import { RELEASE_FEATURE } from "@papers-please/contract";
+import { checkIntent, RELEASE_FEATURE, RELEASE_SET_FEATURE } from "@papers-please/contract";
 import type {
   ApprovalState,
   CancelApprovalArgs,
@@ -63,7 +82,7 @@ import { servesTenant } from "../config/verifiers";
 import { tenantBySlug } from "../config/tenants";
 import { isDeploymentName, isTenantSlug } from "../naming";
 import { activeUser, toDirectoryUser, type ResolvedUser } from "../tenant/directory";
-import { resolveStandingPolicy, resolveTerms, type StandingPolicy, type Terms } from "../tenant/policy";
+import { liveHostsCapOf, resolveReviewPolicy, resolveStandingPolicy, resolveTerms, reviewCapabilityMatches, type ReviewPolicy, type StandingPolicy, type Terms } from "../tenant/policy";
 import { LEASE_SECONDS } from "../user/grants";
 import { isRefusal, refusal, refusalCodeOf, type ErrorCode } from "../util/errors";
 import { isUserCode } from "../util/ids";
@@ -257,32 +276,45 @@ export function createProviderApi(props: unknown, deps: ProviderDeps): ProviderA
   });
 
   return {
-    // §4.3: `release` is announced only when a `VERIFIERS` entry serves the caller's tenant (from props),
-    // so a caller never sends a release no vault can serve (decision 103, supersedes 88)
+    // §4.3: `release` (and since #70 RS11 `release-set`) is announced only when a `VERIFIERS` entry serves the caller's
+    // tenant (from props), so a caller never sends a release no vault can serve (decision 103, supersedes 88)
     hello: () =>
       run(
         async (who): Promise<HelloResult> => ({
           contract: SERVED_CONTRACT,
           minContract: MIN_CONTRACT,
-          features: servesTenant(env, who.tenant) ? [RELEASE_FEATURE] : [],
+          features: servesTenant(env, who.tenant) ? [RELEASE_FEATURE, RELEASE_SET_FEATURE] : [],
         }),
       ),
 
     requestApproval: (raw) =>
       run(async (who): Promise<RequestResult> => {
         const req = await validateRequest(raw);
+        // a single release or a site release set (#70) is a credential release for the checks below
+        const isRelease = req.release !== undefined || req.releases !== undefined;
         // a release for a tenant no vault serves is refused before anything is addressed or stored (decision 103),
         // with one attributable fixed-field line (Mythos VG I2)
-        if (req.release !== undefined && !servesTenant(env, who.tenant)) {
+        if (isRelease && !servesTenant(env, who.tenant)) {
           await auditLine(env, { ...refusedLine(who, req, "invalid_request"), refusal: "release_not_served" }, deps.now());
           throw refusal("invalid_request");
         }
+        // RS8: a set asks for one use only (one `once` grant releases the bound set); after the line above, so an
+        // unserved tenant's reusable set is still attributable
+        if (req.releases !== undefined && req.grant !== "once") throw refusal("invalid_request");
         const tenantDo = deps.tenantDo(who.tenant);
         const [resolved, policy] = await Promise.all([
           tenantDo.resolvePrincipal(who.deployment, req.caller.principal),
           tenantDo.currentPolicy(),
         ]);
         const user = activeUser(resolved);
+        // RS21 (CR-PP finding 1): a set with more entries than the tenant's live-hosts cap could never be released, so it
+        // is refused here, before an approval is created, a link code minted or the owner notified. A static size check
+        // against the current policy (a damaged cap is `unavailable`); the session's live state is the release's.
+        if (req.releases !== undefined && req.releases.length > liveHostsCapOf(policy)) {
+          const line: AuditEntry = { ...refusedLine(who, req, "invalid_request"), refusal: "release_set_over_cap" };
+          await auditLine(env, user === null ? line : { ...line, userId: user.userId }, deps.now());
+          throw refusal("invalid_request");
+        }
 
         let terms: Terms | null = null;
         if (req.tier !== 3) {
@@ -302,9 +334,24 @@ export function createProviderApi(props: unknown, deps: ProviderDeps): ProviderA
         if (terms === null) return refuseUnsupportedTier(who, req, user);
         // P3-16 (owner decision on Mythos L1): credential release is at least passkey. A release whose resolved tier is
         // below 2 is refused here, before a user object is addressed or a link code minted; createApproval checks it again.
-        if (req.release !== undefined && terms.tier < 2) {
+        if (isRelease && terms.tier < 2) {
           // one attributable fixed-field line, so a tenant rule that lowers a release is visible (Mythos P316 L1)
           const line: AuditEntry = { ...refusedLine(who, req, "invalid_request"), refusal: "release_tier_floor", tier: terms.tier, policyVersion: terms.policyVersion };
+          await auditLine(env, user === null ? line : { ...line, userId: user.userId }, deps.now());
+          throw refusal("invalid_request");
+        }
+
+        // script review (SR-D11, SR-D12, SR-D25): the current review section (resolved before any capability match), or
+        // null when it cannot be read, which the user object treats as review off with the standing gate on (fail closed)
+        let reviewPolicy: ReviewPolicy | null;
+        try {
+          reviewPolicy = resolveReviewPolicy(policy);
+        } catch {
+          reviewPolicy = null;
+        }
+        // SR-D12: a reviewed operation must state its intent when the tenant says so; one fixed-field line, no text
+        if (reviewPolicy !== null && reviewPolicy.requireIntent.provider === true && reviewCapabilityMatches(reviewPolicy, req.capability) && !checkIntent(req.reason)) {
+          const line = refusedLine(who, req, "invalid_request");
           await auditLine(env, user === null ? line : { ...line, userId: user.userId }, deps.now());
           throw refusal("invalid_request");
         }
@@ -337,6 +384,7 @@ export function createProviderApi(props: unknown, deps: ProviderDeps): ProviderA
           approverStale: user.stale === true,
           tenant: { slug: who.tenant, host: who.host },
           standing: { policy: standingPolicy, alwaysAsk: terms.alwaysAsk },
+          reviewPolicy,
         });
         return requestResultOf(created);
       }),

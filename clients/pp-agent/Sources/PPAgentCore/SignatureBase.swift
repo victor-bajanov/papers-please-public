@@ -26,14 +26,16 @@ public enum SignatureBase {
     /// `|now − created|` may not exceed this.
     public static let windowSeconds: Int64 = 60
 
-    /// The six signed targets (D16: `hello` is never signed, so it is not here).
+    /// The eight signed targets: every PROTOCOL §13.1 target but `hello` (D16: `hello` is never signed).
     static let paths: Set<String> = [
         "/device/v1/enrol",
         "/device/v1/enrol/status",
         "/device/v1/approvals",
         "/device/v1/approvals/get",
         "/device/v1/approvals/cancel",
+        "/device/v1/approvals/sign",
         "/device/v1/release",
+        "/device/v1/sign",
     ]
 
     static let components = #"("@method" "@authority" "@path" "content-digest")"#

@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   approvalRef,
   b64Decode,
@@ -22,6 +22,7 @@ import {
   opt,
   parseStrictJson,
   releaseSetRefOf,
+  STRICT_JSON_MAX_DEPTH,
   sessionRefOf,
   sha256,
   u32,
@@ -225,9 +226,64 @@ describe("parseStrictJson (PROTOCOL.md §1, §13.1)", () => {
 
   it("parseStrictJson does not overflow the stack on deep nesting within a request body", () => {
     const deep = "[".repeat(30_000) + "]".repeat(30_000);
-    expect(parseStrictJson(deep).ok).toBe(true);
+    expect(parseStrictJson(deep)).toEqual({ ok: false });
     const deepObjects = '{"a":'.repeat(10_000) + '"\\ud800"' + "}".repeat(10_000);
     expect(parseStrictJson(deepObjects)).toEqual({ ok: false });
+  });
+});
+
+describe("parseStrictJson nesting cap (STRICT_JSON_MAX_DEPTH)", () => {
+  const arrays = (n: number) => "[".repeat(n) + "]".repeat(n);
+  const objects = (n: number) => '{"a":'.repeat(n - 1) + "{}" + "}".repeat(n - 1);
+  const mixed = (n: number) => {
+    let open = "";
+    let close = "";
+    for (let i = 0; i < n; i++) {
+      open += i % 2 === 0 ? '{"a":' : "[";
+      close = (i % 2 === 0 ? "}" : "]") + close;
+    }
+    return open + "1" + close;
+  };
+
+  it("is 32, well above a sign request body's own depth of 5", () => {
+    expect(STRICT_JSON_MAX_DEPTH).toBe(32);
+    // body { sign: { login: { binds: [ { … } ] } } }: object, object, object, array, object
+    const body = '{"approvalId":"a","requestDigest":"d","sign":{"login":{"binds":[{"hostKey":"k","forwarding":false}]}}}';
+    expect(parseStrictJson(body).ok).toBe(true);
+  });
+
+  it("accepts nesting at the cap and refuses one deeper", () => {
+    for (const build of [arrays, objects, mixed]) {
+      expect(parseStrictJson(build(STRICT_JSON_MAX_DEPTH)).ok, build.name).toBe(true);
+      expect(parseStrictJson(build(STRICT_JSON_MAX_DEPTH + 1)), build.name).toEqual({ ok: false });
+    }
+    // depth counts open containers, not total containers: many siblings at depth 2 are fine
+    expect(parseStrictJson("[" + Array(1000).fill("[]").join(",") + "]").ok).toBe(true);
+  });
+
+  it("does not count brackets inside strings or member names", () => {
+    const inString = '"' + "[{".repeat(100) + '\\"[' + '"';
+    expect(parseStrictJson(inString)).toEqual({ ok: true, value: "[{".repeat(100) + '"[' });
+    const atCap = "[".repeat(STRICT_JSON_MAX_DEPTH) + inString + "]".repeat(STRICT_JSON_MAX_DEPTH);
+    expect(parseStrictJson(atCap).ok).toBe(true);
+    const keyed = '{"' + "{[".repeat(50) + '":' + arrays(STRICT_JSON_MAX_DEPTH - 1) + "}";
+    expect(parseStrictJson(keyed).ok).toBe(true);
+  });
+
+  it("refuses a 1.75 MiB body of nesting before JSON.parse builds anything", () => {
+    const half = 1_835_008 / 2;
+    const texts = [arrays(half), "[".repeat(1_835_008), '{"a":'.repeat(Math.floor(1_835_008 / 5))];
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      for (const text of texts) {
+        const t0 = performance.now();
+        expect(parseStrictJson(text)).toEqual({ ok: false });
+        expect(performance.now() - t0).toBeLessThan(250);
+      }
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
   });
 });
 

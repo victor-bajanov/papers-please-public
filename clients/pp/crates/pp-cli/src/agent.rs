@@ -36,6 +36,7 @@ mod names {
     pub const AGENT_REQUIREMENT: &CStr = c"anchor apple generic and identifier \"dev.papers-please.pp-agent.test\" and certificate leaf[subject.OU] = \"U8Q784665S\" and ! entitlement[\"com.apple.security.get-task-allow\"] exists and ! entitlement[\"com.apple.security.cs.allow-dyld-environment-variables\"] exists and ! entitlement[\"com.apple.security.cs.disable-library-validation\"] exists";
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub use names::{AGENT_REQUIREMENT, SERVICE};
 
 /// How long one call waits for the agent (D3, K4).

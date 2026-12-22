@@ -18,7 +18,7 @@
  * console is recorded. After every test, all of it is scanned for the value
  * (review L-1); the "logs" test holds the positive controls.
  */
-import { RELEASE_FEATURE } from "@papers-please/contract";
+import { RELEASE_FEATURE, RELEASE_SET_FEATURE, VAULT_CONTRACT } from "@papers-please/contract";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { adminAction } from "../support/pefo-support";
 import { approveOnSite, declineOnSite, enrol, tenantOf, useFakeNet, userRows, type User } from "../support/world";
@@ -156,7 +156,7 @@ describe("chain: stub consumer → vault Worker → approvals Worker, vault Work
     const caller = { principal: ALICE, sessionRef: SESSION };
 
     // consumer → vault: the vault answers only because CHAIN_CONSUMER's props match its CONSUMERS
-    expect(bare(await vaultCall("CHAIN_CONSUMER", "hello"))).toEqual({ ok: true, value: { contract: 2, minContract: 1, features: [] } });
+    expect(bare(await vaultCall("CHAIN_CONSUMER", "hello"))).toEqual({ ok: true, value: { contract: VAULT_CONTRACT, minContract: 1, features: [RELEASE_SET_FEATURE] } });
     // … and the same stub script with an unregistered deployment in its props is refused (props, not arguments)
     expect(bare(await vaultCall("CHAIN_CONSUMER_GHOST", "hello"))).toEqual({ ok: false, error: "papers-please vault: registry_mismatch" });
     // consumer → approvals: the same props, against PROVIDERS

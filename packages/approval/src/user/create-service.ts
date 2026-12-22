@@ -64,13 +64,31 @@
  * the same `releaseRef` (or none on both sides), else `invalid_request`;
  * the window is a term like the tier and grant.
  *
+ * A site release set (`releases`, #70; RS4, RS8, RS12, RS22) is checked
+ * again here (`validateReleases`: target kind `site`, the entries, the
+ * public-suffix site, one Display item per host), and only as a `once`
+ * grant at tier 2 with a valid release window; `release` with `releases`,
+ * and a `site` target without `releases`, are `invalid_request`. Its
+ * `releaseRef` is the set ref (`siteReleaseSetRefOf` of the site and the
+ * entries) with the single release's window, and the entries are stored in
+ * `siteEntries`; the idempotent match compares the `releaseRef`, so a
+ * changed set under the same key is refused. A set is one request for every
+ * limit and cool-down. A standing approval decides one only when its spec
+ * names exactly that set (`releases`, #72 SR3); the facts it is matched on
+ * are the record's own (`standingFactsOf`: target and `siteEntries`, never
+ * the input's `releases`), and a record whose stored set and target kind
+ * disagree decides nothing (SR6). Both grant writers pass the release hosts
+ * (`grantReleaseOf`, decide-service.ts) for the live-hosts cap, and a set is
+ * one use of a standing row.
+ *
  * A device request (phase 4b D7–D9, D35, P4B-09) carries `deviceRelease`:
  * the binding `validateBinding` returned in this isolate, its D32
  * context state and its D65 script state (which must be the binding's own,
  * `scriptStateOf`). Only `createDeviceApproval` builds one, and only with the
  * D9 mapping (`deployment = "pp-device"`, provider `pp`, capability
  * `pp:run`, target `device:<deviceId>`, principal `deviceId`, the PROTOCOL
- * §12 `sessionRef`, tier and minTier 2, grant `once`, no reason, label or
+ * §12 `sessionRef`, tier and minTier 2, grant `once`, a reason exactly when
+ * the binding carries an intent and equal to it (script-review SR-D2), no label or
  * category, no plain `release`); any disagreement with the binding is
  * `invalid_request`. The row then also stores, in the D35 columns,
  * `deviceId`, `deviceEntries` (the set `[{name, ref, version?, field}]` in
@@ -85,6 +103,45 @@
  * `ProviderApi` path) are `invalid_request`, so no other path can write a
  * row a device can redeem (D47).
  *
+ * A signing request (`pp ssh-agent`, plan SB7, SB16) carries `signRequest`:
+ * the requesting device, the facts `checkSignRequest` derived in this isolate,
+ * the request's public key blob and, when the Display carries one, the vault
+ * title stored for its `(entryRef, fingerprint)` (`keyLabel`, a usable label,
+ * display-only). Only `createSignApproval`
+ * (sign-service.ts) builds one, with the SB16 mapping (`pp-device`,
+ * provider `pp`, capability `pp:ssh-sign`, target `ssh-sign:<key
+ * fingerprint>`, principal the device, tier and minTier 2, grant `once`, no
+ * reason, label, category or release), and the `sessionRef` of the request
+ * (`signSessionRefOf`); any disagreement is `invalid_request`. The row
+ * stores the facts in `signRequest` and the device in `deviceId` (no other
+ * D35 column), and its history and outbox rows carry no content (B7: the
+ * user name, repo path and git details are the requester's). It is held
+ * back by its device's lock as a device request is. Its standing step reads
+ * only `sign` rows, matches the facts the record stored (`standingFactsOf`),
+ * and runs under the SB20 ceilings: the standing section's `maxDays` and
+ * `minNotify` with the sign section's `usesPerHour` (`standing.sign`). An
+ * idempotent match must carry the same facts and device.
+ *
+ * **Script review** (plan 2026-12-19 SR-D12 to SR-D15, SR-D28, SR-D39,
+ * SR-D41; card S3; `review-runner.ts`). Before the transaction the review
+ * plan is prepared from the request alone (`prepareReview`, with the
+ * `reviewPolicy` both callers pass, validated again; null fails closed:
+ * review off, gate on). Inside it, when a standing row would decide a
+ * request the review covers (or the row says `review: "always"`) and the
+ * gate is on (`review.standingGate`), the row is held: the request is
+ * inserted as an ordinary pending approval (after `checkCreate`, stored
+ * `once`), its review row names the row (`standingHold`), and no push is
+ * sent; a request the review cannot run for (a revision 1/2 body, disabled,
+ * unbound, over budget, unverified, too large) excludes the row now
+ * (`standing.excluded` with the SR-D14 state) and is pushed with the fixed
+ * `review-fallback` title. With the gate off the row decides as before and
+ * the review still runs (path `standing-decided`). The review row is
+ * written before the created event (so no event of a reviewed approval
+ * carries its reason), in its own savepoint; after the commit the reviewer
+ * is called in `waitUntil`. A held approval is resolved by the completion
+ * (`resolveHeldInTx`): it decides only on a clean `matches`, else it falls
+ * back to a person.
+ *
  * After the commit the alarm is set, and unless the user is stale (§3.6) or
  * pushes are paused (§5.5) the channel's `start` sends the pushes; its
  * count is the result's `notified` (all failing → 0, the approval still
@@ -92,22 +149,32 @@
  */
 import {
   compareUtf8,
+  isCheckedSignFacts,
   isDeviceId,
+  isUnmasked,
+  intentOf,
   isValidatedBinding,
   LIMITS,
   PP_CAPABILITY,
   PP_DEPLOYMENT,
   PP_PROVIDER,
+  PP_SIGN_CAPABILITY,
   PP_TARGET_KIND,
   releaseSetRefOf,
   requestDigestHex,
   sessionRefOf,
+  SITE_TARGET_KIND,
+  siteReleaseSetRefOf,
+  SSH_SIGN_TARGET_KIND,
   type Binding,
   type DeviceReleaseEntry,
   type DirectoryUser,
   type GetApprovalResult,
+  type GitMessage,
   type GrantSpec,
   type RequestResult,
+  type SignFacts,
+  type SiteReleaseEntry,
 } from "@papers-please/contract";
 import { scriptStateOf, storeDeviceBinding } from "../device/binding-state";
 import { CONTEXT_STATES, isScriptState, type ContextState, type ScriptState } from "../device/states";
@@ -121,11 +188,12 @@ import { chooseRow, type DeviceRequestFacts, type StandingOutcome, type Standing
 import type { NotifyLevel, StandingCeilings } from "../standing/spec";
 import { isRecord } from "../util/record";
 import { resolveStandingPolicy, type StandingPolicy, type TenantPolicy, type Terms } from "../tenant/policy";
-import { validateRelease, type ValidatedRequest } from "../rpc/validate-request";
+import { validateRelease, validateReleases, type ValidatedRequest } from "../rpc/validate-request";
+import type { PreExclusion } from "../standing/exclusion";
 import { isWellFormedText } from "../identity/text";
 import { refusal } from "../util/errors";
 import { isId, newApprovalId } from "../util/ids";
-import { ref12, ref12Sync } from "../util/lp";
+import { lp, ref12, ref12Sync, sha256Hex } from "../util/lp";
 import { rescheduleAlarm } from "./alarm";
 import { recordStandingUse, sendStandingUse } from "./standing-notify";
 import {
@@ -140,13 +208,18 @@ import {
   idempotencyKeyOf,
   insertApproval,
   listPending,
+  narrowToOnceInTx,
   openStats,
   publish,
   recordApprovalEvent,
+  rowById,
   setNotified,
+  signDeviceOf,
   toView,
   transition,
   writeDeviceColumns,
+  writeSignDevice,
+  writeSignMessage,
   type ApprovalRelease,
   type ApprovalView,
   type CallerBinding,
@@ -154,20 +227,41 @@ import {
   type Effects,
   type ServiceDeps,
   type StoredApproval,
+  type StoredSignRequest,
 } from "./approvals";
 import { countUsable, usableCredentialIds } from "./credentials";
 import { getDevice, isActive } from "./devices";
 import { listGrantUses, listHistory, listHomeHistory, recordEvent, type GrantUseSummary, type HistoryRow, type HomeHistory } from "./history";
 import { writeGrant } from "./grants";
+import { grantReleaseOf } from "./decide-service";
 import { checkCreate, checkHeld, checkLimits, pushesPaused, recordCreate, type CreateKey, type LimitsPolicy } from "./limits";
 import { bindWho } from "./meta";
 import type { UserState } from "./state";
+import type { DeviceReviewInput } from "../review/types";
 import { ONCE_GRANT_MAX_SECONDS, ONCE_GRANT_MIN_SECONDS, onceLifeMsOf, RELEASE_WINDOW_MAX_SECONDS, RELEASE_WINDOW_MIN_SECONDS } from "./grant-terms";
 import { releaseRefOf } from "./release";
 import { isDamaged, liveRowsInTx, recordSkipInTx, recordUseInTx, STANDING_ISSUER, type DamagedRow, type LiveRow, type StandingRowView, type StandingSkip } from "./standing";
 import { listSubscriptions } from "./subscriptions";
+import { createNotifier } from "../push/vapid";
+import { tenantBySlug } from "../config/tenants";
+import type { ReviewPolicy } from "../tenant/policy";
+import { completeReviewInTx, readReview, reviewFactsOf, type ReviewPath } from "./review-store";
+import {
+  callReviewer,
+  gateAtCreateInTx,
+  holdKey,
+  ownerReviewOf,
+  prepareReview,
+  recordCompletedInTx,
+  writeReviewInTx,
+  type GateState,
+  type OwnerReviewView,
+  type PendingCall,
+  type ReviewPlan,
+} from "./review-runner";
+import type { ReviewWhy } from "../audit/log-line";
 import { standingFaultLine } from "../audit/log-line";
-import { entryLabelsOf } from "./entry-labels";
+import { entryLabelsOf, isUsableLabel } from "./entry-labels";
 
 export interface CreateApprovalInput {
   request: ValidatedRequest;
@@ -186,12 +280,29 @@ export interface CreateApprovalInput {
   tenant: { slug: string; host: string };
   /** A `pp` device request only (D7): set by `createDeviceApproval`, never by the `ProviderApi` path. */
   deviceRelease?: DeviceReleaseInput;
+  /** A `pp` signing request only (SB16): set by `createSignApproval`, never by the `ProviderApi` path. */
+  signRequest?: SignRequestInput;
   /**
    * Standing approvals (SA-R3): the current policy's `standing` section and
    * the terms' `alwaysAsk`, set by both callers. Absent: no standing
    * decision. Plain data from the caller: validated again here.
    */
   standing?: StandingInput;
+  /**
+   * Script review (plan 2026-12-19 SR-D3, SR-D10; card S1): set by
+   * `createDeviceApproval` only, the trigger's verdict and, for a revision 3
+   * body, the review material checked in that isolate. Plain data. Only with
+   * `deviceRelease` (anything else is `invalid_request`).
+   */
+  review?: DeviceReviewInput;
+  /**
+   * Script review (SR-D13, SR-D25; card S3): the tenant's `review` section,
+   * set by both callers (`resolveReviewPolicy` there), validated again here.
+   * Null: the caller could not read it, which fails closed (review off and
+   * the standing gate on: no row decides a request unattended). Absent: the
+   * defaults (off).
+   */
+  reviewPolicy?: ReviewPolicy | null;
 }
 
 /** What a caller passes for a standing decision (plan 2026-12-08 §4.1, Card E). */
@@ -202,6 +313,37 @@ export interface StandingInput {
   alwaysAsk: boolean;
   /** Device requests: the device row's assurance (S10 `minAssurance`). Unread for providers. */
   device?: { assurance: string };
+  /**
+   * Signing requests (SB20): the sign section's `usesPerHour`, the rate
+   * ceiling of a signing row in place of the standing section's. Required
+   * with `signRequest`; read for nothing else.
+   */
+  sign?: { usesPerHour: number };
+}
+
+/** The signing half of a create input (SB16): set only by `createSignApproval`. */
+export interface SignRequestInput {
+  /** The requesting device (the verified `keyid`). */
+  deviceId: string;
+  /** `checkSignRequest`'s facts in this isolate (anything else is `invalid_request`). */
+  facts: SignFacts;
+  /** The request's public key blob, as it carried it (canonical base64url). */
+  publicKey: string;
+  /**
+   * The vault title stored for the request's own `(entryRef, fingerprint)`
+   * (`signKeyLabelOf`), when the Display's `key` fact carries it; stored as
+   * `signRequest.keyLabel`. Display-only (C8). Must be a usable label, and
+   * the exact string passed to `buildSignDisplay` for this request's Display
+   * (`createSignApproval`, the only setter, uses one variable for both).
+   */
+  keyLabel?: string;
+  /**
+   * A git signing request's commit or tag message (`gitMessageText`,
+   * SR-D24, SR-D35), written to `approval.signMessage` and its columns in
+   * the insert transaction (`writeSignMessage`). Display-only: never in the
+   * stored facts. Absent or null for every other signing request.
+   */
+  signMessage?: GitMessage | null;
 }
 
 /** One auto-approval, for Card H's post-commit push (S7): what was approved, by which row, and the notify level in force. */
@@ -263,7 +405,20 @@ function wellFormedDeep(v: unknown, depth = 0): boolean {
  * that as `approval.refused` and throws `unsupported_tier` (Q12). Every
  * other field is checked first, so the refusal row is itself well-formed.
  */
-function check(state: UserState, input: CreateApprovalInput): { tier3: boolean } {
+/**
+ * What `check` read once, synchronously: the target, a set's fresh entry copies (`validateReleases`) and a
+ * single release's fresh copy (`validateRelease`), so the release ref, the stored entries, the stored entry and
+ * the stored target all come from one read, whatever the caller does with its objects across the awaits that
+ * follow (rev-rs08 F1, SEC F1 of #72).
+ */
+interface Checked {
+  tier3: boolean;
+  target: { kind: string; value: string };
+  releases?: SiteReleaseEntry[];
+  release?: { ref: string; version?: string };
+}
+
+function check(state: UserState, input: CreateApprovalInput): Checked {
   const r = input?.request;
   if (!r || typeof r !== "object") throw refusal("invalid_request");
   const t = input.terms;
@@ -289,7 +444,8 @@ function check(state: UserState, input: CreateApprovalInput): { tier3: boolean }
   if (!tn || !isTenantSlug(tn.slug) || tn.slug !== state.who.tenant || !isTenantHost(tn.host)) {
     throw refusal("invalid_request");
   }
-  if (tier3) return { tier3 };
+  const target = { kind: r.target.kind, value: r.target.value };
+  if (tier3) return { tier3, target };
   if ((t.tier !== 1 && t.tier !== 2) || !Number.isSafeInteger(t.policyVersion) || t.policyVersion < 1) throw refusal("invalid_request");
   if (!Number.isSafeInteger(t.approvalTtlSeconds) || t.approvalTtlSeconds < TTL_MIN || t.approvalTtlSeconds > TTL_MAX) throw refusal("invalid_request");
   const o = t.onceGrantSeconds;
@@ -301,18 +457,35 @@ function check(state: UserState, input: CreateApprovalInput): { tier3: boolean }
   if (r.tier !== 1 && r.tier !== 2) throw refusal("invalid_request");
   if (r.minTier !== 1 && r.minTier !== 2) throw refusal("invalid_request");
   if (t.tier < r.minTier) throw refusal("invalid_request"); // policy never lowers below the caller's floor (Q13)
-  // D47: the reserved deployment and the device release set travel together, or not at all
-  if ((input.deployment === PP_DEPLOYMENT) !== (input.deviceRelease !== undefined)) throw refusal("invalid_request");
+  // D47: the reserved deployment and a device part (a release set or a sign request, never both) travel together, or not at all
+  if (input.deviceRelease !== undefined && input.signRequest !== undefined) throw refusal("invalid_request");
+  if ((input.deployment === PP_DEPLOYMENT) !== (input.deviceRelease !== undefined || input.signRequest !== undefined)) throw refusal("invalid_request");
+  // S1 review note 2: device review material rides only with a device release request
+  if (input.review !== undefined && input.deviceRelease === undefined) throw refusal("invalid_request");
   if (input.deviceRelease !== undefined) checkDevice(input);
+  if (input.signRequest !== undefined) checkSign(input);
+  // a site release set (RS8): never with a plain release, and a `site` target always carries one
+  const isSet = r.releases !== undefined || target.kind === SITE_TARGET_KIND;
+  let releases: SiteReleaseEntry[] | undefined;
+  if (isSet) {
+    if (r.release !== undefined || r.releases === undefined) throw refusal("invalid_request");
+    // the arrival check again (defence in depth): kind `site`, the entries, the public-suffix site, the Display items
+    releases = validateReleases(r.releases, target, r.display);
+    // one `once` grant releases the bound set (RS8): never a reusable one
+    if (r.grant !== "once" || t.grant !== "once") throw refusal("invalid_request");
+  }
+  let release: { ref: string; version?: string } | undefined;
   if (r.release !== undefined) {
-    // the arrival check again (defence in depth): own data `ref`/`version` only, per VAULT_LIMITS
-    validateRelease(r.release);
+    // the arrival check again (defence in depth): own data `ref`/`version` only, per VAULT_LIMITS; a fresh copy
+    release = validateRelease(r.release);
+  }
+  if (release !== undefined || isSet) {
     // credential release is at least passkey (P3-16, Mythos final L1): the resolved tier, as requestApproval checks it
     if (t.tier < 2) throw refusal("invalid_request");
     const w = t.releaseWindowSeconds;
     if (!Number.isSafeInteger(w) || w < RELEASE_WINDOW_MIN_SECONDS || w > RELEASE_WINDOW_MAX_SECONDS) throw refusal("invalid_request");
   }
-  return { tier3 };
+  return { tier3, target, ...(releases !== undefined ? { releases } : {}), ...(release !== undefined ? { release } : {}) };
 }
 
 /**
@@ -332,9 +505,62 @@ function checkDevice(input: CreateApprovalInput): void {
   const t = input.terms;
   if (input.deployment !== PP_DEPLOYMENT || input.provider !== PP_PROVIDER || r.capability !== PP_CAPABILITY) throw refusal("invalid_request");
   if (r.target.kind !== PP_TARGET_KIND || r.target.value !== b.deviceId || r.caller.principal !== b.deviceId) throw refusal("invalid_request");
-  if (r.caller.clientLabel !== undefined || r.reason !== undefined || r.category !== undefined || r.release !== undefined) throw refusal("invalid_request");
+  if (r.caller.clientLabel !== undefined || r.category !== undefined || r.release !== undefined || r.releases !== undefined) throw refusal("invalid_request");
+  // SR-D2: a device request's reason is exactly its binding's own intent, and present when the binding has one
+  if (r.reason !== intentOf(b)) throw refusal("invalid_request");
   if (r.tier !== 2 || r.minTier !== 2 || t.tier !== 2 || t.grant !== "once") throw refusal("invalid_request");
   if (r.grant !== "once") throw refusal("invalid_request");
+}
+
+/**
+ * The SB16 mapping of a signing request, against its own facts (the
+ * synchronous half; `createApproval` checks `sessionRef`). Anything off is
+ * `invalid_request`.
+ */
+function checkSign(input: CreateApprovalInput): void {
+  const g = input.signRequest;
+  if (g === null || typeof g !== "object") throw refusal("invalid_request");
+  if (!isCheckedSignFacts(g.facts) || typeof g.deviceId !== "string" || !isDeviceId(g.deviceId) || typeof g.publicKey !== "string") throw refusal("invalid_request");
+  if (Object.hasOwn(g, "keyLabel") && !isUsableLabel(g.keyLabel)) throw refusal("invalid_request");
+  const r = input.request;
+  const t = input.terms;
+  if (input.deployment !== PP_DEPLOYMENT || input.provider !== PP_PROVIDER || r.capability !== PP_SIGN_CAPABILITY) throw refusal("invalid_request");
+  if (r.target.kind !== SSH_SIGN_TARGET_KIND || r.target.value !== g.facts.key.fingerprint || r.caller.principal !== g.deviceId) throw refusal("invalid_request");
+  if (r.caller.clientLabel !== undefined || r.reason !== undefined || r.category !== undefined || r.release !== undefined || r.releases !== undefined) throw refusal("invalid_request");
+  if (r.tier !== 2 || r.minTier !== 2 || t.tier !== 2 || t.grant !== "once" || r.grant !== "once") throw refusal("invalid_request");
+  const st = input.standing;
+  if (st !== undefined && (st.sign === undefined || !Number.isSafeInteger(st.sign.usesPerHour))) throw refusal("invalid_request");
+}
+
+/**
+ * What a signing approval stores (SB16, SB16a), built from the facts
+ * `checkSignRequest` derived: fresh plain values, the repo's `origin` only
+ * when the request had one, never `data`, the message or a signature. A
+ * hash-only SSHSIG (SB28a) stores its namespace, hash algorithm, full hash,
+ * hops and whether it was forwarded.
+ */
+export function storedSignRequestOf(facts: SignFacts, publicKey: string, keyLabel?: string): StoredSignRequest {
+  const key = (k: { fingerprint: string; type: string }) => ({ fingerprint: k.fingerprint, type: k.type });
+  const base = {
+    entryRef: facts.entryRef,
+    ...(facts.entryVersion !== undefined ? { entryVersion: facts.entryVersion } : {}),
+    publicKey,
+    key: key(facts.key),
+    algorithm: facts.algorithm,
+    ...(keyLabel !== undefined ? { keyLabel } : {}),
+  };
+  if (facts.purpose === "login") {
+    const l = facts.login;
+    return { ...base, purpose: "login", login: { user: l.user, method: l.method, destination: key(l.destination), hops: l.hops.map(key), forwarded: l.forwarded } };
+  }
+  const x = facts.sshsig;
+  if (x.hashOnly === true) {
+    // SB28a: what the blob and the binds say, nothing more
+    return { ...base, purpose: "sshsig", sshsig: { hashOnly: true, namespace: x.namespace, hashAlgorithm: x.hashAlgorithm, hash: x.hash, hops: x.hops.map(key), forwarded: x.forwarded } };
+  }
+  const repo = x.repo === undefined ? undefined : x.repo.origin === undefined ? { root: x.repo.root } : { root: x.repo.root, origin: x.repo.origin };
+  const git = x.git === null ? null : x.git.kind === "commit" ? { kind: "commit" as const, author: x.git.author, firstLine: x.git.firstLine, parents: [...x.git.parents] } : { kind: "tag" as const, tagName: x.git.tagName, object: x.git.object };
+  return { ...base, purpose: "sshsig", sshsig: { namespace: x.namespace, hashAlgorithm: x.hashAlgorithm, messageDigest: x.messageDigest, ...(repo !== undefined ? { repo } : {}), git } };
 }
 
 /** The release set of a validated binding: `{ name, ref, version?, field }` in name byte order (D8). */
@@ -451,7 +677,8 @@ export async function createApprovalDecided(
   deps: ServiceDeps = {},
 ): Promise<{ result: RequestResult | DeviceInactive; autoApproved: StandingAutoApproval | null }> {
   const done = (result: RequestResult | DeviceInactive) => ({ result, autoApproved: null });
-  if (check(state, input).tier3) {
+  const checked = check(state, input);
+  if (checked.tier3) {
     recordTierRefusal(
       state,
       { deployment: input.deployment, capability: input.request.capability, sessionRef: input.request.caller.sessionRef, provider: input.provider },
@@ -460,6 +687,8 @@ export async function createApprovalDecided(
     throw refusal("unsupported_tier");
   }
   const { request: r, terms } = input;
+  // one read of the target, the set's entries and the single release, taken in check() before any await (rev-rs08 F1)
+  const { target, releases, release: single } = checked;
   const now = state.now();
   const approvalId = newApprovalId();
   const grantSpec: GrantSpec = terms.grant === "once" ? { mode: "once" } : { mode: "reusable", reuseSeconds: terms.grant.reuseSeconds };
@@ -469,10 +698,28 @@ export async function createApprovalDecided(
   const [approvalRef, idempotencyKey, targetKey, releaseRef] = await Promise.all([
     ref12(approvalId),
     idempotencyKeyOf({ deployment: input.deployment, principal: r.caller.principal, requestDigest: r.requestDigest, displayDigest: r.displayDigest, sessionRef: r.caller.sessionRef }),
-    targetKeyOf({ kind: r.target.kind, value: r.target.value }),
-    r.release === undefined ? null : releaseRefOf(r.release.ref, r.release.version),
+    targetKeyOf(target),
+    single !== undefined
+      ? releaseRefOf(single.ref, single.version)
+      : releases !== undefined
+        ? siteReleaseSetRefOf(target.value, releases)
+        : null,
   ]);
   const device = await deviceReleaseOf(input);
+  const sign = await signRequestOf(input);
+  // script review (card S3): the plan from the request alone, before the transaction (SR-D15)
+  const plan: ReviewPlan | null = await prepareReview(state, {
+    review: input.review,
+    reviewPolicy: input.reviewPolicy,
+    isDevice: device !== null,
+    isSign: sign !== null,
+    binding: device?.binding ?? null,
+    capability: r.capability,
+    reason,
+    display: r.display,
+    target,
+    deviceId: device?.columns.deviceId ?? null,
+  });
   const ref = device?.releaseRef ?? releaseRef;
   const release: ApprovalRelease | null = ref === null ? null : { releaseRef: ref, windowMs: terms.releaseWindowSeconds * 1000 };
   const displaySnapshotDigest = await displaySnapshotDigestOf({
@@ -481,8 +728,8 @@ export async function createApprovalDecided(
     deployment: input.deployment,
     provider: input.provider,
     capability: r.capability,
-    targetKind: r.target.kind,
-    targetValue: r.target.value,
+    targetKind: target.kind,
+    targetValue: target.value,
     sessionRef: r.caller.sessionRef,
     clientLabel,
     reason,
@@ -500,8 +747,8 @@ export async function createApprovalDecided(
           deployment: input.deployment,
           provider: input.provider,
           capability: r.capability,
-          targetKind: r.target.kind,
-          targetValue: r.target.value,
+          targetKind: target.kind,
+          targetValue: target.value,
           sessionRef: r.caller.sessionRef,
           clientLabel,
           reason,
@@ -520,8 +767,8 @@ export async function createApprovalDecided(
     provider: input.provider,
     capability: r.capability,
     category: r.category ?? null,
-    targetKind: r.target.kind,
-    targetValue: r.target.value,
+    targetKind: target.kind,
+    targetValue: target.value,
     targetKey,
     sessionRef: r.caller.sessionRef,
     principal: r.caller.principal,
@@ -547,18 +794,31 @@ export async function createApprovalDecided(
     // a device approval's release binding is its set's releaseRef (D8); its entries live in deviceEntries, not here
     ...(release !== null ? { release } : {}),
     // the plain entry goes with the release, for the approval page only (Mythos final I1); insertApproval checks both
-    ...(r.release !== undefined ? { releaseEntry: r.release.version === undefined ? { ref: r.release.ref } : { ref: r.release.ref, version: r.release.version } } : {}),
+    ...(single !== undefined ? { releaseEntry: single.version === undefined ? { ref: single.ref } : { ref: single.ref, version: single.version } } : {}),
+    // a site release set's entries (RS22), copied; the releaseRef above is their set ref, so insertApproval checks both
+    ...(releases !== undefined ? { siteEntries: releases } : {}),
+    // a signing request's facts (SB16); insertApproval checks them against the mapping
+    ...(sign !== null ? { signRequest: sign.stored } : {}),
   };
 
   const fx = effects();
   const sql = state.storage.sql;
+  // script review (card S3): the call to make after the commit, the standing row held for the review, and whether
+  // the request fell back from a row because of the review (its push is the review-fallback one)
+  let call: PendingCall | null = null;
+  let hold: string | null = null;
+  let fallback = false;
   const decided = state.storage.transactionSync((): Decided => {
+    call = null;
+    hold = null;
+    fallback = false;
     // the clock as it is now, after the awaits above (review N5); createdAt/expiresAt stay as digested
     const now = Math.max(state.now(), rec.createdAt);
     if (now >= rec.expiresAt) throw refusal("unavailable");
-    if (device !== null) {
+    const deviceId = device?.columns.deviceId ?? sign?.deviceId ?? null;
+    if (deviceId !== null) {
       // the device row in this transaction, with its clock: a revoke that ran during the awaits above wins (D33)
-      const row = getDevice(state, device.columns.deviceId);
+      const row = getDevice(state, deviceId);
       if (row === null || !isActive(row, now)) return { kind: "device_inactive" };
     }
     expireDueInTx(state, now, fx);
@@ -568,6 +828,8 @@ export async function createApprovalDecided(
       if (open.capability !== rec.capability || open.targetKey !== rec.targetKey) throw refusal("invalid_request");
       // the same device part, or none on both sides (D7)
       if (!sameDevice(deviceColumnsOf(sql, open.approvalId), device)) throw refusal("invalid_request");
+      // the same signing device and facts, or none on both sides (SB16)
+      if (!sameSign(open, signDeviceOf(sql, open.approvalId), sign)) throw refusal("invalid_request");
       // the same entry, or no release on both sides (Q30); the caller's digests should already cover it
       const openRelease = open.release;
       if ((openRelease?.releaseRef ?? null) !== (release?.releaseRef ?? null)) throw refusal("invalid_request");
@@ -596,13 +858,22 @@ export async function createApprovalDecided(
     // An idempotent retry of an auto-approved request is not an open approval: it is a new request and, when a row
     // decides it again, a second counted use (as a retry after a human approval is a second approval; backlog B-SA5).
     let skips: StandingSkip[] = [];
+    let reviewAlways = false;
     if (input.standing !== undefined) {
       // the limits the ordinary path would refuse are refused here too, before any decision (rev-e finding 7)
       checkLimits(input.limits);
       const onceRec: StoredApproval = onceSnapshotDigest === null ? rec : { ...rec, grantSpec: { mode: "once" }, displaySnapshotDigest: onceSnapshotDigest };
-      const step = standingStepInTx(state, input, onceRec, device, now, fx);
-      if (step.auto !== null) return { kind: "standing", rec: step.auto.rec, use: step.auto.use };
+      const step = standingStepInTx(state, input, onceRec, device, sign, now, fx, plan);
+      if (step.auto !== null) {
+        call = step.auto.call;
+        return { kind: "standing", rec: step.auto.rec, use: step.auto.use };
+      }
       skips = step.skips;
+      reviewAlways = step.reviewAlways;
+      fallback = step.fallback;
+      // SR-D15: a held approval keeps the requested terms (an idempotent retry and a person after the fallback see
+      // them, sec-S3 MAJOR-1); only a row's decision after the review narrows it to `once` (SA-R31, resolveHeldInTx)
+      if (step.hold !== null) hold = step.hold;
     }
     const stats = openStats(sql, now);
     const limit = checkCreate(
@@ -613,7 +884,7 @@ export async function createApprovalDecided(
         capability: rec.capability,
         targetKey,
         // a device request is held back by its device's denials too, whatever recipient key it picked (D64)
-        ...(device !== null ? { device: { deviceId: device.columns.deviceId, refs: device.columns.entries.map((e) => e.ref) } } : {}),
+        ...deviceKeyOf(device, sign),
         openApprovals: stats.count,
         ...(stats.nextExpiresAt !== null ? { openNextExpiresAt: stats.nextExpiresAt } : {}),
       },
@@ -637,18 +908,62 @@ export async function createApprovalDecided(
       return { kind: "refused", result: { status: limit.status, retryAfterSeconds: limit.retryAfterSeconds } };
     }
     writeSkipsInTx(state, skips, fx);
-    insertApproval(sql, rec);
+    const created = rec;
+    insertApproval(sql, created);
     if (device !== null) {
-      writeDeviceColumns(sql, rec.approvalId, device.columns);
-      storeDeviceBinding(sql, rec.approvalId, device.binding);
+      writeDeviceColumns(sql, created.approvalId, device.columns);
+      storeDeviceBinding(sql, created.approvalId, device.binding);
+    }
+    if (sign !== null) {
+      writeSignDevice(sql, created.approvalId, sign.deviceId);
+      if (sign.signMessage !== null) writeSignMessage(sql, created.approvalId, sign.signMessage);
     }
     recordCreate(state.storage, { deployment: input.deployment }, now);
-    // a device approval's Display is request text (argv, cwd, device name, refs): never in history or the chain (B7)
-    recordApprovalEvent(sql, state.who, rec, "pending", now, fx, { withContent: device === null });
-    return { kind: "created", rec };
+    // script review (SR-D15, SR-D28): the review row before the created event, so no event of an approval with a
+    // review carries its reason (SR-D39)
+    call = writeReviewSafelyInTx(state, fx, plan, created, reviewAlways || hold !== null, hold, now, fallback ? "standing-fell-back" : undefined);
+    // a held approval whose review cannot be called after all is not held: its row is excluded with the why and
+    // the request goes to a person now, as a fallback (sec-S3 MINOR-4); a row left reviewing is completed here, so
+    // the deadline sweep never falls back (and pushes) a second time
+    let completedNow = false;
+    if (hold !== null && call === null) {
+      const standingId = hold;
+      hold = null;
+      let why: ReviewWhy = "malformed";
+      try {
+        const rv = readReview(sql, created.approvalId);
+        if (rv !== null && rv.state === "reviewing") {
+          completedNow = completeReviewInTx(sql, created.approvalId, { status: "not-reviewed", why: "unavailable" }, now);
+          why = "unavailable";
+        } else if (rv !== null && rv.why !== null) {
+          why = rv.why;
+        }
+      } catch {
+        // no readable row: malformed
+      }
+      writeSkipsInTx(state, [{ now, policyVersion: rec.policyVersion, outcome: "excluded", reason: "reviewUnavailable", standingId, why } as StandingSkip], fx);
+      fallback = true;
+    }
+    // a device approval's Display is request text (argv, cwd, device name, refs; a signing one's user, repo and
+    // git details): never in history or the chain (B7)
+    recordApprovalEvent(sql, state.who, created, "pending", now, fx, { withContent: device === null && sign === null });
+    if (completedNow) recordCompletedInTx(state, fx, created, "standing-fell-back");
+    return { kind: "created", rec: created };
   });
+  const pendingCall = call as PendingCall | null;
+  const held = hold as string | null;
   publish(state, fx, deps);
 
+  // the hold's create context, for the completion's fresh standing decision (lost on eviction: the alarm falls back)
+  if (decided.kind === "created" && held !== null) state.memory.set(holdKey(decided.rec.approvalId), { input, device, onceSnapshotDigest } satisfies HoldContext);
+  // after the commit, never awaited by the caller (SR-D15)
+  if (pendingCall !== null && (decided.kind === "created" || decided.kind === "standing")) {
+    try {
+      state.waitUntil(callReviewer(state, pendingCall, deps));
+    } catch {
+      // the deadline sweep completes the row as timeout
+    }
+  }
   if (decided.kind === "device_inactive") return done({ status: "device_inactive" });
   if (decided.kind === "refused") return done(decided.result);
   if (decided.kind === "existing") return done(pendingResult(decided.rec, input.tenant.host));
@@ -674,31 +989,229 @@ export async function createApprovalDecided(
     // reads and decisions check expiry themselves; the next call reschedules
   }
   let notified = 0;
-  if (!input.approverStale && !pushesPaused(state.storage, state.now())) {
+  // SR-D15: an approval held for its review sends no push now; the completion decides it or pushes it
+  if (held === null && !input.approverStale && !pushesPaused(state.storage, state.now())) {
+    notified = await pushApproval(state, decided.rec, input.tenant.host, input.approver, fallback ? "review-fallback" : "approval", deps);
+  }
+  return done(pendingResult({ ...decided.rec, notified }, input.tenant.host));
+}
+
+/**
+ * `writeReviewInTx` in its own savepoint, so a refusal there never escapes
+ * the create transaction (invariant 4): on a throw the row is written again
+ * as a bare `not-reviewed` / `malformed` review (facts and `intentDigest`
+ * only, no material, nothing called), so the request still goes to a person
+ * under the gate and its events still omit the reason (SR-D39). If even that
+ * fails, the request goes on without a review row.
+ */
+function writeReviewSafelyInTx(state: UserState, fx: Effects, plan: ReviewPlan | null, rec: StoredApproval, reviewAlways: boolean, hold: string | null, now: number, path?: ReviewPath): PendingCall | null {
+  const local = effects();
+  try {
+    const call = state.storage.transactionSync(() => writeReviewInTx(state, local, plan, rec, reviewAlways, hold, now, path));
+    mergeEffects(fx, local);
+    return call;
+  } catch {
+    if (plan === null || plan.row === null) return null;
+    const bare: ReviewPlan = {
+      ...plan,
+      triggered: true,
+      early: "malformed",
+      input: null,
+      inputBytes: 0,
+      row: { ...plan.row, files: [], inline: [], unresolved: [], remote: [], contents: [], inputBytes: 0 },
+    };
+    const again = effects();
+    try {
+      // a held request falls back from its row once this bare row is written (sec-S3 MINOR-4)
+      state.storage.transactionSync(() => writeReviewInTx(state, again, bare, rec, true, null, now, hold !== null ? "standing-fell-back" : path));
+      mergeEffects(fx, again);
+    } catch {
+      // no review row: the request goes on as an ordinary one
+    }
+    return null;
+  }
+}
+
+/**
+ * Pushes approval `rec` to the owner's subscriptions with the payload
+ * `kind` (`approval`, or SR-D19's fixed `review-fallback` title) and stores
+ * the count. Never throws (0 on any fault).
+ */
+async function pushApproval(state: UserState, rec: StoredApproval, host: string, approver: Pick<DirectoryUser, "userId">, kind: "approval" | "review-fallback", deps: ServiceDeps): Promise<number> {
+  let notified = 0;
+  try {
+    const notifier = kind === "approval" ? undefined : await createNotifier(state.env, { host, payload: kind, now: () => state.now(), ...(deps.fetch !== undefined ? { fetch: deps.fetch } : {}) });
     const channel = new SitePasskeyChannel({
       state,
-      host: input.tenant.host,
+      host,
+      ...(notifier !== undefined ? { notifier } : {}),
       ...(deps.fetch !== undefined ? { fetch: deps.fetch } : {}),
       ...(deps.auditPort !== undefined ? { auditPort: deps.auditPort } : {}),
     });
-    try {
-      notified = (await channel.start(toView(rec), input.approver)).notified;
-    } catch {
-      notified = 0;
+    notified = (await channel.start(toView(rec), approver as DirectoryUser)).notified;
+  } catch {
+    notified = 0;
+  }
+  try {
+    setNotified(state.storage.sql, rec.approvalId, notified);
+  } catch {
+    // the count is informational
+  }
+  return notified;
+}
+
+/** What a held approval's completion needs to decide it afresh (SR-D15): kept in the object's memory only. */
+export interface HoldContext {
+  input: CreateApprovalInput;
+  device: DeviceRelease | null;
+  /** The snapshot digest of the request's `once` form (SA-R31), or null when the request already asked for once. */
+  onceSnapshotDigest: string | null;
+}
+
+function isHoldContext(v: unknown): v is HoldContext {
+  if (!isRecord(v) || !isRecord((v as { input?: unknown }).input) || !("device" in v)) return false;
+  const d: unknown = (v as { onceSnapshotDigest?: unknown }).onceSnapshotDigest;
+  return d === null || typeof d === "string";
+}
+
+/** How a held approval's completion ended (`resolveHeldInTx`). */
+export type HeldResolution =
+  | { kind: "none" }
+  | { kind: "decided"; use: StandingAutoApproval }
+  | { kind: "fell-back" }
+  /** The review passed but no row decides any more (revoked, limited, excluded): an ordinary approval. */
+  | { kind: "unchosen" };
+
+/**
+ * Inside the completion's transaction: resolves the hold of `rec` (still
+ * pending) after its review completed (SR-D15). `gate` is
+ * `gateAfterReview`'s answer: an exclusion writes `standing.excluded` with
+ * that state against the held row and falls back; null re-runs `chooseRow`
+ * over live rows and, if a row chooses it, approves it through the same
+ * steps as a decision at create (use counted, `approval.approved` with the
+ * standing actor). Without the create context (an evicted object) a passed
+ * review cannot be matched again: `unavailable`, fallen back. Never throws.
+ */
+export function resolveHeldInTx(
+  state: UserState,
+  fx: Effects,
+  rec: StoredApproval,
+  row: { standingHold: string | null; reasonCodes?: readonly string[] },
+  ctx: unknown,
+  gate: { state: GateState; why?: ReviewWhy } | null,
+  now: number,
+): HeldResolution {
+  try {
+    const standingId = row.standingHold;
+    if (standingId === null || rec.state !== "pending" || now >= rec.expiresAt) return { kind: "none" };
+    const exclude = (reason: GateState | "unavailable", why?: ReviewWhy): HeldResolution => {
+      const skip = { now, policyVersion: rec.policyVersion, outcome: "excluded", reason, standingId, ...(why !== undefined && reason === "reviewUnavailable" ? { why } : {}) } as StandingSkip;
+      writeSkipsInTx(state, [skip], fx);
+      return { kind: "fell-back" };
+    };
+    if (gate !== null) return exclude(gate.state, gate.why);
+    if (!isHoldContext(ctx)) return exclude("unavailable");
+    const device = ctx.device;
+    const pick = chooseInTx(state, ctx.input, rec, device, null, now);
+    if (pick === null) {
+      standingFault();
+      return { kind: "unchosen" };
     }
+    if (pick.chosen === null) {
+      writeSkipsInTx(state, pick.skips, fx);
+      return { kind: "unchosen" };
+    }
+    // a review that says the request gets a secret it never uses is decided only by a row made from a caution page:
+    // the gate asked the held row; the row chosen now (another one, when the held row ended) must allow it too
+    if (row.reasonCodes?.includes("unused-secret") === true && pick.chosen.row.allowUnusedSecrets !== true) {
+      writeSkipsInTx(state, pick.skips, fx);
+      writeSkipsInTx(state, [{ now, policyVersion: rec.policyVersion, outcome: "excluded", reason: "reviewMismatch", standingId: pick.chosen.row.standingId } as StandingSkip], fx);
+      return { kind: "fell-back" };
+    }
+    const local = effects();
+    let use: StandingAutoApproval;
     try {
-      setNotified(sql, approvalId, notified);
+      const chosen = pick.chosen;
+      const onceDigest = ctx.onceSnapshotDigest;
+      use = state.storage.transactionSync(() => {
+        // SA-R31: the row's decision is a `once` grant, and the record is narrowed to say so first (sec-S3 MAJOR-1)
+        let onceRec = rec;
+        if (rec.grantSpec.mode !== "once") {
+          if (onceDigest === null || !narrowToOnceInTx(state.storage.sql, rec.approvalId, onceDigest)) throw new Error("hold: no once form");
+          onceRec = { ...rec, grantSpec: { mode: "once" }, displaySnapshotDigest: onceDigest };
+        }
+        return approveByRowInTx(state, local, onceRec, device, chosen.row, chosen.notify, pick.ceilings, now).use;
+      });
     } catch {
-      // the count is informational
+      standingFault();
+      writeSkipsInTx(state, pick.skips, fx);
+      return { kind: "unchosen" };
+    }
+    mergeEffects(fx, local);
+    writeSkipsInTx(state, pick.skips, fx);
+    return { kind: "decided", use };
+  } catch {
+    standingFault();
+    // sec-S3 MINOR-3: a fault here never leaves a held, pending approval unpushed: the row is excluded
+    // `unavailable` (as for a lost context) and the request falls back to a person
+    try {
+      if (row.standingHold === null || rec.state !== "pending" || now >= rec.expiresAt) return { kind: "none" };
+      writeSkipsInTx(state, [{ now, policyVersion: rec.policyVersion, outcome: "excluded", reason: "unavailable", standingId: row.standingHold } as StandingSkip], fx);
+      return { kind: "fell-back" };
+    } catch {
+      return { kind: "fell-back" };
     }
   }
-  return done(pendingResult({ ...rec, notified }, input.tenant.host));
+}
+
+/** After a completion's commit: the standing use notice, or the fallback / ordinary push. Never throws. */
+export async function afterHold(state: UserState, approvalId: string, held: HeldResolution, deps: ServiceDeps = {}): Promise<void> {
+  try {
+    const host = tenantBySlug(state.env, state.who.tenant)?.host;
+    if (held.kind === "decided") {
+      const sendPush = recordStandingUse(state, held.use);
+      await safeReschedule(state);
+      if (sendPush && host !== undefined) await sendStandingUse(state, approvalId, host, deps);
+      return;
+    }
+    await safeReschedule(state);
+    if (held.kind === "none" || host === undefined) return;
+    if (pushesPaused(state.storage, state.now())) return;
+    const rec = rowById(state.storage.sql, approvalId);
+    if (rec === null || rec.state !== "pending") return;
+    await pushApproval(state, rec, host, { userId: state.who.userId }, held.kind === "fell-back" ? "review-fallback" : "approval", deps);
+  } catch {
+    // a notice never fails the completion
+  }
+}
+
+async function safeReschedule(state: UserState): Promise<void> {
+  try {
+    await rescheduleAlarm(state);
+  } catch {
+    // the next call or alarm reschedules
+  }
 }
 
 interface DeviceRelease {
   columns: DeviceColumns;
   releaseRef: string;
   binding: Binding;
+}
+
+/** A signing request's part, checked (SB16): its device and the facts the row stores. */
+interface SignPart {
+  deviceId: string;
+  stored: StoredSignRequest;
+  /** The git message to store beside it (SR-D24, SR-D35), or null. */
+  signMessage: GitMessage | null;
+}
+
+/** The limits key's device part (D64): a release set's refs, or a signing request's key entry. */
+function deviceKeyOf(device: DeviceRelease | null, sign: SignPart | null): Pick<CreateKey, "device"> {
+  if (device !== null) return { device: { deviceId: device.columns.deviceId, refs: device.columns.entries.map((e) => e.ref) } };
+  if (sign !== null) return { device: { deviceId: sign.deviceId, refs: [sign.stored.entryRef] } };
+  return {};
 }
 
 // ---------------------------------------------------------------------------
@@ -732,10 +1245,26 @@ function standingPolicyOf(p: unknown): StandingPolicy {
 /**
  * The facts `chooseRow` matches (§3.2, §3.3): the validated binding and the
  * Display's `requestLine` for a device; the server-derived deployment and the
- * request's fields for a provider (`category` and `release` only when present).
+ * stored request's fields for a provider (`category` and `release` only when
+ * present). A provider's principal, capability, category, target, single
+ * release (`releaseEntry`) and site release set come from the record `rec`,
+ * never the input (SR6: one read of the request, rev-rs08 F1, SEC F1 of #72),
+ * the release and the set as fresh copies (`version` only when a string). A
+ * signing request's are the facts its record stored (SB16a), with its device.
+ * Null when the record disagrees with itself (a stored set without target
+ * kind `site`, or `site` without a stored set; signing facts without a
+ * signing device or the reverse): the caller ends the standing step as a
+ * fault.
  */
-function standingFactsOf(input: CreateApprovalInput, device: DeviceRelease | null): StandingRequest {
+export function standingFactsOf(input: CreateApprovalInput, rec: StoredApproval, device: DeviceRelease | null, signDeviceId: string | null = null): StandingRequest | null {
   const r = input.request;
+  if (signDeviceId !== null) {
+    // SB16a: the facts the record stored (method and git kind included), never the input's
+    const g = rec.signRequest;
+    if (g === undefined) return null;
+    return { callerKind: "sign", deviceId: signDeviceId, ...structuredClone(g) } as unknown as StandingRequest;
+  }
+  if (rec.signRequest !== undefined) return null;
   if (device !== null) {
     const b = device.binding;
     return {
@@ -747,17 +1276,23 @@ function standingFactsOf(input: CreateApprovalInput, device: DeviceRelease | nul
       env: b.env,
       passEnv: b.passEnv,
       context: b.context as DeviceRequestFacts["context"],
+      // NM8: from the validated binding only, never the input around it and never defaulted
+      masking: isUnmasked(b) ? "off" : "on",
     };
   }
+  const set = rec.siteEntries;
+  if ((set !== undefined) !== (rec.targetKind === SITE_TARGET_KIND)) return null;
+  const one = rec.releaseEntry;
   return {
     callerKind: "provider",
     deployment: input.deployment,
-    principal: r.caller.principal,
-    capability: r.capability,
-    ...(r.category !== undefined ? { category: r.category } : {}),
-    targetKind: r.target.kind,
-    targetValue: r.target.value,
-    ...(r.release !== undefined ? { release: r.release.version === undefined ? { ref: r.release.ref } : { ref: r.release.ref, version: r.release.version } } : {}),
+    principal: rec.principal,
+    capability: rec.capability,
+    ...(rec.category !== null ? { category: rec.category } : {}),
+    targetKind: rec.targetKind,
+    targetValue: rec.targetValue,
+    ...(one !== undefined ? { release: typeof one.version === "string" ? { ref: one.ref, version: one.version } : { ref: one.ref } } : {}),
+    ...(set !== undefined ? { releases: set.map((e) => (typeof e.version === "string" ? { host: e.host, ref: e.ref, version: e.version } : { host: e.host, ref: e.ref })) } : {}),
   };
 }
 
@@ -817,9 +1352,89 @@ function writeSkipsInTx(state: UserState, skips: readonly StandingSkip[], fx: Ef
   }
 }
 
+/** What `standingStepInTx` answers: a decision, or the skips to write and what the review gate made of a matching row. */
+interface StandingStep {
+  auto: { rec: StoredApproval; use: StandingAutoApproval; call: PendingCall | null } | null;
+  skips: StandingSkip[];
+  /** The chosen row's own `review: "always"` (SR-D14). */
+  reviewAlways: boolean;
+  /** SR-D15: the row held back until the review completes. */
+  hold: string | null;
+  /** SR-D14: the row was excluded by the review gate now (its push is the review-fallback one). */
+  fallback: boolean;
+}
+
+/** `chooseInTx`'s answer: the row that decides (with its notify level and review flag), the skips, the ceilings. */
+interface RowPick {
+  chosen: { row: LiveRow; notify: NotifyLevel; reviewAlways: boolean } | null;
+  skips: StandingSkip[];
+  ceilings: StandingCeilings;
+}
+
+/**
+ * Inside a transaction: B2's choice for `rec` over the live rows, or null on
+ * a fault (the caller writes the fault line). A lock or cool-down, a user
+ * without a usable passkey, or a standing input that is not a record choose
+ * nothing (no skip lines). Shared by the create step and the completion of a
+ * held approval (SR-D15).
+ */
+function chooseInTx(state: UserState, input: CreateApprovalInput, rec: StoredApproval, device: DeviceRelease | null, sign: SignPart | null, now: number): RowPick | null {
+  const nothing = (ceilings: StandingCeilings): RowPick => ({ chosen: null, skips: [], ceilings });
+  const st: unknown = input.standing;
+  if (!isRecord(st)) return null;
+  // SA-R15: a lock or cool-down answers as today, from checkCreate below
+  const key: CreateKey = {
+    deployment: input.deployment,
+    sessionRef: rec.sessionRef,
+    capability: rec.capability,
+    targetKey: rec.targetKey,
+    ...deviceKeyOf(device, sign),
+  };
+  const policy = standingPolicyOf(st.policy);
+  // SB20: a signing request's rate ceiling is sign.usesPerHour (D16), with the standing section's maxDays and
+  // minNotify; every other request's are the standing section's
+  const ceilings = sign !== null ? signCeilingsFrom(policy, st.sign) : (policy as unknown as StandingCeilings);
+  if (!checkHeld(state.storage, key, now).ok) return nothing(ceilings);
+  // SA-R15: no usable passkey (a §5.8 compromise signal, or a deprovisioned user) is never decided, at any tier
+  if (countUsable(state) === 0) return nothing(ceilings);
+  const sql = state.storage.sql;
+  const kind = sign !== null ? "sign" : device !== null ? "device" : "provider";
+  // SA-R29: a row decides only while the passkey that created it is stored and not suspended; any other row is
+  // passed as damaged, so it decides nothing and is audited `unavailable` (SA-R12), and a later row may still decide
+  const usableRefs = new Set(usableCredentialIds(state).map((id) => ref12Sync(id)));
+  const rows = liveRowsInTx(sql, kind, now, ceilings).map((x): StandingRowView => (isDamaged(x) || usableRefs.has(x.credentialRef) ? x : damagedOf(x)));
+  // the device row's assurance, read in this transaction (rev-e finding 8); never the input's
+  const deviceId = device?.columns.deviceId ?? sign?.deviceId;
+  const assurance = deviceId !== undefined ? getDevice(state, deviceId)?.assurance : undefined;
+  // request-level exclusions E computes itself: a stale owner (SA-R30), a credential change (SA-R32)
+  const preExclusion = standingPreExclusionOf({ ...(rec.category !== null ? { category: rec.category } : {}) }, input.approverStale);
+  // the facts from the record (SR6, one read of the request): a record whose set and target kind disagree is a fault
+  const request = standingFactsOf(input, rec, device, sign?.deviceId ?? null);
+  if (request === null) return null;
+  const outcome = chooseRow({
+    rows,
+    request,
+    now,
+    policy,
+    alwaysAsk: st.alwaysAsk,
+    ...(deviceId !== undefined ? { assurance } : {}),
+    ...(sign !== null ? { ceilings } : {}),
+    ...(preExclusion !== undefined ? { preExclusion } : {}),
+  });
+  if (outcome.fault) return null;
+  const skips = skipsOf(outcome, policy, now, rec.policyVersion);
+  const chosen = outcome.chosen;
+  if (chosen === null) return { chosen: null, skips, ceilings };
+  const row = rows.find((x): x is LiveRow => x.standingId === chosen.standingId && !isDamaged(x));
+  if (row === undefined) return null;
+  return { chosen: { row, notify: chosen.limits.notify, reviewAlways: chosen.reviewAlways === true }, skips, ceilings };
+}
+
 /**
  * Inside the create transaction: the standing decision for this request, or
- * null (the ordinary path follows). Never throws: any fault is null with one
+ * the ordinary path (with its skips, and what the review gate made of a
+ * matching row: hold it for the review, or exclude it now, SR-D14,
+ * SR-D15). Never throws: any fault is the ordinary path with one
  * fixed-text log line (SA1).
  */
 function standingStepInTx(
@@ -827,77 +1442,59 @@ function standingStepInTx(
   input: CreateApprovalInput,
   rec: StoredApproval,
   device: DeviceRelease | null,
+  sign: SignPart | null,
   now: number,
   fx: Effects,
-): { auto: { rec: StoredApproval; use: StandingAutoApproval } | null; skips: StandingSkip[] } {
-  const none = { auto: null, skips: [] };
+  plan: ReviewPlan | null,
+): StandingStep {
+  const none: StandingStep = { auto: null, skips: [], reviewAlways: false, hold: null, fallback: false };
   try {
-    const st: unknown = input.standing;
-    if (!isRecord(st)) {
+    const pick = chooseInTx(state, input, rec, device, sign, now);
+    if (pick === null) {
       standingFault();
       return none;
     }
-    // SA-R15: a lock or cool-down answers as today, from checkCreate below
-    const key: CreateKey = {
-      deployment: input.deployment,
-      sessionRef: rec.sessionRef,
-      capability: rec.capability,
-      targetKey: rec.targetKey,
-      ...(device !== null ? { device: { deviceId: device.columns.deviceId, refs: device.columns.entries.map((e) => e.ref) } } : {}),
-    };
-    if (!checkHeld(state.storage, key, now).ok) return none;
-    // SA-R15: no usable passkey (a §5.8 compromise signal, or a deprovisioned user) is never decided, at any tier
-    if (countUsable(state) === 0) return none;
-
-    const policy = standingPolicyOf(st.policy);
-    const sql = state.storage.sql;
-    // SA-R29: a row decides only while the passkey that created it is stored and not suspended; any other row is
-    // passed as damaged, so it decides nothing and is audited `unavailable` (SA-R12), and a later row may still decide
-    const usableRefs = new Set(usableCredentialIds(state).map((id) => ref12Sync(id)));
-    const rows = liveRowsInTx(sql, device !== null ? "device" : "provider", now, policy as unknown as StandingCeilings).map(
-      (x): StandingRowView => (isDamaged(x) || usableRefs.has(x.credentialRef) ? x : damagedOf(x)),
-    );
-    // the device row's assurance, read in this transaction (rev-e finding 8); never the input's
-    const assurance = device !== null ? getDevice(state, device.columns.deviceId)?.assurance : undefined;
-    // request-level exclusions E computes itself: a stale owner (SA-R30), then a credential change (SA-R32)
-    const preExclusion = input.approverStale === true ? "approverStale" : input.request.category === "credential_change" ? "credentialChange" : undefined;
-    const outcome = chooseRow({
-      rows,
-      request: standingFactsOf(input, device),
-      now,
-      policy,
-      alwaysAsk: st.alwaysAsk,
-      ...(device !== null ? { assurance } : {}),
-      ...(preExclusion !== undefined ? { preExclusion } : {}),
-    });
-    if (outcome.fault) {
-      standingFault();
-      return none;
-    }
-    const skips = skipsOf(outcome, policy, now, rec.policyVersion);
-    const chosen = outcome.chosen;
-    if (chosen === null) return { auto: null, skips };
-    const row = rows.find((x): x is LiveRow => x.standingId === chosen.standingId && !isDamaged(x));
-    if (row === undefined) {
-      standingFault();
-      return { auto: null, skips };
+    const chosen = pick.chosen;
+    if (chosen === null) return { ...none, skips: pick.skips };
+    const skips = pick.skips;
+    const reviewAlways = chosen.reviewAlways;
+    // the review gate (SR-D14): only for a request it covers, and only when the tenant turned it on (or the policy failed)
+    const gate = gateAtCreateInTx(state.storage.sql, plan, reviewAlways, now);
+    if (gate.kind === "hold") return { auto: null, skips, reviewAlways, hold: chosen.row.standingId, fallback: false };
+    if (gate.kind === "exclude") {
+      const skip = { now, policyVersion: rec.policyVersion, outcome: "excluded", reason: gate.state, standingId: chosen.row.standingId, ...(gate.why !== undefined && gate.state === "reviewUnavailable" ? { why: gate.why } : {}) } as StandingSkip;
+      return { auto: null, skips: [...skips, skip], reviewAlways, hold: null, fallback: true };
     }
     const local = effects();
-    let decided: { rec: StoredApproval; use: StandingAutoApproval };
+    let decided: { rec: StoredApproval; use: StandingAutoApproval; call: PendingCall | null };
     try {
-      decided = state.storage.transactionSync(() => decideInTx(state, local, rec, device, row, chosen.limits.notify, policy, now));
+      decided = state.storage.transactionSync(() =>
+        decideInTx(state, local, rec, device, sign, chosen.row, chosen.notify, pick.ceilings, now, () => writeReviewInTx(state, local, plan, rec, reviewAlways, null, now, "standing-decided")),
+      );
     } catch {
       standingFault();
-      return { auto: null, skips };
+      return { ...none, skips, reviewAlways };
     }
     mergeEffects(fx, local);
     // decided: the skips of earlier rows are written now (S14)
     writeSkipsInTx(state, skips, fx);
-    return { auto: decided, skips: [] };
+    return { ...none, auto: decided };
   } catch {
     standingFault();
     return none;
   }
+}
+
+/**
+ * The request-level standing exclusion (`chooseRow`'s `preExclusion`), in
+ * order: a stale owner (SA-R30); a credential change (SA-R32). Undefined
+ * when none applies. A site release set is not excluded here (SR5): the
+ * matcher decides it, and only a spec naming exactly that set matches.
+ */
+export function standingPreExclusionOf(r: Pick<ValidatedRequest, "category">, approverStale: boolean): PreExclusion | undefined {
+  if (approverStale === true) return "approverStale";
+  if (r.category === "credential_change") return "credentialChange";
+  return undefined;
 }
 
 /** `row` as one that decides nothing (SA-R29): `chooseRow` reports it `unavailable`. */
@@ -915,20 +1512,23 @@ function damagedOf(row: LiveRow): DamagedRow {
 }
 
 /**
- * The decision (S1), in its own savepoint: insert, approve with the standing
- * actor, the grant through `writeGrant`, the use, and the history and outbox
- * rows. Any throw rolls all of it back.
+ * The decision (S1), in its own savepoint: insert, the review row
+ * (`writeReview`, before the created event, SR-D39), approve with the
+ * standing actor, the grant through `writeGrant`, the use, and the history
+ * and outbox rows. Any throw rolls all of it back.
  */
 function decideInTx(
   state: UserState,
   fx: Effects,
   rec: StoredApproval,
   device: DeviceRelease | null,
+  sign: SignPart | null,
   row: LiveRow,
   notify: NotifyLevel,
-  policy: StandingPolicy,
+  ceilings: StandingCeilings,
   now: number,
-): { rec: StoredApproval; use: StandingAutoApproval } {
+  writeReview: () => PendingCall | null = () => null,
+): { rec: StoredApproval; use: StandingAutoApproval; call: PendingCall | null } {
   const sql = state.storage.sql;
   // SA-R31: the record must say once, as the grant will (never a grant that disagrees with its record)
   if (rec.grantSpec.mode !== "once") throw refusal("unavailable");
@@ -937,12 +1537,39 @@ function decideInTx(
     writeDeviceColumns(sql, rec.approvalId, device.columns);
     storeDeviceBinding(sql, rec.approvalId, device.binding);
   }
-  // the created event as the ordinary path writes it (B7: no content for a device approval)
-  recordApprovalEvent(sql, state.who, rec, "pending", now, fx, { withContent: device === null });
+  if (sign !== null) {
+    writeSignDevice(sql, rec.approvalId, sign.deviceId);
+    if (sign.signMessage !== null) writeSignMessage(sql, rec.approvalId, sign.signMessage);
+  }
+  const call = writeReview();
+  // the created event as the ordinary path writes it (B7: no content for a device or signing approval)
+  recordApprovalEvent(sql, state.who, rec, "pending", now, fx, { withContent: device === null && sign === null });
+  return { ...approveByRowInTx(state, fx, rec, device, row, notify, ceilings, now), call };
+}
+
+/**
+ * Moves the stored pending approval `rec` to `approved` by standing row
+ * `row`: the standing actor, its grant exactly as a human approval's, the
+ * use, and `approval.approved`. In the caller's savepoint; throws to roll
+ * it back. Used at create (`decideInTx`) and when a held approval's review
+ * passes (SR-D15).
+ */
+function approveByRowInTx(
+  state: UserState,
+  fx: Effects,
+  rec: StoredApproval,
+  device: DeviceRelease | null,
+  row: LiveRow,
+  notify: NotifyLevel,
+  ceilings: StandingCeilings,
+  now: number,
+): { rec: StoredApproval; use: StandingAutoApproval } {
+  const sql = state.storage.sql;
+  if (rec.grantSpec.mode !== "once") throw refusal("unavailable");
   const decidedBy = { issuer: STANDING_ISSUER, subject: row.standingId, credentialRef: row.credentialRef };
   if (!transition(sql, rec.approvalId, "approved", now, decidedBy)) throw refusal("unavailable");
   // the grant exactly as applyDecision writes it (decide-service.ts), so redeem and release are unchanged
-  const release = rec.release;
+  const release = grantReleaseOf(rec);
   writeGrant(state.storage, {
     approvalId: rec.approvalId,
     approvalRef: rec.approvalRef,
@@ -957,9 +1584,9 @@ function decideInTx(
     grant: "once",
     approvedAt: now,
     onceLifeMs: onceLifeMsOf(rec.policy.onceGrantSeconds, release?.windowMs),
-    ...(release !== undefined ? { release: { releaseRef: release.releaseRef, windowMs: release.windowMs } } : {}),
+    ...(release !== undefined ? { release } : {}),
   });
-  const used = recordUseInTx(state, fx, { standingId: row.standingId, approvalId: rec.approvalId, now, ceilings: policy as unknown as StandingCeilings });
+  const used = recordUseInTx(state, fx, { standingId: row.standingId, approvalId: rec.approvalId, now, ceilings });
   const approved: StoredApproval = { ...rec, state: "approved", decidedAt: now, decidedBy };
   const use: StandingAutoApproval = {
     approvalId: rec.approvalId,
@@ -969,7 +1596,7 @@ function decideInTx(
     usesInLastHour: used.usesInLastHour,
     exhausted: used.exhausted,
   };
-  recordStandingApproved(state, approved, now, fx, use);
+  recordStandingApproved(state, approved, now, fx, use, device !== null && device.columns.masking === "off");
   return { rec: approved, use };
 }
 
@@ -977,10 +1604,11 @@ function decideInTx(
  * `approval.approved` for an auto-approval: the fields `recordApprovalEvent`
  * writes for a human decision, the standing actor (S1), and as its snapshot
  * the §4.6 summary (standing id, use number, uses in the last hour, notify
- * level): ids and numbers only, no request text (SA8). The AUDIT line
+ * level): ids and numbers only, no request text (SA8), plus the fixed flag
+ * `masking: "off"` for an unmasked device request (NM10). The AUDIT line
  * carries the use number as `count`.
  */
-function recordStandingApproved(state: UserState, a: StoredApproval, now: number, fx: Effects, use: StandingAutoApproval): void {
+function recordStandingApproved(state: UserState, a: StoredApproval, now: number, fx: Effects, use: StandingAutoApproval, unmasked: boolean): void {
   const by = a.decidedBy!;
   recordEvent(state.storage.sql, {
     event: "approval.approved",
@@ -995,7 +1623,7 @@ function recordStandingApproved(state: UserState, a: StoredApproval, now: number
     policyVersion: a.policyVersion,
     state: "approved",
     actor: { issuer: by.issuer, subject: by.subject, ...(by.credentialRef !== null ? { credentialRef: by.credentialRef } : {}) },
-    displaySnapshot: { standingId: use.standingId, useNumber: use.useNumber, usesInLastHour: use.usesInLastHour, notify: use.notify },
+    displaySnapshot: { standingId: use.standingId, useNumber: use.useNumber, usesInLastHour: use.usesInLastHour, notify: use.notify, ...(unmasked ? { masking: "off" } : {}), ...standingReviewFacts(state.storage.sql, a.approvalId) },
   });
   fx.recorded++;
   fx.changed.push(a.approvalId);
@@ -1020,6 +1648,12 @@ function recordStandingApproved(state: UserState, a: StoredApproval, now: number
   });
 }
 
+/** SR-D21: the review facts of a standing decision (`path: standing-decided`), or nothing when the approval has no review row. */
+function standingReviewFacts(sql: SqlStorage, approvalId: string): Record<string, unknown> {
+  const row = readReview(sql, approvalId);
+  return row === null ? {} : { ...reviewFactsOf(row, "standing-decided") };
+}
+
 /**
  * The device part of `input` (null for a plain request), with the digest
  * checks `check` cannot make synchronously: `sessionRef` is PROTOCOL §12's
@@ -1041,7 +1675,58 @@ async function deviceReleaseOf(input: CreateApprovalInput): Promise<DeviceReleas
     throw refusal("invalid_request");
   }
   if (r.caller.sessionRef !== sessionRef || r.requestDigest !== digest) throw refusal("invalid_request");
-  return { columns: { deviceId: b.deviceId, entries, recipientKey: b.recipientKey, contextState: d.contextState, scriptState: d.scriptState }, releaseRef, binding: b };
+  // NM4: the masking flag comes only from the validated binding
+  const masking = isUnmasked(b) ? "off" : "on";
+  return { columns: { deviceId: b.deviceId, entries, recipientKey: b.recipientKey, contextState: d.contextState, scriptState: d.scriptState, masking }, releaseRef, binding: b };
+}
+
+/**
+ * The signing part of `input` (null for any other request), with the check
+ * `check` cannot make synchronously: `sessionRef` is `signSessionRefOf` of
+ * the device and the request's digest. Anything off is `invalid_request`.
+ */
+async function signRequestOf(input: CreateApprovalInput): Promise<SignPart | null> {
+  const g = input.signRequest;
+  if (g === undefined) return null;
+  let sessionRef: string;
+  try {
+    sessionRef = await signSessionRefOf(g.deviceId, input.request.requestDigest);
+  } catch {
+    throw refusal("invalid_request");
+  }
+  if (input.request.caller.sessionRef !== sessionRef) throw refusal("invalid_request");
+  return { deviceId: g.deviceId, stored: storedSignRequestOf(g.facts, g.publicKey, g.keyLabel), signMessage: g.signMessage ?? null };
+}
+
+/** The domain of a signing request's `sessionRef`. */
+export const SIGN_SESSION_DOMAIN = "papers-please-pp-sign-session-v1";
+
+/**
+ * A signing request's `sessionRef` (16 hex): `hex(SHA-256(LP(domain) ‖
+ * LP(deviceId) ‖ LP(requestDigest)))[0..16]`. One request is one session, so
+ * a retry of the same request finds its open approval (Q10) and any other
+ * request asks again; the device's own lock and cool-downs hold it back
+ * across requests (D64).
+ */
+export async function signSessionRefOf(deviceId: string, requestDigest: string): Promise<string> {
+  if (!isDeviceId(deviceId) || !isDigestHex(requestDigest)) throw refusal("invalid_request");
+  return (await sha256Hex(lp(SIGN_SESSION_DOMAIN), lp(deviceId), lp(requestDigest))).slice(0, 16);
+}
+
+/**
+ * The SB20 ceilings of a signing request: the standing section's `maxDays`
+ * and `minNotify` with the sign section's `usesPerHour`. A malformed value
+ * reaches the matcher as is and excludes the request (`unavailable`).
+ */
+function signCeilingsFrom(policy: StandingPolicy, sign: unknown): StandingCeilings {
+  const usesPerHour: unknown = isRecord(sign) ? sign.usesPerHour : undefined;
+  return { maxDays: policy.maxDays, minNotify: policy.minNotify, usesPerHour: usesPerHour as number };
+}
+
+/** Whether an open approval's signing part equals the new request's (both absent counts as equal). */
+function sameSign(open: StoredApproval, openDevice: string | null, sign: SignPart | null): boolean {
+  if (open.signRequest === undefined || sign === null) return open.signRequest === undefined && sign === null && openDevice === null;
+  return openDevice === sign.deviceId && canonicalJson(open.signRequest) === canonicalJson(sign.stored);
 }
 
 /** Whether a stored device part equals the new request's (both absent counts as equal). */
@@ -1053,6 +1738,7 @@ function sameDevice(open: DeviceColumns | null, device: DeviceRelease | null): b
     open.recipientKey === c.recipientKey &&
     open.contextState === c.contextState &&
     open.scriptState === c.scriptState &&
+    open.masking === c.masking &&
     JSON.stringify(open.entries) === JSON.stringify(c.entries)
   );
 }
@@ -1100,9 +1786,11 @@ export interface StandingDecisionView {
 
 /** The owner's view of an approval; a device approval's also carries its release set, context state and script state (P4B-13, D65). */
 export type OwnerApprovalView = ApprovalView & {
-  device?: { contextState: ContextState; scriptState: ScriptState; entries: OwnerViewEntry[] };
+  device?: { contextState: ContextState; scriptState: ScriptState; masking: "on" | "off"; entries: OwnerViewEntry[] };
   /** Present only when the decision's issuer is the standing issuer (SA-R45). */
   standingDecision?: StandingDecisionView;
+  /** Script review (SR-D20, SR-D23): the approval's review row as the owner sees it; absent when it has none. */
+  review?: OwnerReviewView;
 };
 
 /** SA-R45: the label and use number for an approval decided by standing row `standingId`; nulls for anything unreadable, never a throw. */
@@ -1132,9 +1820,14 @@ export function ownerViewOf(sql: SqlStorage, rec: StoredApproval): OwnerApproval
   if (d !== null) {
     // display-only: the vault's last-reported title per ref, or null (C8: nothing that decides reads it)
     const labels = entryLabelsOf(sql, d.entries.map((e) => e.ref));
-    view.device = { contextState: d.contextState, scriptState: d.scriptState, entries: d.entries.map((e) => ({ ...e, label: labels.get(e.ref) ?? null })) };
+    view.device = { contextState: d.contextState, scriptState: d.scriptState, masking: d.masking, entries: d.entries.map((e) => ({ ...e, label: labels.get(e.ref) ?? null })) };
   }
+  // The release entry label store is never read for a signing approval: it is keyed by the requester's
+  // entryRef alone, and nothing binds an entry title to the verified public key (sec-final L3). A signing
+  // approval's bound title (plan 2026-12-18 ssh key title) is already in its own signRequest.keyLabel.
   if (rec.decidedBy?.issuer === STANDING_ISSUER) view.standingDecision = standingDecisionOf(sql, rec.approvalId, rec.decidedBy.subject);
+  const review = ownerReviewOf(sql, rec.approvalId);
+  if (review !== null) view.review = review;
   return view;
 }
 
@@ -1167,10 +1860,10 @@ export function approvalsRpc(state: UserState, deps: ServiceDeps = {}): Approval
     return fn();
   };
   return {
-    // the ProviderApi path: never a device request (only createDeviceApproval builds one, D47)
+    // the ProviderApi path: never a device or signing request (only createDeviceApproval and createSignApproval build one, D47)
     createApproval: (input) =>
       guard(() => {
-        if (input === null || typeof input !== "object" || input.deviceRelease !== undefined || input.deployment === PP_DEPLOYMENT) {
+        if (input === null || typeof input !== "object" || input.deviceRelease !== undefined || input.signRequest !== undefined || input.deployment === PP_DEPLOYMENT) {
           throw refusal("invalid_request");
         }
         return createApproval(state, input, deps);

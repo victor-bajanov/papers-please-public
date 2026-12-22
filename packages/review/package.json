@@ -1,0 +1,35 @@
+{
+  "name": "@papers-please/review",
+  "version": "0.0.0",
+  "private": true,
+  "license": "BUSL-1.1",
+  "type": "module",
+  "description": "Review Worker library: describes a script, judges it against the agent's stated intent, strips comments with tree-sitter.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./entry": "./src/entry.ts",
+    "./grammars": "./src/grammars.ts"
+  },
+  "scripts": {
+    "test": "vitest run --passWithNoTests && vitest run --config vitest.node.config.ts --passWithNoTests && pnpm run --if-present test:private",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.17.0",
+    "@papers-please/contract": "workspace:*",
+    "tree-sitter-bash": "0.25.1",
+    "tree-sitter-javascript": "0.25.0",
+    "tree-sitter-python": "0.25.0",
+    "tree-sitter-typescript": "0.23.2",
+    "web-tree-sitter": "0.27.2"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.11.3",
+    "@cloudflare/workers-types": "5.20261208.1",
+    "@types/node": "^22.0.0",
+    "miniflare": "5.20261208.1",
+    "typescript": "^5.5.0",
+    "vitest": "4.1.12",
+    "wrangler": "4.173.1"
+  }
+}

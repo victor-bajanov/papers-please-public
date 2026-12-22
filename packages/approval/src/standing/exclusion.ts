@@ -18,9 +18,12 @@
  *   `undefined`, `"false"`, `0` all exclude). Pass `terms.alwaysAsk` as is;
  * - `neverEntries`: any of `facts.entryRefs` is listed (exact string). For
  *   a device, every binding `env[].ref`; for a provider, the `release.ref`
- *   when there is one, else `[]`;
- * - `minAssurance`: devices only: `facts.assurance` below
- *   `policy.minAssurance`, or either is not a known assurance.
+ *   when there is one, every ref of a site release set (SR4), else `[]`;
+ *   For a sign request (SB20), `[entryRef]`;
+ * - `minAssurance`: devices and sign requests only: `facts.assurance` below
+ *   `policy.minAssurance`, or either is not a known assurance. A sign
+ *   request must also meet `sign.minAssurance`, which the caller checks
+ *   before any standing step (SB20).
  *
  * Tier 3 never reaches this (SA-R2): it is refused before any standing code.
  *
@@ -28,7 +31,8 @@
  * request itself and passed to `chooseRow` as `preExclusion` (Card E fix
  * round 1): `approverStale` (SA-R30: the owner is stale, spec §3.6) and
  * `credentialChange` (SA-R32: a `credential_change` request is never decided
- * by a standing approval).
+ * by a standing approval). A site release set is no longer pre-excluded
+ * (SR5): the matcher matches its `releases` exactly.
  *
  * `rowExclusionOf(policy: StandingPolicy, row: { createdAt, notAfter }): RowExclusion | null`
  *
@@ -51,12 +55,12 @@ export type RowExclusion = "maxDays" | "unavailable";
 
 /** What `exclusionOf` reads of a request. Built by E (and F1) from the request and its resolved terms. */
 export interface ExclusionFacts {
-  readonly callerKind: "device" | "provider";
+  readonly callerKind: "device" | "provider" | "sign";
   /** `terms.alwaysAsk`, verbatim: only exactly `false` lets a standing approval decide. */
   readonly alwaysAsk: unknown;
-  /** Devices: the device row's assurance. Unread for providers. */
+  /** Devices and sign requests: the device row's assurance. Unread for providers. */
   readonly assurance?: unknown;
-  /** Device: every `env[].ref` of the binding; provider: `[release.ref]` or `[]`. */
+  /** Device: every `env[].ref` of the binding; provider: `[release.ref]`, every ref of a set, or `[]`; sign: `[entryRef]`. */
   readonly entryRefs: readonly string[];
 }
 
@@ -79,13 +83,14 @@ export function exclusionOf(policy: StandingPolicy, facts: ExclusionFacts): Requ
     const callerKind: unknown = facts.callerKind;
     const alwaysAsk: unknown = facts.alwaysAsk;
     const entryRefs = strings(facts.entryRefs);
-    const assurance: unknown = callerKind === "device" ? facts.assurance : undefined;
-    if (neverEntries === null || entryRefs === null || (callerKind !== "device" && callerKind !== "provider")) return "unavailable";
+    const fromDevice = callerKind === "device" || callerKind === "sign";
+    const assurance: unknown = fromDevice ? facts.assurance : undefined;
+    if (neverEntries === null || entryRefs === null || (!fromDevice && callerKind !== "provider")) return "unavailable";
 
     if (enabled !== true) return "disabled";
     if (alwaysAsk !== false) return "alwaysAsk";
     if (entryRefs.some((r) => neverEntries.includes(r))) return "neverEntries";
-    if (callerKind === "device" && !meetsAssurance(assurance, minAssurance)) return "minAssurance";
+    if (fromDevice && !meetsAssurance(assurance, minAssurance)) return "minAssurance";
     return null;
   } catch {
     return "unavailable";

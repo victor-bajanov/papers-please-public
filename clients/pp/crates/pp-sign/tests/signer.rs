@@ -109,7 +109,7 @@ fn the_signer_refuses_a_method_other_than_post() {
 }
 
 #[test]
-fn the_signer_refuses_a_path_other_than_the_seven_targets() {
+fn the_signer_refuses_a_path_other_than_the_nine_targets() {
     let key = &keys()[0];
     for p in [
         "/device/v1//approvals",

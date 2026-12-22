@@ -507,11 +507,11 @@ fn scripted_create_outcomes() {
         ),
         (
             CreateScript::RateLimited(90),
-            CreateOutcome::RateLimited { retry_after: 60 },
+            CreateOutcome::RateLimited { retry_after: 90 },
         ),
         (
             CreateScript::SessionLocked(300),
-            CreateOutcome::SessionLocked { retry_after: 60 },
+            CreateOutcome::SessionLocked { retry_after: 300 },
         ),
         (
             CreateScript::Refused(CreateRefusal::Policy),
@@ -786,4 +786,381 @@ fn the_fake_has_its_own_server_key_and_signs_releases_with_it() {
         )
         .err();
     assert_eq!(err, Some(ReleaseError::BadServerSignature));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Signing (PROTOCOL.md §6.4, §13.10, §13.11; plan SB7, SB10, SB24)
+// ---------------------------------------------------------------------------------------------
+
+mod signing {
+    use super::*;
+    use pp_api::fake::{fake_signature, sign_request_digest};
+    use pp_api::wire::{CreateSignApprovalRequest, SignRequest, WireSign};
+    use pp_api::{SignApi, SignCreateOutcome, SignCreateRefusal, SignOutcome, SignRefusal};
+
+    fn vectors() -> serde_json::Value {
+        let path = format!(
+            "{}/../../testdata/sign-request.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_slice(&std::fs::read(path).expect("vectors")).expect("json")
+    }
+
+    /// The `sign` of vector case `i` (0: direct login, 3: git commit with repo, 4: SSHSIG).
+    fn case(i: usize) -> WireSign {
+        serde_json::from_value(vectors()["cases"][i]["sign"].clone()).expect("wire sign")
+    }
+
+    fn request(s: &Setup, sign: WireSign) -> CreateSignApprovalRequest {
+        // A sign whose members do not match its purpose has no digest; the fake refuses it first.
+        let request_digest =
+            sign_request_digest(&sign, &s.device_id).unwrap_or_else(|| "0".repeat(64));
+        CreateSignApprovalRequest {
+            sign,
+            request_digest,
+        }
+    }
+
+    fn create(s: &Setup, req: &CreateSignApprovalRequest) -> ApprovalId {
+        match s.api.create_sign_approval(req).expect("create") {
+            CreateOutcome::Pending { approval_id, .. } => approval_id,
+            other => panic!("expected pending, got {other:?}"),
+        }
+    }
+
+    fn refused(s: &Setup, req: &CreateSignApprovalRequest) -> SignCreateRefusal {
+        match s.api.create_sign_approval(req) {
+            Ok(SignCreateOutcome::Refused(r)) => r,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    fn approve(s: &Setup, id: &ApprovalId) {
+        assert_eq!(
+            s.api.get_approval(id, 0).expect("poll").state,
+            ApprovalState::Approved
+        );
+    }
+
+    #[test]
+    fn the_fakes_sign_request_digest_reproduces_every_vector() {
+        let v = vectors();
+        let device = v["deviceId"].as_str().unwrap();
+        for c in v["cases"].as_array().unwrap() {
+            let sign: WireSign = serde_json::from_value(c["sign"].clone()).unwrap();
+            assert_eq!(
+                sign_request_digest(&sign, device).as_deref(),
+                c["requestDigest"].as_str(),
+                "{}",
+                c["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_login_is_approved_signed_once_and_the_blob_is_the_fakes() {
+        let s = setup();
+        let req = request(&s, case(0));
+        let id = create(&s, &req);
+        approve(&s, &id);
+        let call = SignRequest::new(&id, &req);
+        let data = pp_core::wire::decode_b64url(&req.sign.data).unwrap();
+        assert_eq!(
+            s.api.sign(&call),
+            Ok(SignOutcome::Signed {
+                signature: fake_signature("ssh-ed25519", &data)
+            })
+        );
+        assert!(s.fake.is_redeemed(id.as_str()));
+        assert_eq!(
+            s.api.sign(&call),
+            Ok(SignOutcome::Refused {
+                code: SignRefusal::NoGrant,
+                retry_after: None
+            })
+        );
+    }
+
+    #[test]
+    fn sshsig_requests_with_and_without_repo_are_signed_too() {
+        for i in [3, 4] {
+            let s = setup();
+            let req = request(&s, case(i));
+            let id = create(&s, &req);
+            approve(&s, &id);
+            assert!(matches!(
+                s.api.sign(&SignRequest::new(&id, &req)),
+                Ok(SignOutcome::Signed { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn hash_only_sshsig_requests_direct_and_forwarded_are_signed_too() {
+        // 5: hash-only on an unbound connection, 6: hash-only forwarded through two hops (SB28a)
+        for i in [5, 6] {
+            let s = setup();
+            let sign = case(i);
+            assert!(sign.sshsig.as_ref().unwrap().message.is_none());
+            let req = request(&s, sign);
+            let id = create(&s, &req);
+            approve(&s, &id);
+            assert!(matches!(
+                s.api.sign(&SignRequest::new(&id, &req)),
+                Ok(SignOutcome::Signed { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn a_hash_only_sshsig_with_a_repo_binds_with_a_message_or_a_non_forwarding_bind_is_refused() {
+        let s = setup();
+        // a repo without a message: nothing ties it to the hash
+        let mut sign = case(6);
+        sign.sshsig.as_mut().unwrap().repo = case(3).sshsig.unwrap().repo;
+        assert_eq!(
+            refused(&s, &request(&s, sign)),
+            SignCreateRefusal::InvalidRequest
+        );
+        // binds with a message
+        let mut sign = case(3);
+        sign.sshsig.as_mut().unwrap().binds = case(6).sshsig.unwrap().binds;
+        assert_eq!(
+            refused(&s, &request(&s, sign)),
+            SignCreateRefusal::InvalidRequest
+        );
+        // a bind that does not forward (a login connection's)
+        let mut sign = case(6);
+        sign.sshsig.as_mut().unwrap().binds.as_mut().unwrap()[1].forwarding = false;
+        assert_eq!(refused(&s, &request(&s, sign)), SignCreateRefusal::BadData);
+        // an empty bind list is not the same as none
+        let mut sign = case(6);
+        sign.sshsig.as_mut().unwrap().binds = Some(Vec::new());
+        assert_eq!(refused(&s, &request(&s, sign)), SignCreateRefusal::BadData);
+        assert_eq!(s.fake.call_count(Endpoint::Sign), 0);
+    }
+
+    #[test]
+    fn approvals_sign_refuses_a_wrong_digest_bad_binds_bad_algorithms_and_userinfo() {
+        let s = setup();
+        let mut req = request(&s, case(0));
+        req.request_digest = "0".repeat(64);
+        assert_eq!(refused(&s, &req), SignCreateRefusal::DigestMismatch);
+
+        // No bind (D5), and a last bind marked forwarding.
+        let mut sign = case(0);
+        sign.login.as_mut().unwrap().binds.clear();
+        assert_eq!(refused(&s, &request(&s, sign)), SignCreateRefusal::BadData);
+        let mut sign = case(0);
+        sign.login.as_mut().unwrap().binds[0].forwarding = true;
+        assert_eq!(refused(&s, &request(&s, sign)), SignCreateRefusal::BadData);
+
+        let mut sign = case(0);
+        sign.algorithm = "rsa-sha2-256".into();
+        assert_eq!(
+            refused(&s, &request(&s, sign)),
+            SignCreateRefusal::AlgorithmNotAllowed
+        );
+
+        // A login that also carries sshsig, and a purpose without its member.
+        let mut sign = case(0);
+        sign.sshsig = case(4).sshsig;
+        assert_eq!(
+            refused(&s, &request(&s, sign)),
+            SignCreateRefusal::InvalidRequest
+        );
+        let mut sign = case(0);
+        sign.purpose = "sshsig".into();
+        assert_eq!(
+            refused(&s, &request(&s, sign)),
+            SignCreateRefusal::InvalidRequest
+        );
+
+        // SB29a: an origin with userinfo in URL form (as the contract reads it: `scheme:` and one
+        // or more slashes, any case, or scheme-relative), or any other with a `:` before its `@`.
+        for origin in [
+            "https://user:tok@example.invalid/o/r.git",
+            "https:/user:tok@example.invalid/o/r.git",
+            "HTTPS:///tok@example.invalid/o/r.git",
+            "//user:tok@example.invalid/o/r.git",
+            "https:user:tok@example.invalid/o/r.git",
+            "git:tok@example.invalid:o/r.git",
+        ] {
+            let mut sign = case(3);
+            sign.sshsig.as_mut().unwrap().repo.as_mut().unwrap().origin = Some(origin.into());
+            assert_eq!(
+                refused(&s, &request(&s, sign)),
+                SignCreateRefusal::BadData,
+                "{origin}"
+            );
+        }
+
+        // Another device's digest (the digest binds the keyid).
+        let other = request(&s, case(0));
+        let mut req = other.clone();
+        req.request_digest =
+            sign_request_digest(&req.sign, "ppd_LXEWQrcmsEQBYnyp-6wy9chTD7GQPMTbAiWHF5IaSIE")
+                .unwrap();
+        assert_eq!(refused(&s, &req), SignCreateRefusal::DigestMismatch);
+        assert_eq!(s.fake.call_count(Endpoint::Sign), 0);
+    }
+
+    #[test]
+    fn an_unknown_member_in_sign_is_refused_invalid_request() {
+        let s = setup();
+        let req = request(&s, case(0));
+        let mut v = serde_json::to_value(&req).unwrap();
+        v["sign"]["host"] = serde_json::json!("example.invalid");
+        let body = serde_json::to_vec(&v).unwrap();
+        let signed = pp_sign::sign_request(
+            s.key.as_ref(),
+            s.clock.as_ref(),
+            &OsRng,
+            "POST",
+            "approve-test.invalid",
+            Endpoint::SignApproval.path(),
+            &body,
+        )
+        .unwrap();
+        let r = s.fake.handle(&FakeRequest::post(
+            Endpoint::SignApproval.path(),
+            vec![
+                ("content-type".into(), "application/json".into()),
+                ("content-digest".into(), signed.content_digest),
+                ("signature-input".into(), signed.signature_input),
+                ("signature".into(), signed.signature),
+            ],
+            body,
+        ));
+        assert_eq!(r.status, 200);
+        assert_eq!(
+            r.json(),
+            serde_json::json!({ "status": "refused", "code": "invalid_request" })
+        );
+    }
+
+    #[test]
+    fn a_sign_grant_never_releases_and_a_release_grant_never_signs() {
+        let s = setup();
+        // D14: a signing approval spent as a release.
+        let req = request(&s, case(0));
+        let sid = create(&s, &req);
+        approve(&s, &sid);
+        let r = s.api.release(&ReleaseRequest::new(
+            &sid,
+            &req.request_digest,
+            &s.recipient.public_key(),
+        ));
+        assert_eq!(
+            r,
+            Ok(ReleaseOutcome::Refused {
+                code: ReleaseRefusal::NoGrant,
+                retry_after: None
+            })
+        );
+        assert!(!s.fake.is_redeemed(sid.as_str()));
+        // A release approval spent as a signature.
+        let rid = s.create();
+        approve(&s, &rid);
+        let mut call = SignRequest::new(&rid, &req);
+        call.request_digest = s.digest();
+        assert_eq!(
+            s.api.sign(&call),
+            Ok(SignOutcome::Refused {
+                code: SignRefusal::NoGrant,
+                retry_after: None
+            })
+        );
+        assert!(!s.fake.is_redeemed(rid.as_str()));
+    }
+
+    #[test]
+    fn sign_is_no_grant_unless_approved_and_identical_and_not_found_for_another_device() {
+        let s = setup();
+        let req = request(&s, case(0));
+        let id = create(&s, &req);
+        let call = SignRequest::new(&id, &req);
+        let no_grant = Ok(SignOutcome::Refused {
+            code: SignRefusal::NoGrant,
+            retry_after: None,
+        });
+        // Not yet approved.
+        assert_eq!(s.api.sign(&call), no_grant);
+        approve(&s, &id);
+        let mut changed = call.clone();
+        changed.sign.entry_ref = "other-key".into();
+        changed.request_digest = sign_request_digest(&changed.sign, &s.device_id).unwrap();
+        assert_eq!(s.api.sign(&changed), no_grant);
+        assert_eq!(
+            s.other_client().sign(&call),
+            Ok(SignOutcome::Refused {
+                code: SignRefusal::NotFound,
+                retry_after: None
+            })
+        );
+        assert!(matches!(s.api.sign(&call), Ok(SignOutcome::Signed { .. })));
+    }
+
+    #[test]
+    fn scripted_sign_refusals_come_first_and_do_not_spend_the_grant() {
+        let s = setup();
+        s.fake.push_script(
+            ApprovalScript::approve()
+                .refuse_sign(SignRefusal::Unavailable, Some(5))
+                .refuse_sign(SignRefusal::KeyMismatch, None),
+        );
+        let req = request(&s, case(0));
+        let id = create(&s, &req);
+        approve(&s, &id);
+        let call = SignRequest::new(&id, &req);
+        assert_eq!(
+            s.api.sign(&call),
+            Ok(SignOutcome::Refused {
+                code: SignRefusal::Unavailable,
+                retry_after: Some(5)
+            })
+        );
+        assert_eq!(
+            s.api.sign(&call),
+            Ok(SignOutcome::Refused {
+                code: SignRefusal::KeyMismatch,
+                retry_after: None
+            })
+        );
+        assert!(matches!(s.api.sign(&call), Ok(SignOutcome::Signed { .. })));
+    }
+
+    #[test]
+    fn a_fake_that_cannot_sign_answers_404_on_both_sign_targets() {
+        let s = setup();
+        s.fake.set_signing(false);
+        let req = request(&s, case(0));
+        assert_eq!(
+            s.api.create_sign_approval(&req),
+            Err(ApiError::Rejected { status: 404 })
+        );
+        let id = ApprovalId::parse("AAAAAAAAAAAAAAAAAAAAAA").unwrap();
+        assert_eq!(
+            s.api.sign(&SignRequest::new(&id, &req)),
+            Err(ApiError::Rejected { status: 404 })
+        );
+    }
+
+    #[test]
+    fn a_429_on_approvals_sign_is_rate_limited_with_its_hint() {
+        let s = setup();
+        s.fake.respond_once(
+            Endpoint::SignApproval,
+            429,
+            r#"{"error":"rate_limited","retryAfterSeconds":7}"#,
+        );
+        let req = request(&s, case(0));
+        assert_eq!(
+            s.api.create_sign_approval(&req),
+            Err(ApiError::RateLimited {
+                retry_after: Some(7)
+            })
+        );
+        create(&s, &req);
+    }
 }

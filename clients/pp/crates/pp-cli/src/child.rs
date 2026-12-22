@@ -5,7 +5,9 @@
 //! The child is the bound `program` with `arg0 = argv[0]`, `argv[1..]`, the bound `cwd`, and an
 //! environment built from nothing: [`pp_core::childenv::child_env_base`] (computed before the
 //! request) and then the released variables, which override. stdin is inherited; stdout and
-//! stderr are pipes, each pumped through its own [`MaskStream`].
+//! stderr are pipes, each pumped through its own [`MaskStream`], unless `--no-masking`
+//! ([`Output::Inherit`]): then they are pp's own fds 1 and 2, nothing is pumped and there is no
+//! drain.
 //!
 //! The child is started with `posix_spawn` ([`sys::spawn`], card G3), not `std::process::Command`:
 //! `argv` and `envp` are built in pp-owned buffers ([`sys::CStrBlock`]), the released values are
@@ -183,8 +185,19 @@ fn pump_chunk(
     true
 }
 
-/// Spawns the child, pumps its output through `masker` and waits for it.
-pub fn run(spec: &Spec<'_>, masker: &Masker, signals: &Signals) -> Result<Ended, Failure> {
+/// Where the child's stdout and stderr go (PROTOCOL.md §14.1).
+#[derive(Clone, Copy)]
+pub enum Output<'a> {
+    /// Pipes, each pumped through its own stream of this masker.
+    Masked(&'a Masker),
+    /// `--no-masking`: pp's own fds 1 and 2, inherited; pp only reaps the child and forwards
+    /// SIGTERM and SIGHUP.
+    Inherit,
+}
+
+/// Spawns the child, pumps its output through the masker (or leaves it pp's own stdout and
+/// stderr, with [`Output::Inherit`]) and waits for it.
+pub fn run(spec: &Spec<'_>, output: Output<'_>, signals: &Signals) -> Result<Ended, Failure> {
     // Immediately before spawning: a signal that arrived since the last check (during the
     // re-check, review C9 M1) means the child never starts.
     if let Some(sig) = signals.take_any() {
@@ -216,7 +229,11 @@ pub fn run(spec: &Spec<'_>, masker: &Masker, signals: &Signals) -> Result<Ended,
         .collect();
     let env_refs: Vec<&[&[u8]]> = env_parts.iter().map(|p| p.as_slice()).collect();
     let mut envp = sys::CStrBlock::new(&env_refs).ok_or_else(not_started)?;
-    let spawned = sys::spawn(&program, &mut argv, &mut envp, &cwd);
+    let stdio = match output {
+        Output::Masked(_) => sys::Stdio::Piped,
+        Output::Inherit => sys::Stdio::Inherit,
+    };
+    let spawned = sys::spawn(&program, &mut argv, &mut envp, &cwd, stdio);
     // `spawn` wiped both blocks; dropping them frees zeroed memory.
     drop((envp, argv));
     let spawned = spawned.map_err(|e| match e.kind() {
@@ -227,6 +244,10 @@ pub fn run(spec: &Spec<'_>, masker: &Masker, signals: &Signals) -> Result<Ended,
         _ => not_started(),
     })?;
     let pid = spawned.pid;
+    let (masker, stdout_r, stderr_r) = match pipes(output, spawned, signals) {
+        Split::Pump(m, o, e) => (m, o, e),
+        Split::Done(r) => return r,
+    };
     let stop = AtomicBool::new(false);
     let done = AtomicUsize::new(0);
     let pumps = 2;
@@ -234,8 +255,8 @@ pub fn run(spec: &Spec<'_>, masker: &Masker, signals: &Signals) -> Result<Ended,
     std::thread::scope(|scope| {
         let (stop, done) = (&stop, &done);
         for (src, write) in [
-            (spawned.stdout, out::child_stdout as fn(&[u8]) -> bool),
-            (spawned.stderr, out::child_stderr),
+            (stdout_r, out::child_stdout as fn(&[u8]) -> bool),
+            (stderr_r, out::child_stderr),
         ] {
             let stream = masker.stream();
             let held_max = masker.max_held_back();
@@ -244,28 +265,13 @@ pub fn run(spec: &Spec<'_>, masker: &Masker, signals: &Signals) -> Result<Ended,
                 done.fetch_add(1, Ordering::SeqCst);
             });
         }
-        let status = loop {
-            for sig in [SIGTERM, SIGHUP] {
-                if signals.take(sig) {
-                    let _ = sys::kill(pid, sig);
-                }
-            }
-            match sys::try_reap(pid).map(Ended::from_reaped) {
-                Ok(Some(ended)) => break Ok(ended),
-                Ok(None) => std::thread::sleep(REAP_TICK),
-                Err(e) => break Err(e),
-            }
-        };
-        let ended = match status {
+        let ended = match reap(pid, signals) {
             Ok(ended) => ended,
-            Err(_) => {
+            Err(f) => {
                 stop.store(true, Ordering::SeqCst);
-                return Err(Failure::new(INTERNAL, "lost track of the command"));
+                return Err(f);
             }
         };
-        // Flags left from while the child ran (a terminal Ctrl-C that the child also got, or
-        // a forwarded TERM) belong to that phase.
-        while signals.take_any().is_some() {}
         // The drain: bounded, and interruptible by any watched signal (review C9 M2).
         let drain_end = Instant::now() + DRAIN;
         let outcome = loop {
@@ -284,6 +290,54 @@ pub fn run(spec: &Spec<'_>, masker: &Masker, signals: &Signals) -> Result<Ended,
         stop.store(true, Ordering::SeqCst);
         Ok(outcome)
     })
+}
+
+/// What [`run`] does once the child is spawned.
+enum Split<'m> {
+    /// Pump these two pipes through this masker.
+    Pump(&'m Masker, std::io::PipeReader, std::io::PipeReader),
+    /// Nothing to pump: the child's outcome.
+    Done(Result<Ended, Failure>),
+}
+
+/// Matches the spawned pipes to the output mode. With [`Output::Inherit`] the child is reaped
+/// here.
+fn pipes<'m>(output: Output<'m>, spawned: sys::Spawned, signals: &Signals) -> Split<'m> {
+    let pid = spawned.pid;
+    match (output, spawned.stdout, spawned.stderr) {
+        (Output::Masked(m), Some(o), Some(e)) => Split::Pump(m, o, e),
+        (Output::Inherit, None, None) => Split::Done(reap(pid, signals)),
+        // `spawn` makes both pipes exactly when asked to; anything else is a bug. The child is
+        // stopped and reaped (not left running or a zombie); its pipe ends are closed first so
+        // it cannot block writing to them.
+        (_, o, e) => {
+            drop((o, e));
+            let _ = sys::kill(pid, SIGTERM);
+            let _ = reap(pid, signals);
+            Split::Done(Err(Failure::new(INTERNAL, "lost track of the command")))
+        }
+    }
+}
+
+/// Waits for the child, forwarding SIGTERM and SIGHUP to it until it is reaped. Flags left from
+/// while the child ran (a terminal Ctrl-C that the child also got, or a forwarded TERM) belong to
+/// that phase and are cleared.
+fn reap(pid: u32, signals: &Signals) -> Result<Ended, Failure> {
+    let status = loop {
+        for sig in [SIGTERM, SIGHUP] {
+            if signals.take(sig) {
+                let _ = sys::kill(pid, sig);
+            }
+        }
+        match sys::try_reap(pid).map(Ended::from_reaped) {
+            Ok(Some(ended)) => break Ok(ended),
+            Ok(None) => std::thread::sleep(REAP_TICK),
+            Err(e) => break Err(e),
+        }
+    };
+    let ended = status.map_err(|_| Failure::new(INTERNAL, "lost track of the command"))?;
+    while signals.take_any().is_some() {}
+    Ok(ended)
 }
 
 #[cfg(test)]
@@ -496,5 +550,77 @@ mod tests {
         let r = 100 + READ_CHUNK;
         assert_eq!(masked_capacity(100), r + MARKER.len() * (r + 1));
         assert_eq!(masked_capacity(usize::MAX), usize::MAX);
+    }
+
+    fn sh_spec_run(script: &str, output: Output<'_>) -> (Result<Ended, Failure>, Duration) {
+        let argv = ["sh".to_owned(), "-c".to_owned(), script.to_owned()];
+        let spec = Spec {
+            program: "/bin/sh",
+            argv: &argv,
+            cwd: "/",
+            base_env: &[],
+            released: &[],
+        };
+        let t = Instant::now();
+        let r = run(&spec, output, &Signals::unregistered());
+        (r, t.elapsed())
+    }
+
+    /// NM11 (c), (d): with `Output::Inherit` the exit status and a terminating signal are
+    /// relayed as with the masker.
+    #[test]
+    fn inherit_relays_the_exit_status_and_the_signal() {
+        assert_eq!(
+            sh_spec_run("exit 7", Output::Inherit).0.unwrap(),
+            Ended::Code(7)
+        );
+        assert_eq!(
+            sh_spec_run("kill -TERM $$", Output::Inherit).0.unwrap(),
+            Ended::Signal(libc::SIGTERM)
+        );
+    }
+
+    /// NM11 (c): with `Output::Inherit` there is no drain: a descendant still holding the
+    /// child's stdout does not keep pp waiting once the child is reaped.
+    #[test]
+    fn inherit_returns_when_the_child_is_reaped_without_a_drain() {
+        let (r, took) = sh_spec_run("/bin/sleep 5 & exit 0", Output::Inherit);
+        assert_eq!(r.unwrap(), Ended::Code(0));
+        assert!(took < DRAIN, "took {took:?}");
+    }
+
+    /// CR #3: when the spawned pipes do not match the output mode (a bug; `spawn` makes both
+    /// pipes exactly when asked to), the child is killed and reaped before the INTERNAL failure,
+    /// not left running or a zombie.
+    #[test]
+    #[allow(
+        clippy::zombie_processes,
+        reason = "`pipes` reaps it; that is what is tested"
+    )]
+    fn a_pipe_mismatch_kills_and_reaps_the_child() {
+        let m = Masker::new(&[VALUE]).unwrap();
+        let child = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let spawned = sys::Spawned {
+            pid,
+            stdout: None,
+            stderr: None,
+        };
+        let t = Instant::now();
+        let split = pipes(Output::Masked(&m), spawned, &Signals::unregistered());
+        let Split::Done(Err(f)) = split else {
+            panic!("expected the INTERNAL failure");
+        };
+        assert_eq!(f.code, INTERNAL);
+        assert!(t.elapsed() < Duration::from_secs(4), "waited for the sleep");
+        let after = sys::try_reap(pid);
+        assert_eq!(
+            after.err().and_then(|e| e.raw_os_error()),
+            Some(libc::ECHILD),
+            "the child was not reaped"
+        );
     }
 }

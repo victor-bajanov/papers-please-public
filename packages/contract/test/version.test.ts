@@ -37,23 +37,31 @@ describe("contract version", () => {
     expect(majorMatchesContract("not-a-version", 1)).toBe(false);
   });
 
-  it("package major is 0 while APPROVAL_CONTRACT is 1; VAULT_CONTRACT is 2 inside the unpublished 0.x line", () => {
+  it("package major is 0 while APPROVAL_CONTRACT is 1; VAULT_CONTRACT is 3 inside the 0.x line", () => {
     // §4.3 and Q26: the package major follows APPROVAL_CONTRACT. The vault release contract has its own
     // constant; it went to 2 before 0.2.0 was ever published, when verify gained the approver pin
-    // (plan item 106, Mythos SP L1), so a pre-pin approvals build refuses a pinned vault.
+    // (plan item 106, Mythos SP L1), so a pre-pin approvals build refuses a pinned vault. It went to 3 in 0.7.0
+    // with GrantVerifierSignApi (ssh-agent plan SB21), so a vault that signs refuses an approvals build that cannot.
     expect(APPROVAL_CONTRACT).toBe(1);
-    expect(VAULT_CONTRACT).toBe(2);
+    expect(VAULT_CONTRACT).toBe(3);
     expect(majorMatchesContract(pkg.version, APPROVAL_CONTRACT)).toBe(true);
     expect(pkg.version.startsWith("0.")).toBe(true);
   });
 
-  it("the package version is 0.5.1", () => {
+  it("the package version is 0.8.0", () => {
     // Phase 4b D6: the pp encodings and GrantVerifierApi.verifyDeviceRelease were an additive 0.x minor over 0.2.0 (0.3.0).
     // Vault-backend VB-23: GrantVerifierApi.checkDeviceRequest is an additive 0.x minor over the published 0.3.0; VAULT_CONTRACT stays 2.
     // Approval redesign card A: the item-group grammar and GrantVerifierApi.noteEntryLabels are an additive 0.x minor over 0.4.0
     // (unpublished); VAULT_CONTRACT stays 2 and APPROVAL_CONTRACT stays 1.
     // 0.5.1: the package README only (the first version published through the public repo's workflow).
-    expect(pkg.version).toBe("0.5.1");
+    // 0.6.0 (papers-please #70): site release sets (release-set.ts, ConsumerApi.releaseSet, GrantVerifierApi.verifySiteRelease)
+    // and the too_many_live_hosts refusal are an additive 0.x minor; VAULT_CONTRACT stays 2 and APPROVAL_CONTRACT stays 1.
+    // 0.7.0 (ssh-agent plan SB6, SB21): the SSH codecs and the sign request (src/ssh), the two sign targets, and
+    // GrantVerifierSignApi; VAULT_CONTRACT goes to 3 and APPROVAL_CONTRACT stays 1.
+    // 0.8.0 (script-review plan SR-D3): DeviceApi revision 3 — the binding's intent and its digest trailer, the approvals
+    // body's review member, script provider v2 and APPROVALS_REQUEST_MAX; DEVICE_CONTRACT goes to 3, VAULT_CONTRACT stays 3
+    // and APPROVAL_CONTRACT stays 1.
+    expect(pkg.version).toBe("0.8.0");
   });
 
   it("the package has no runtime dependencies", () => {

@@ -20,9 +20,9 @@ describe("contract package.json", () => {
     expect(readme).toContain("npm install @papers-please/contract");
   });
 
-  it("keeps its name, version 0.5.1 (0.5.0 was the first npm version), public and Apache-2.0", () => {
+  it("keeps its name, public and Apache-2.0; the package version is 0.8.0 (0.5.0 was the first npm version)", () => {
     expect(pkg.name).toBe("@papers-please/contract");
-    expect(pkg.version).toBe("0.5.1");
+    expect(pkg.version).toBe("0.8.0");
     expect(pkg.private).toBe(false);
     expect(pkg.license).toBe("Apache-2.0");
   });

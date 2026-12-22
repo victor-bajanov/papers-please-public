@@ -2,7 +2,8 @@
 //! The provisional `DeviceApi` client and its fakes (card C8; plan Q12, Q14, Q15; PROTOCOL.md §9
 //! and §13).
 //!
-//! - [`DeviceApi`]: the seven calls, with typed requests and responses ([`wire`]).
+//! - [`DeviceApi`]: the seven calls, with typed requests and responses ([`wire`]); [`SignApi`]:
+//!   the two sign calls (`approvals/sign`, `sign`; PROTOCOL.md §13.10, §13.11).
 //! - [`HttpDeviceApi`]: signs every call but `hello` with `pp-sign`'s RFC 9421 signer over the
 //!   exact body bytes, sends it with `ureq` (no redirects, no proxy, 1 MiB response cap) and
 //!   validates the response strictly. Hostile server text never reaches an error message.
@@ -26,8 +27,9 @@ pub use client::{CANCEL_CAP, CONNECT_TIMEOUT, HttpDeviceApi, READ_MARGIN, Server
 pub use error::{ApiError, LocalError, Unexpected};
 pub use wire::{
     ApprovalId, ApprovalState, ApprovalStatus, CreateApprovalRequest, CreateOutcome, CreateRefusal,
-    EnrolOutcome, EnrolRefusal, EnrolRequest, EnrolStatus, Hello, Platform, ReleaseOutcome,
-    ReleaseRefusal, ReleaseRequest, ServerKey, UserCode,
+    CreateSignApprovalRequest, EnrolOutcome, EnrolRefusal, EnrolRequest, EnrolStatus, Hello,
+    Platform, ReleaseOutcome, ReleaseRefusal, ReleaseRequest, ServerKey, SignCreateOutcome,
+    SignCreateRefusal, SignOutcome, SignRefusal, SignRequest, UserCode,
 };
 
 /// The provisional `DeviceApi` (PROTOCOL.md §13). Every method is one `POST`.
@@ -46,4 +48,19 @@ pub trait DeviceApi {
     fn cancel_approval(&self, id: &ApprovalId) -> Result<ApprovalState, ApiError>;
     /// `release`: ciphertexts for every mapped variable, or a refusal.
     fn release(&self, req: &ReleaseRequest) -> Result<ReleaseOutcome, ApiError>;
+}
+
+/// The sign calls (PROTOCOL.md §13.10, §13.11; plan SB7). A separate trait, so the release path's
+/// implementors and fakes are unchanged. `approvals/get` and `approvals/cancel` serve signing
+/// approvals as they are.
+pub trait SignApi: DeviceApi {
+    /// `approvals/sign`. A 404 (`ApiError::Rejected { status: 404 }`) means the server cannot
+    /// sign.
+    fn create_sign_approval(
+        &self,
+        req: &CreateSignApprovalRequest,
+    ) -> Result<SignCreateOutcome, ApiError>;
+    /// `sign`: the signature blob, checked for the request's algorithm and length (plan SB24), or
+    /// a refusal.
+    fn sign(&self, req: &SignRequest) -> Result<SignOutcome, ApiError>;
 }

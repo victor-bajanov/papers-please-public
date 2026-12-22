@@ -13,8 +13,26 @@
  * `normaliseHost`; a release `target.value` must already be in normal form
  * (it is the value the grant was approved for, passed to the verifier as is
  * and matched against the entry's locators, so the two must be one string).
+ *
+ * A release set (RS-11, plan RS4, RS5, RS9): the site and every entry host
+ * must already be in normal form, the entries in strictly ascending host
+ * byte order (never re-sorted, so a reordered set is refused, not
+ * canonicalised), 2..16 of them, each host the site or under it, each entry
+ * exactly `{ host, ref, version? }`. The suffix rule is the vault's only site
+ * check; the approvals Worker holds the public-suffix list.
  */
-import { isReleaseRef, isReleaseVersion, LIMITS, normaliseHost, VAULT_LIMITS, type Caller } from "@papers-please/contract";
+import {
+  checkSiteReleaseSet,
+  isReleaseRef,
+  isReleaseVersion,
+  LIMITS,
+  normaliseHost,
+  RELEASE_SET_LIMITS,
+  SITE_TARGET_KIND,
+  VAULT_LIMITS,
+  type Caller,
+  type SiteReleaseEntry,
+} from "@papers-please/contract";
 import { vaultRefusal } from "../util/errors";
 import { ownData } from "../util/own";
 import { isCleanText } from "../util/text";
@@ -35,6 +53,19 @@ export interface ValidReleaseArgs {
   ref: string;
   version?: string;
 }
+
+export interface ValidReleaseSetArgs {
+  caller: Caller;
+  grantId: string;
+  capability: string;
+  /** `value` is the normalised site. */
+  target: { kind: "site"; value: string };
+  /** Fresh copies, in the request's (strictly ascending host) order. */
+  entries: SiteReleaseEntry[];
+}
+
+/** The keys an entry may carry (RS9). */
+const ENTRY_KEYS: ReadonlySet<string> = new Set(["host", "ref", "version"]);
 
 /** 16 random bytes as 22 base64url characters (the approvals Worker's id form). */
 const GRANT_ID = /^[A-Za-z0-9_-]{22}$/;
@@ -85,12 +116,18 @@ export function validateListArgs(raw: unknown): ValidListArgs {
   return { caller, host, cursor };
 }
 
-export function validateReleaseArgs(raw: unknown): ValidReleaseArgs {
-  const o = record(raw);
+/** The caller, grant id and capability every release carries. */
+function releaseCommon(o: object): { caller: Caller; grantId: string; capability: string } {
   const caller = validateCaller(field(o, "caller"));
   const grantId = field(o, "grantId");
   if (typeof grantId !== "string" || !GRANT_ID.test(grantId)) bad();
   const capability = text(field(o, "capability"), LIMITS.capability);
+  return { caller, grantId, capability };
+}
+
+export function validateReleaseArgs(raw: unknown): ValidReleaseArgs {
+  const o = record(raw);
+  const { caller, grantId, capability } = releaseCommon(o);
   const t = record(field(o, "target"));
   const kind = field(t, "kind");
   const value = field(t, "value");
@@ -103,4 +140,42 @@ export function validateReleaseArgs(raw: unknown): ValidReleaseArgs {
   if (typeof version !== "string" || !isReleaseVersion(version)) bad();
   out.version = version;
   return out;
+}
+
+/** One set entry, copied from own data properties; any other key is refused (RS9). */
+function validateEntry(raw: unknown): SiteReleaseEntry {
+  const e = record(raw);
+  for (const k of Object.keys(e)) if (!ENTRY_KEYS.has(k)) bad();
+  const host = field(e, "host");
+  const ref = field(e, "ref");
+  // the length caps first, so no oversized string reaches a normalisation or a pattern (review F6)
+  if (typeof host !== "string" || host.length > VAULT_LIMITS.host) bad();
+  if (typeof ref !== "string" || ref.length > VAULT_LIMITS.ref) bad();
+  if (!Object.hasOwn(e, "version")) return { host, ref };
+  // a present version must be a string; `{ version: undefined }` is refused, never read as absent
+  const version = field(e, "version");
+  if (typeof version !== "string" || version.length > VAULT_LIMITS.version) bad();
+  return { host, ref, version };
+}
+
+export function validateReleaseSetArgs(raw: unknown): ValidReleaseSetArgs {
+  const o = record(raw);
+  const { caller, grantId, capability } = releaseCommon(o);
+  const t = record(field(o, "target"));
+  const kind = field(t, "kind");
+  const site = field(t, "value");
+  if (kind !== SITE_TARGET_KIND || typeof site !== "string" || site.length > LIMITS.targetValue) bad();
+  const list = field(o, "entries");
+  if (!Array.isArray(list)) bad();
+  // the length first, so a huge or sparse array is never walked
+  const length = list.length;
+  if (length < RELEASE_SET_LIMITS.minEntries || length > RELEASE_SET_LIMITS.maxEntries) bad();
+  const entries: SiteReleaseEntry[] = [];
+  for (let i = 0; i < length; i++) {
+    if (!Object.hasOwn(list, i)) bad();
+    entries.push(validateEntry(field(list, String(i))));
+  }
+  // RS4 on the copies: normalised site and hosts, each under the site, strict order, ref and version grammar
+  if (!checkSiteReleaseSet(site, entries).ok) bad();
+  return { caller, grantId, capability, target: { kind: SITE_TARGET_KIND, value: site }, entries };
 }

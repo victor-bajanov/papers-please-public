@@ -10,10 +10,50 @@
  * pinned corpus with the vault's `parseJson`, which delegates here); it runs
  * only on text `JSON.parse` accepted. Both the scan and the surrogate walk are iterative, so nesting
  * depth cannot overflow the stack.
+ *
+ * Nesting deeper than `STRICT_JSON_MAX_DEPTH` is refused by a scan of the
+ * text before `JSON.parse` runs, so a body of deep nesting costs one pass
+ * over its characters and builds nothing.
  */
 import { isWellFormed } from "./bytes.js";
 
 export type StrictJsonResult = { ok: true; value: unknown } | { ok: false };
+
+/**
+ * The deepest nesting `parseStrictJson` accepts: open arrays and objects
+ * around a value, the outermost container at depth 1. The deepest legitimate
+ * texts it reads are a device approvals body (a binding nests 6 at most, the
+ * approvals handler's own bound) and a sign request body at depth 5 (body,
+ * `sign`, `login`, `binds`, one bind); the vault's registry vars are
+ * shallower. 32 leaves a wide margin and matches the approvals Worker's
+ * canonical JSON cap.
+ */
+export const STRICT_JSON_MAX_DEPTH = 32;
+
+/**
+ * Whether `text` opens more than `STRICT_JSON_MAX_DEPTH` containers at once,
+ * brackets inside strings and member names not counted. Runs before any
+ * parse: one pass, no allocation. Text that is not JSON is left to
+ * `JSON.parse`, which refuses it.
+ */
+function tooDeep(text: string): boolean {
+  let depth = 0;
+  let i = 0;
+  while (i < text.length) {
+    const c = text.charCodeAt(i);
+    if (c === 0x22) {
+      // a string: skip to its closing quote, an escape taking the next unit with it
+      i++;
+      while (i < text.length && text.charCodeAt(i) !== 0x22) i += text.charCodeAt(i) === 0x5c ? 2 : 1;
+    } else if (c === 0x5b || c === 0x7b) {
+      if (++depth > STRICT_JSON_MAX_DEPTH) return true;
+    } else if (c === 0x5d || c === 0x7d) {
+      depth--;
+    }
+    i++;
+  }
+  return false;
+}
 
 /** Whether valid JSON text repeats a member name inside any one object, names compared decoded. */
 function hasDuplicateMember(text: string): boolean {
@@ -70,7 +110,8 @@ function allWellFormed(value: unknown): boolean {
 /**
  * `JSON.parse(text)`, refused (`{ ok: false }`) when `text` is not a string,
  * is not JSON, repeats a member name in any object, or holds a lone surrogate
- * in any string or member name. Never throws.
+ * in any string or member name, or nests deeper than `STRICT_JSON_MAX_DEPTH`
+ * (checked before parsing). Never throws.
  *
  * Numbers are not bounded: `1e999` parses as `Infinity` and a large integer
  * is rounded to the nearest double. Callers must range-check every number
@@ -78,6 +119,7 @@ function allWellFormed(value: unknown): boolean {
  */
 export function parseStrictJson(text: string): StrictJsonResult {
   if (typeof text !== "string") return { ok: false };
+  if (tooDeep(text)) return { ok: false };
   let value: unknown;
   try {
     value = JSON.parse(text);

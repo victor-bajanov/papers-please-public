@@ -5,7 +5,7 @@
  * set of `audit/log-line.ts`, in a fixed order. (Moved from
  * `interpreters.test.ts` with the module, S2-d; case bodies unchanged.)
  */
-import { ASSURANCES, isValidatedBinding, validateBinding, type Binding } from "@papers-please/contract";
+import { ASSURANCES, isUnmasked, isValidatedBinding, validateBinding, type Binding } from "@papers-please/contract";
 import { describe, expect, it } from "vitest";
 import { DEVICE_REFUSALS } from "../../src/audit/log-line";
 import { checkDevicePolicy } from "../../src/device/device-policy";
@@ -19,7 +19,7 @@ const DEVICE_ID = "ppd_76qBQ2XleSQ6hSoFpM8SJjTFUgWt4_zeO0BEtaT1r0w";
 /** A P-256 point (the PROTOCOL test key, public). */
 const RECIPIENT = "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU";
 
-function bindingOf(o: { program?: string; argv?: string[]; refs?: string[]; passEnv?: string[] } = {}): Binding {
+function bindingOf(o: { program?: string; argv?: string[]; refs?: string[]; passEnv?: string[]; unmasked?: boolean } = {}): Binding {
   const refs = o.refs ?? ["cloudflare-token"];
   const r = validateBinding(
     {
@@ -31,6 +31,7 @@ function bindingOf(o: { program?: string; argv?: string[]; refs?: string[]; pass
       env: refs.map((ref, i) => ({ name: `V${i}`, ref, field: "credential" })),
       passEnv: o.passEnv ?? [],
       context: [],
+      ...(o.unmasked === true ? { masking: "off" } : {}),
     },
     { allowCodeLoadingPassEnv: true },
   );
@@ -252,5 +253,90 @@ describe("checkDevicePolicy (D23, D25, D31, D32)", () => {
     });
     expect(check({ device: proxy })).toBeNull();
     for (const [k, n] of Object.entries(reads)) expect(n, k).toBe(1);
+  });
+});
+
+describe("checkDevicePolicy: device.noMasking (#77 NM5, NM6)", () => {
+  const unmasked = (refs?: string[]) => bindingOf({ unmasked: true, ...(refs ? { refs } : {}) });
+  const noMasking = (entries: string[], minAssurance: DeviceRow["assurance"] = "enclave-app-bound") => policyOf({ noMasking: { entries, minAssurance } });
+  const enclave = (o: Partial<DeviceRow> = {}) => deviceOf({ assurance: "enclave-app-bound", ...o });
+
+  it("the fixture's unmasked binding is unmasked and its masked one is not", () => {
+    expect(isUnmasked(unmasked())).toBe(true);
+    expect(isUnmasked(bindingOf())).toBe(false);
+  });
+
+  it("a masked binding is never refused masking whatever noMasking says", () => {
+    for (const policy of [policyOf(), noMasking([]), noMasking(["other"]), noMasking(["*"], "software"), noMasking([], "enclave-app-bound")]) {
+      for (const assurance of ASSURANCES) {
+        const r = check({ policy, device: deviceOf({ assurance }) });
+        expect(r).not.toBe("masking");
+      }
+      expect(check({ policy, device: deviceOf({ assurance: "tpm" }) })).toBeNull();
+    }
+  });
+
+  it("an unmasked binding under the default noMasking is refused masking", () => {
+    expect(DEFAULT_POLICY.device.noMasking).toEqual({ entries: [], minAssurance: "enclave-app-bound" });
+    for (const assurance of ["tpm", "enclave-app-bound"] as const) {
+      expect(check({ binding: unmasked(), device: deviceOf({ assurance }) })).toBe("masking");
+    }
+    // a policy without a device section: the defaults, so masking too
+    const { device: _d, ...rest } = structuredClone(DEFAULT_POLICY) as TenantPolicy;
+    expect(check({ binding: unmasked(), device: enclave(), policy: rest as unknown as TenantPolicy })).toBe("masking");
+  });
+
+  it("listed entry, device at or above minAssurance: allowed; below: masking", () => {
+    const p = (min: DeviceRow["assurance"]) => policyOf({ minAssurance: "software", noMasking: { entries: ["cloudflare-token"], minAssurance: min } });
+    expect(check({ binding: unmasked(), device: enclave(), policy: p("enclave-app-bound") })).toBeNull();
+    expect(check({ binding: unmasked(), device: deviceOf({ assurance: "tpm" }), policy: p("enclave-app-bound") })).toBe("masking");
+    expect(check({ binding: unmasked(), device: deviceOf({ assurance: "software" }), policy: p("tpm") })).toBe("masking");
+    expect(check({ binding: unmasked(), device: deviceOf({ assurance: "tpm" }), policy: p("tpm") })).toBeNull();
+    expect(check({ binding: unmasked(), device: deviceOf({ assurance: "software" }), policy: p("software") })).toBeNull();
+    // exact, case-sensitive
+    expect(check({ binding: unmasked(), device: enclave(), policy: noMasking(["Cloudflare-Token"]) })).toBe("masking");
+    expect(check({ binding: unmasked(), device: enclave(), policy: noMasking(["cloudflare"]) })).toBe("masking");
+  });
+
+  it("one entry of two not listed: masking at any assurance", () => {
+    const b = unmasked(["cloudflare-token", "npm-token"]);
+    for (const assurance of ASSURANCES) {
+      const policy = policyOf({ minAssurance: "software", noMasking: { entries: ["cloudflare-token"], minAssurance: "software" } });
+      expect(check({ binding: b, device: deviceOf({ assurance }), policy })).toBe("masking");
+    }
+    expect(check({ binding: b, device: enclave(), policy: noMasking(["cloudflare-token", "npm-token"]) })).toBeNull();
+  });
+
+  it('entries ["*"] allows every entry above the floor', () => {
+    const b = unmasked(["cloudflare-token", "npm-token", "a~b"]);
+    expect(check({ binding: b, device: enclave(), policy: noMasking(["*"]) })).toBeNull();
+    expect(check({ binding: b, device: deviceOf({ assurance: "tpm" }), policy: noMasking(["*"]) })).toBe("masking");
+    expect(check({ binding: b, device: deviceOf({ assurance: "tpm" }), policy: noMasking(["*"], "tpm") })).toBeNull();
+  });
+
+  it("device.minAssurance and entryMinAssurance still refuse first (assurance), so the device must meet all three", () => {
+    const loose = { entries: ["*"], minAssurance: "software" as const };
+    // device.minAssurance above the device
+    expect(check({ binding: unmasked(), device: deviceOf({ assurance: "software" }), policy: policyOf({ minAssurance: "tpm", noMasking: loose }) })).toBe("assurance");
+    // entryMinAssurance above the device
+    const perEntry = policyOf({ minAssurance: "software", entryMinAssurance: { "cloudflare-token": "enclave-app-bound" }, noMasking: loose });
+    expect(check({ binding: unmasked(), device: deviceOf({ assurance: "tpm" }), policy: perEntry })).toBe("assurance");
+    expect(check({ binding: unmasked(), device: enclave(), policy: perEntry })).toBeNull();
+    // noMasking.minAssurance above the device, the other two met
+    expect(check({ binding: unmasked(), device: deviceOf({ assurance: "tpm" }), policy: policyOf({ minAssurance: "tpm", noMasking: { entries: ["*"], minAssurance: "enclave-app-bound" } }) })).toBe("masking");
+  });
+
+  it("order: allow_list and assurance before masking, masking before interpreter", () => {
+    const shell = bindingOf({ unmasked: true, program: "/bin/sh", argv: ["sh", "-c", "x"], passEnv: ["NODE_OPTIONS"] });
+    const strict = policyOf({ refuseUnboundContext: true, entryMinAssurance: { "cloudflare-token": "enclave-app-bound" } });
+    const all = { binding: shell, contextState: "unbound-size" as const, policy: strict };
+    expect(check({ ...all, device: deviceOf({ assurance: "software", allowedRefs: [] }) })).toBe("assurance");
+    expect(check({ ...all, device: deviceOf({ assurance: "tpm", allowedRefs: [] }) })).toBe("allow_list");
+    expect(check({ ...all, device: deviceOf({ assurance: "tpm" }) })).toBe("assurance");
+    expect(check({ ...all, device: enclave() })).toBe("masking");
+    const allowed = policyOf({ refuseUnboundContext: true, entryMinAssurance: { "cloudflare-token": "enclave-app-bound" }, noMasking: { entries: ["*"], minAssurance: "enclave-app-bound" } });
+    expect(check({ ...all, policy: allowed, device: enclave() })).toBe("interpreter");
+    expect(check({ ...all, policy: allowed, binding: bindingOf({ unmasked: true, passEnv: ["NODE_OPTIONS"] }), device: enclave() })).toBe("pass_env");
+    expect(check({ ...all, policy: allowed, binding: unmasked(), device: enclave() })).toBe("context_unbound");
   });
 });

@@ -12,8 +12,10 @@
 import { deviceIdOf, fingerprintOf, b64urlEncode } from "@papers-please/contract";
 import { describe, expect, it } from "vitest";
 import {
+  ALLOW_ALL,
   DEVICE_EXPIRY_DAYS,
   MAX_ALLOWED_REFS,
+  parseAllowedRefs,
   MAX_DEVICES_PER_USER,
   getDevice,
   deleteDevice,
@@ -29,6 +31,7 @@ import {
   type DeviceRow,
   type NewDevice,
 } from "../../src/user/devices";
+import * as policy from "../../src/tenant/policy";
 import { isRefusal } from "../../src/util/errors";
 import { inUserDo } from "./support";
 
@@ -197,6 +200,23 @@ describe("device rows (P4B-07, D12, D18, D19)", () => {
       expect(refAllowed(c, "cloudflare-token")).toBe(false);
       expect(refAllowed({ ...b, allowedRefs: "cloudflare-token" as unknown as string[] }, "cloudflare-token")).toBe(false);
     });
+  });
+
+  it("parseAllowedRefs and ALLOW_ALL re-exported unchanged (#77 NM15: one parser and one resolver, in tenant/policy.ts)", () => {
+    expect(parseAllowedRefs).toBe(policy.parseRefAllowList);
+    expect(ALLOW_ALL).toBe(policy.ALLOW_ALL);
+    expect(ALLOW_ALL).toBe("*");
+    expect(MAX_ALLOWED_REFS).toBe(policy.MAX_ALLOWED_REFS);
+    expect(MAX_ALLOWED_REFS).toBe(64);
+    // refAllowed is parse-then-refListAllows
+    const lists: unknown[] = [["*"], [], ["cloudflare-token"], ["cloudflare-token", "op:npm.publish"], ["*", "a"], "cloudflare-token", null];
+    for (const allowedRefs of lists) {
+      for (const ref of ["cloudflare-token", "op:npm.publish", "*", "Cloudflare-Token", "a"]) {
+        const parsed = policy.parseRefAllowList(allowedRefs);
+        const want = parsed !== null && policy.refListAllows(parsed, ref);
+        expect(refAllowed({ allowedRefs: allowedRefs as string[] }, ref), `${JSON.stringify(allowedRefs)} ${ref}`).toBe(want);
+      }
+    }
   });
 
   it("setAllowedRefs replaces the list of an active device and refuses a malformed one", async () => {

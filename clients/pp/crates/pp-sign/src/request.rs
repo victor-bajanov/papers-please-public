@@ -23,8 +23,8 @@ use crate::{Clock, DeviceKey, KeyError, Rng, device_id};
 /// `|now − created|` must not exceed this many seconds (PROTOCOL.md §9.3 step 5).
 pub const WINDOW_SECONDS: u64 = 60;
 
-/// The seven exact request targets of PROTOCOL.md §13.1, which are also the only `@path` values.
-pub const TARGETS: [&str; 7] = [
+/// The nine exact request targets of PROTOCOL.md §13.1, which are also the only `@path` values.
+pub const TARGETS: [&str; 9] = [
     "/device/v1/hello",
     "/device/v1/enrol",
     "/device/v1/enrol/status",
@@ -32,6 +32,8 @@ pub const TARGETS: [&str; 7] = [
     "/device/v1/approvals/get",
     "/device/v1/approvals/cancel",
     "/device/v1/release",
+    "/device/v1/approvals/sign",
+    "/device/v1/sign",
 ];
 
 const METHOD: &str = "POST";
@@ -78,7 +80,7 @@ pub struct SignedHeaders {
 }
 
 /// Signs one `DeviceApi` request (PROTOCOL.md §9.1). `created` comes from `clock`, the 16-byte nonce from
-/// `rng`. Refuses ([`KeyError::InvalidRequest`]) a method other than `POST`, a path other than the seven
+/// `rng`. Refuses ([`KeyError::InvalidRequest`]) a method other than `POST`, a path other than the nine
 /// targets, and an authority that is not lower-case `host[:port]` without `:443`.
 pub fn sign_request(
     key: &dyn DeviceKey,
@@ -209,7 +211,7 @@ impl VerifiedKeyId {
 /// Why a request was refused (PROTOCOL.md §9.3; `NotFound` is the §13.1 target check that runs first).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyError {
-    /// Step 0: the target is not one of the seven (HTTP 404 before verification).
+    /// Step 0: the target is not one of the nine (HTTP 404 before verification).
     NotFound,
     /// Step 1.
     MethodNotAllowed,

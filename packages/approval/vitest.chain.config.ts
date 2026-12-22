@@ -12,8 +12,12 @@
  *   placeholder), with the test
  *   registries, a test slot token, VERIFIER → the runner's GrantVerifierApi
  *   and CONNECT → the fake Connect (through a recording tap);
- * - `fake-connect-chain`: the real dev fake Connect Worker, bundled from
- *   `apps/fake-connect` the same way, with the test token digests;
+ * - `fake-connect-chain`: the dev fake Connect server, bundled with
+ *   `apps/fake-connect`'s wrangler the same way, with the test token
+ *   digests; since pp ssh-agent P9 its entry is
+ *   `test/chain/support/fake-connect-ssh.ts`, which serves the dev seed as
+ *   the dev Worker does and also holds the chain's two SSH key items
+ *   (`CHAIN_SSH`) in alice's vault;
  * - `stub-consumer-chain`: a dependency-free stub consumer
  *   (`test/chain/stub-consumer.mjs`) bound to the runner's ProviderApi and to
  *   the vault's ConsumerApi, both with the `browser-test` props;
@@ -52,6 +56,7 @@ import { parseJsonc } from "../../apps/vault/test/support/jsonc";
 import { integrationPoolOptions, POOL_COMPATIBILITY_DATE, runnerName } from "./test/harness/integration-pool";
 import {
   APPROVALS_DEVICE_SERVER_KEYS,
+  CHAIN_SSH,
   CONSUMER_PROPS,
   GHOST_CONSUMER_PROPS,
   GHOST_VERIFIER_PROPS,
@@ -88,8 +93,9 @@ function bundle(app: string, out: string, env: string | null, config: string | n
     // Offline and credential-free (review M-1): no telemetry, and no inherited Cloudflare credentials can reach wrangler.
     env: { ...process.env, WRANGLER_SEND_METRICS: "false", CLOUDFLARE_API_TOKEN: "", CLOUDFLARE_ACCOUNT_ID: "", DOCKER_HOST: `unix://${join(tmp, "no-docker.sock")}` },
   });
-  const js = join(out, "index.js");
-  if (!existsSync(js)) throw new Error(`chain suite: ${app} produced no bundle`);
+  // wrangler names the bundle after its entry: index.js for the apps, the support file's name for the chain's fake Connect
+  const js = [join(out, "index.js"), join(out, "fake-connect-ssh.js")].find((p) => existsSync(p));
+  if (js === undefined) throw new Error(`chain suite: ${app} produced no bundle`);
   return readFileSync(js, "utf8");
 }
 
@@ -112,9 +118,37 @@ function vaultConfigCopy(): string {
   return path;
 }
 
-// The vault as vault-dev deploys; the fake Connect's config has no environments (its top level is the dev Worker).
+/**
+ * pp ssh-agent build P9: the fake Connect Worker the chain runs, bundled as
+ * `apps/fake-connect` is (with its wrangler, from a temp config whose `main`
+ * is `test/chain/support/fake-connect-ssh.ts`): the vault's dev fake Connect
+ * server with the dev seed, plus the chain's SSH key items (`SSH_ITEMS`).
+ */
+function fakeConnectConfigCopy(): string {
+  const dir = join(tmp, "fake-connect-config");
+  mkdirSync(dir);
+  const path = join(dir, "wrangler.json");
+  writeFileSync(
+    path,
+    JSON.stringify({ name: "fake-connect-chain", main: join(CHAIN_DIR, "support", "fake-connect-ssh.ts"), compatibility_date: "2026-11-01", workers_dev: false, preview_urls: false }, null, 2),
+  );
+  return path;
+}
+
+// The vault as vault-dev deploys; the fake Connect with the dev seed and the chain's SSH key items.
 const VAULT_SCRIPT = bundle("@apps/vault", join(tmp, "vault"), "dev", vaultConfigCopy());
-const FAKE_CONNECT_SCRIPT = bundle("@apps/fake-connect", join(tmp, "fake-connect"), null);
+const FAKE_CONNECT_SCRIPT = bundle("@apps/fake-connect", join(tmp, "fake-connect"), null, fakeConnectConfigCopy());
+/** The hybrid test key's `.pub` line, for the runner (`CHAIN_SSH_HYBRID_PUB`): the chain asks with its public key. */
+const HYBRID_PUB_LINE = readFileSync(join(REPO, CHAIN_SSH.hybridPubFile), "utf8").trimEnd();
+/** The fake Connect's `SSH_ITEMS` (`ChainSshSpec`): the items are built in that Worker with the fake's own builders. */
+const SSH_ITEMS = JSON.stringify({
+  vaultId: SEED.vaultId,
+  ed25519: CHAIN_SSH.ed25519,
+  hybrid: CHAIN_SSH.hybrid,
+  edSeedByte: CHAIN_SSH.edSeedByte,
+  hybridKeyText: readFileSync(join(REPO, CHAIN_SSH.hybridKeyFile), "utf8"),
+  hybridPubLine: HYBRID_PUB_LINE,
+});
 
 const sha256 = (s: string): string => createHash("sha256").update(s, "utf8").digest("hex");
 const TOKEN_DIGESTS = JSON.stringify({ [sha256(SLOT_TOKENS.OP_TOKEN_U1)]: [SEED.vaultId], [sha256(SLOT_TOKENS.OP_TOKEN_U2)]: [OTHER_VAULT_ID] });
@@ -180,7 +214,7 @@ export default defineWorkersConfig({
         miniflare: {
           ...base.miniflare,
           // P4B-15: the approvals Worker serves pp for acme with the test release key's public point (pinned here, not inherited)
-          bindings: { ...base.miniflare.bindings, DEVICE_SERVER_KEYS: APPROVALS_DEVICE_SERVER_KEYS },
+          bindings: { ...base.miniflare.bindings, DEVICE_SERVER_KEYS: APPROVALS_DEVICE_SERVER_KEYS, CHAIN_SSH_HYBRID_PUB: HYBRID_PUB_LINE },
           serviceBindings: { ...base.miniflare.serviceBindings, ...RUNNER_BINDINGS },
           workers: [
             ...base.miniflare.workers,
@@ -199,7 +233,7 @@ export default defineWorkersConfig({
             vault(WORKERS.vaultDown, { name: WORKERS.verifierDown, entrypoint: "GrantVerifierApi" }),
             // P3-14: the vault after the operator re-pinned RELINK to the user it was relinked to
             vault(WORKERS.vaultRepinned, { name: main, entrypoint: "GrantVerifierApi", props: { ...VERIFIER_PROPS } }, { SCOPES: REPINNED_SCOPES }),
-            { ...aux, name: WORKERS.fakeConnect, script: shimmed(FAKE_CONNECT_SCRIPT), bindings: { TOKEN_DIGESTS }, tails: [TAILS.fakeConnect] },
+            { ...aux, name: WORKERS.fakeConnect, script: shimmed(FAKE_CONNECT_SCRIPT), bindings: { TOKEN_DIGESTS, SSH_ITEMS }, tails: [TAILS.fakeConnect] },
             { ...aux, name: WORKERS.tap, script: chainScript("connect-tap.mjs"), serviceBindings: { FAKE: WORKERS.fakeConnect }, tails: [TAILS.tap] },
             { ...aux, name: WORKERS.verifierDown, script: chainScript("verifier-down.mjs"), tails: [TAILS.verifier] },
             consumer(WORKERS.consumer, WORKERS.vault, CONSUMER_PROPS),
