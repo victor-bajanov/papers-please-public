@@ -3,6 +3,15 @@
 Curated notes for each public release. Each release's pull request in this
 repository also lists the commits it carries.
 
+## v0.8.1
+
+A documentation release for `@papers-please/contract`. Its README on npm
+stopped at 0.7.0; it now has a usage example, covers what 0.8.0 added
+(stated intent, script digest version 2 and script review) and lists the
+current contract versions. A test keeps the README in step with the code.
+
+No code or contract version changes, and nothing to deploy.
+
 ## v0.8.0
 
 The first public release since v0.5.1. It includes v0.6.0 (below), which was
